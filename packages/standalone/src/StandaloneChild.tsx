@@ -16,9 +16,11 @@
 import { createClient } from "@gi-tcg/web-ui-core";
 import "@gi-tcg/web-ui-core/style.css";
 import { onCleanup, onMount } from "solid-js";
+import { LOCAL_ASSETS_MANAGER } from "./localAssetsManager";
 
 export function StandaloneChild() {
   const [uiIo, Chessboard] = createClient(0, {
+    assetsManager: () => LOCAL_ASSETS_MANAGER,
     onGiveUp: () => {
       window.opener?.postMessage({
         giTcg: "1.0",

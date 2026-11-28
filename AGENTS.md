@@ -4,24 +4,32 @@
 
 - **Package manager: pnpm** (`pnpm@11.3.0`). **Do NOT use `bun`** — `@gi-tcg/config` ships a `bun` shim that throws `"We do not use bun anymore!"`.
 - **Node `^26.1.0`** required (root `engines`).
-- **`gnx`** is the TS script runner (tsx-based, provided by `@gi-tcg/config`). Run repo TS scripts via `pnpm exec gnx scripts/foo.ts`. Replaces the old `bun scripts/foo.ts`.
+- **`gnx`** is the TS script runner (tsx-based, provided by `@gi-tcg/config`). Run repo TS scripts via `pnpm exec gnx scripts/foo.ts`.
 - **Bundlers**: `tsdown` by default (typings, core, utils, data, config); a few use `tsup` (`mcp`, `agent`), `vite build` (`standalone`, `web-ui-core`), `gnx scripts/build.ts` (`server`), `gnx scripts/prepare.ts` (`cbinding`).
 - **Workspace source resolution**: packages export `"development"` -> source TS, `"import"` -> built `dist`. `gnx` enables the `development` condition **only when `NODE_ENV=development`**. By default deps resolve to `dist`, so build deps first (`pnpm build`) or set `NODE_ENV=development` for dev against source.
+
+## Documentation
+
+- 文档的归属与写作规则以 [docs/AGENTS.md](docs/AGENTS.md) 为准；篇幅预算与检查配置分别以 `scripts/doc-budgets.manifest.json`、`scripts/docs-gates.json` 为唯一真源，本文件不抄写其中的数字与清单。
+- 改过任何文档后跑 `pnpm docs:check`：本地走点名的窄检查，PR 前跑全量；新增检查一律先进 `scripts/docs-gates.json`。
+- 常驻指令文件（`AGENTS.md` / `CLAUDE.md`）只写当前生效的规则：不写变更历史、日期戳、自证读数、节号引用或证据路径；历史与读数归记录层 `docs/records/`（迁移批次 P5）。
 
 ## Commands
 
 ```bash
 pnpm install                       # install deps
-pnpm build                        # build all (root .filter -> pnpm -r build)
-pnpm .filter build core,data       # build only named packages (comma-sep; does NOT pull deps)
+pnpm build                        # build all (root pfilter -> pnpm -r build)
+pnpm pfilter build core,data       # build only named packages (comma-sep; does NOT pull deps)
 pnpm build:no-typing              # build with NO_TYPING=1 (skip type generation)
 pnpm test                         # run all package tests (pnpm -r test)
 ```
 
+`tsup@8` + `typescript@6`: a package that should emit `.d.ts` needs `"types": ["node"]` and `"ignoreDeprecations": "6.0"` in its own `tsconfig.json` — otherwise `tsup` injects the deprecated `baseUrl` and DTS build dies on `TS5101` (see `packages/mcp/tsconfig.json`).
+
 Single-package (run inside the package dir):
 ```bash
 pnpm check                        # tsc --noEmit (packages that define it)
-pnpm test                         # vitest (most) / vitest run (agent, ml)
+pnpm test                         # vitest (most) / vitest run (agent, ml, mcp, standalone)
 pnpm test path/to/file.test.ts    # single test file (vitest path filter)
 pnpm exec gnx scripts/foo.ts      # run an ad-hoc TS script in package context
 ```
@@ -30,13 +38,13 @@ No root-level lint or typecheck exists. ESLint (flat `eslint.config.js`) lives i
 
 ## Build dependency chain
 
-Root `.filter` script (`scripts/filter.ts`) wraps `pnpm --recursive --filter`. Critical order:
+Root `pfilter` script (`scripts/filter.ts`) wraps `pnpm --recursive --filter`. Critical order:
 
 ```
 typings -> utils -> core -> data -> (everything else)
 ```
 
-- **After editing `.proto` (root `proto/`)**: run `pnpm build` (or `pnpm build:buf` inside `typings`, which runs `buf generate` at repo root) to regenerate `typings/src/gen/` + JSON schemas. Core validation fails against stale schemas.
+- **After editing `.proto` (root `proto/`)**: run `pnpm build` (or `pnpm build:buf` inside `typings`, which runs `buf generate` at repo root) to regenerate `typings/src/gen/`. Core validation fails against stale generated code.
 - **After editing Ohm grammar `core/src/query-legacy/query.ohm`**: run `pnpm build:ohm` inside `core` (or `pnpm build`). A newer s-expr query system lives in `core/src/query/` (checked-in `query.ohm-bundle.js`); the maintained `.ohm` source is under `query-legacy/`.
 
 ## Per-package AGENTS.md
@@ -45,24 +53,7 @@ typings -> utils -> core -> data -> (everything else)
 
 ## Monorepo structure
 
-Packages under `packages/*`, `@gi-tcg/` namespace. Key packages:
-
-| Dir | Package | Role |
-|-----|---------|------|
-| `typings` | `@gi-tcg/typings` | Proto-generated types for cross-language RPC (`src/gen/` from root `proto/*.proto` via buf) |
-| `core` | `@gi-tcg/core` | Game logic, state machine, mutation system, query engine; `Game` class; subpaths `@gi-tcg/core/builder` + `/builder/internal` |
-| `data` | `@gi-tcg/data` | Official card definitions; **peerDepends** on `core` |
-| `test` | `@gi-tcg/test` | JSX test DSL (`#test`, `#jsx` import aliases) |
-| `config` | `@gi-tcg/config` | Build tooling: provides `gnx` bin + `bun` (disabled) shim, shared tsdown config |
-| `utils` | `@gi-tcg/utils` | Shared utilities |
-| `web-ui-core` / `standalone` / `web-client` / `deck-builder` | Solid.js UI; `pnpm dev` = vite |
-| `server` | `@gi-tcg/server` | NestJS 11 + Fastify 5 + Prisma 7; `#prisma/*` -> `./generated/prisma/*.ts`; build = `pnpm prisma:generate && gnx scripts/build.ts`; dev = `gnx ./src/dev.ts` |
-| `mcp` | `@gi-tcg/mcp` | MCP server for AI agent integration |
-| `gi-agent` | `@gi-tcg/agent` | Multi-agent battle AI (LangGraph), self-play, benchmarks |
-| `gi-ml` | `@gi-tcg/ml` | ML training infra (TS contracts + `python/` training) |
-| `cbinding` | `@gi-tcg/cbinding` | C/C++ binding (rollup + cmake): `pnpm build` then `cmake -B build -GNinja && cmake --build build` |
-
-Non-JS siblings (no `package.json`): `pybinding` (Python), `csbinding` / `csbinding-gen` (C#).
+Packages live under `packages/*` (`@gi-tcg/` namespace); the full roster is maintained in [docs/development/README.md](docs/development/README.md) — update the package list there, not here. Non-JS siblings (no `package.json`): `pybinding` (Python), `csbinding` / `csbinding-gen` (C#).
 
 ## Card data definitions (`@gi-tcg/data`)
 
@@ -91,4 +82,4 @@ Non-JS siblings (no `package.json`): `pybinding` (Python), `csbinding` / `csbind
 
 ## Architecture docs
 
-`docs/development/` has detailed docs: `state.md`, `process.md`, `query.md`, `io.md`, `log.md` (may be outdated — trust code over docs). Root `CLAUDE.md` has a longer architecture writeup.
+`docs/development/` has detailed docs: `state.md`, `process.md`, `io.md`, `log.md`, `query/` (may be outdated — trust code over docs).

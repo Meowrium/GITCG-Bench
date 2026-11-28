@@ -1,0 +1,191 @@
+// Copyright (C) 2026 Piovium Labs
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as
+// published by the Free Software Foundation, either version 3 of the
+// License, or (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+/**
+ * BaselinePolicy 的随机源契约：显式 seed 必须确定；未显式 seed 保持旧
+ * `Math.random` 行为（非复现模式，不在本测试的断言范围内）。
+ *
+ * 覆盖：
+ * - `temperatureSample` 同 `policySeed` ⇒ 同抽样序列；
+ * - 缺 `candidate_id` 的兜底 id 同 `policySeed` ⇒ 同 id 序列；
+ * - `PolicyPlayerIO.seedDerivation` 按本侧注入 `policy` 种子，并给支持搜索的
+ *   策略注入 `search` 种子；显式 `policySeed` / `searchSeed` 优先。
+ */
+
+import { describe, expect, it } from "vitest"
+import { deriveGameSeeds } from "@gi-tcg/core"
+import { BaselinePolicy } from "./baseline-policy.js"
+import { MctsPolicy } from "./mcts-policy.js"
+import { PolicyPlayerIO, type PolicyLike } from "../io/policy-player-io.js"
+import { mulberry32 } from "../io/random-player-io.js"
+import type {
+  PolicyCandidateAction,
+  PolicyTurnDigest,
+  RankedPolicyCandidate,
+} from "./types.js"
+
+class ProbePolicy extends BaselinePolicy {
+  sample(ranked: RankedPolicyCandidate[]): RankedPolicyCandidate | undefined {
+    return this.temperatureSample(ranked)
+  }
+
+  rank(candidate: PolicyCandidateAction): RankedPolicyCandidate {
+    const digest: PolicyTurnDigest = {
+      round: 1,
+      turn: 0,
+      self_summary: {},
+      opponent_summary: {},
+      resource_summary: {},
+      candidate_actions: [candidate],
+    }
+    return this.rankCandidate(digest, candidate)
+  }
+
+  nextRandom(): number {
+    return this.random()
+  }
+}
+
+function ranked(candidateId: string, finalScore: number): RankedPolicyCandidate {
+  return {
+    candidateId,
+    actionCase: "declareEnd",
+    heuristicScore: finalScore,
+    finalScore,
+    reasons: [],
+    candidate: { action_case: "declareEnd" },
+  }
+}
+
+const CANDIDATES = [ranked("a", 1), ranked("b", 1), ranked("c", 0.5)]
+
+function sampleSequence(policy: ProbePolicy, count = 24): string[] {
+  return Array.from({ length: count }, () => policy.sample(CANDIDATES)?.candidateId ?? "")
+}
+
+describe("BaselinePolicy 确定性随机源", () => {
+  it("同 policySeed ⇒ 同 temperature 抽样序列", () => {
+    const a = new ProbePolicy({ temperature: 10, policySeed: 12345 })
+    const b = new ProbePolicy({ temperature: 10, policySeed: 12345 })
+    const seqA = sampleSequence(a)
+    expect(seqA).toEqual(sampleSequence(b))
+    expect(new Set(seqA).size).toBeGreaterThan(1)
+  })
+
+  it("不同 policySeed ⇒ 抽样序列分离", () => {
+    const seqA = sampleSequence(new ProbePolicy({ temperature: 10, policySeed: 1 }))
+    const seqB = sampleSequence(new ProbePolicy({ temperature: 10, policySeed: 2 }))
+    expect(seqA).not.toEqual(seqB)
+  })
+
+  it("显式 rng 优先，且同 rng 状态 ⇒ 同输出", () => {
+    const a = new ProbePolicy({ temperature: 10, rng: mulberry32(9) })
+    const b = new ProbePolicy({ temperature: 10, rng: mulberry32(9) })
+    expect(sampleSequence(a)).toEqual(sampleSequence(b))
+  })
+
+  it("缺 candidate_id 的兜底 id 同 policySeed ⇒ 同序列", () => {
+    const a = new ProbePolicy({ policySeed: 77 })
+    const b = new ProbePolicy({ policySeed: 77 })
+    const seqA = Array.from({ length: 8 }, () => a.rank({ action_case: "declareEnd" }).candidateId)
+    const seqB = Array.from({ length: 8 }, () => b.rank({ action_case: "declareEnd" }).candidateId)
+    expect(seqA).toEqual(seqB)
+    expect(seqA.every((id) => id.startsWith("candidate_"))).toBe(true)
+  })
+
+  it("setPolicySeed 重新播种后可复现", () => {
+    const policy = new ProbePolicy({ policySeed: 1 })
+    policy.setPolicySeed(99)
+    const first = sampleSequence(policy)
+    policy.setPolicySeed(99)
+    expect(sampleSequence(policy)).toEqual(first)
+  })
+})
+
+describe("PolicyPlayerIO 种子注入", () => {
+  it("seedDerivation ⇒ 本侧 policy 种子 + search 种子", () => {
+    const derivation = deriveGameSeeds(20261104)
+    const calls: { policy?: number; search?: number } = {}
+    const fakePolicy = {
+      choose: () => ({ selectedCandidateId: null, ranked: [] }),
+      setPolicySeed: (seed: number) => { calls.policy = seed },
+      setSearchSeed: (seed: number) => { calls.search = seed },
+    } as unknown as PolicyLike
+    new PolicyPlayerIO({ side: 1, policy: fakePolicy, seedDerivation: derivation })
+    expect(calls.policy).toBe(derivation.seeds.policy[1])
+    expect(calls.search).toBe(derivation.seeds.search)
+  })
+
+  it("seedDerivation ⇒ BaselinePolicy 的实际随机流与本侧派生种子一致", () => {
+    const derivation = deriveGameSeeds(31415)
+    const policy = new ProbePolicy()
+    new PolicyPlayerIO({ side: 0, policy, seedDerivation: derivation })
+    const expected = mulberry32(derivation.seeds.policy[0])
+    expect(policy.nextRandom()).toBe(expected())
+  })
+
+  it("显式 policySeed / searchSeed 优先于派生清单", () => {
+    const derivation = deriveGameSeeds(1)
+    const calls: { policy?: number; search?: number } = {}
+    const fakePolicy = {
+      choose: () => ({ selectedCandidateId: null, ranked: [] }),
+      setPolicySeed: (seed: number) => { calls.policy = seed },
+      setSearchSeed: (seed: number) => { calls.search = seed },
+    } as unknown as PolicyLike
+    new PolicyPlayerIO({
+      side: 0,
+      policy: fakePolicy,
+      seedDerivation: derivation,
+      policySeed: 42,
+      searchSeed: 43,
+    })
+    expect(calls.policy).toBe(42)
+    expect(calls.search).toBe(43)
+  })
+
+  it("未实现 setter 的旧策略保持原样（不抛错、不注入）", () => {
+    const fakePolicy = {
+      choose: () => ({ selectedCandidateId: null, ranked: [] }),
+    } as unknown as PolicyLike
+    expect(() => new PolicyPlayerIO({
+      side: 0,
+      policy: fakePolicy,
+      seedDerivation: deriveGameSeeds(2),
+    })).not.toThrow()
+  })
+
+  it("MctsPolicy 的 search 种子可注入且同 seed 复现", () => {
+    const policy = new MctsPolicy({ mctsTemperature: 1 })
+    const draw = () => {
+      const config = (policy as unknown as { mctsConfig: { rng?: () => number } }).mctsConfig
+      return config.rng?.()
+    }
+    policy.setSearchSeed(555)
+    const a = [draw(), draw(), draw()]
+    policy.setSearchSeed(555)
+    const b = [draw(), draw(), draw()]
+    expect(a).toEqual(b)
+    expect(a.every((value) => typeof value === "number")).toBe(true)
+  })
+
+  it("PolicyPlayerIO.seedDerivation ⇒ MctsPolicy 使用 search 域", () => {
+    const derivation = deriveGameSeeds(9191)
+    const policy = new MctsPolicy({ mctsTemperature: 1 })
+    new PolicyPlayerIO({ side: 0, policy, seedDerivation: derivation })
+    const config = (policy as unknown as { mctsConfig: { rng?: () => number } }).mctsConfig
+    const expected = mulberry32(derivation.seeds.search)
+    expect(config.rng?.()).toBe(expected())
+  })
+})

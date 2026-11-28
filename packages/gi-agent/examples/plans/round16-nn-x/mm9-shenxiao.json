@@ -1,0 +1,12 @@
+{
+  "planFile": "../../output/plan-oneshot/round9/plans/shenxiao.r0.json",
+  "opponent": {
+    "type": "nn"
+  },
+  "games": 10,
+  "seedBase": 20271501,
+  "concurrency": 2,
+  "alternateFirstPlayer": true,
+  "outDir": "../../output/plan-oneshot/round16-nn/games/mm9-shenxiao",
+  "opponentDeckCode": "AABQ7xUOAPBw9JcPCUBw9b0PDFCg9soQDTFgA9YQDbGQC9kQDcGwDN8QDeHwEOARDgAA"
+}

@@ -1,0 +1,26 @@
+{
+  "portfolio": "output/nesy-fm-v2-turn8-smoke-qwen-r1-20261126/portfolios/qwen3.8-flash/v4.0/0/portfolio.r0.json",
+  "opponent": {
+    "type": "baseline"
+  },
+  "opponentDeckCode": "BJFRyhsQBCFx9XQQCkFR9pYQDFEx97QQDIGB/rkQDNKhC7wRDKLBDL0RDbJxD8gRDeEB",
+  "games": 4,
+  "seedBase": 30000700,
+  "seeds": [
+    30000700,
+    30000701,
+    30000702,
+    30000703
+  ],
+  "seedPool": {
+    "poolId": "V0",
+    "pool": "rating",
+    "deriveVersion": 1,
+    "frozenAt": "2026-11-26T08:00:00.000Z"
+  },
+  "alternateFirstPlayer": true,
+  "concurrency": 1,
+  "outDir": "output/nesy-fm-v2-turn8-smoke-qwen-r1-20261126/battles/qwen3.8-flash@r0__vs__qwen3.8-flash@r0/v4.0/0-vs-0",
+  "gameVersion": "v4.0.0",
+  "traceSignatures": "lean"
+}

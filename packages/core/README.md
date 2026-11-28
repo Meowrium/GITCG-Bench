@@ -10,10 +10,12 @@
 import { Game } from "@gi-tcg/core";
 import getData from "@gi-tcg/data";
 
-const game = new Game({
+// decks 必填：双方牌组，各为 { characters: number[]; cards: number[] }
+const state = Game.createInitialState({
+  decks: [deck0, deck1],
   data: getData(),
-  // other options...
 });
+const game = new Game(state);
 ```
 
-More details see [development docs](https://github.com/Guyutongxue/piovium/tree/main/docs/development) (Chinese only).
+More details see [development docs](../../docs/development/README.md) (Chinese only).

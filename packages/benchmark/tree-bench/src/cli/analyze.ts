@@ -26,9 +26,11 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { applyRatingPeriod, newRatedAgent, rankedAgents, type RatedAgent } from "../glicko2"
+import { bootstrapGlickoSeedClusters, type GlickoSeedClusterBootstrapReport } from "../glicko-bootstrap"
 import { renderHeatmapSvg } from "../heatmap"
 import type { GameResult } from "../results"
 import { buildPairCounts, buildWinProbMatrix, collectAgentIds, collectPairs, parseGameResult } from "../results"
+import { computeSeedRobustness } from "../seed-robustness"
 import { bootstrapSpinTop, mulberry32, spinningTopReport } from "../spin-top"
 
 interface CliArgs {
@@ -36,15 +38,28 @@ interface CliArgs {
   demo: boolean
   out: string
   bootstrap: number
+  /** Glicko-2 seed-cluster bootstrap 次数（0 = 关闭；与 --bootstrap 的 spinning-top 独立） */
+  glickoBootstrap: number
   eps: number
   rawEdges: boolean
   seed: number
   /** 稠密子锦标赛过滤:每对至少对局数(0 = 不过滤) */
   denseSubset: number
+  /** 只保留两侧都属于该代的对局；缺省为全代输入池 */
+  generation?: number
 }
 
 function parseArgs(argv: string[]): CliArgs {
-  const args: CliArgs = { demo: false, out: "", bootstrap: 200, eps: 0, rawEdges: false, seed: 42, denseSubset: 0 }
+  const args: CliArgs = {
+    demo: false,
+    out: "",
+    bootstrap: 200,
+    glickoBootstrap: 500,
+    eps: 0,
+    rawEdges: false,
+    seed: 42,
+    denseSubset: 0,
+  }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!
     switch (a) {
@@ -60,6 +75,9 @@ function parseArgs(argv: string[]): CliArgs {
       case "--bootstrap":
         args.bootstrap = Number(argv[++i] ?? 0)
         break
+      case "--glicko-bootstrap":
+        args.glickoBootstrap = Number(argv[++i] ?? 0)
+        break
       case "--eps":
         args.eps = Number(argv[++i] ?? 0)
         break
@@ -72,12 +90,15 @@ function parseArgs(argv: string[]): CliArgs {
       case "--dense-subset":
         args.denseSubset = Number(argv[++i] ?? 0)
         break
+      case "--generation":
+        args.generation = Number(argv[++i])
+        break
       case "--help":
       case "-h":
         console.log(
           "用法: gnx tree-bench/src/cli/analyze.ts [--input <json>|--demo] " +
-            "[--out <dir>] [--bootstrap <n>] [--eps <x>] [--raw-edges] [--seed <n>] " +
-            "[--dense-subset <minGamesPerPair>]",
+            "[--out <dir>] [--bootstrap <n>] [--glicko-bootstrap <n>] [--eps <x>] [--raw-edges] [--seed <n>] " +
+            "[--dense-subset <minGamesPerPair>] [--generation <n>]",
         )
         process.exit(0)
       default:
@@ -86,6 +107,12 @@ function parseArgs(argv: string[]): CliArgs {
   }
   if (!Number.isInteger(args.denseSubset) || args.denseSubset < 0) {
     throw new Error("--dense-subset 必须是 ≥0 的整数(每对最少对局数,0 = 不过滤)")
+  }
+  if (args.generation !== undefined && (!Number.isInteger(args.generation) || args.generation < 0)) {
+    throw new Error("--generation 必须是 ≥0 的整数")
+  }
+  if (!Number.isInteger(args.glickoBootstrap) || args.glickoBootstrap < 0) {
+    throw new Error("--glicko-bootstrap 必须是 ≥0 的整数(0 = 关闭)")
   }
   if (!args.input && !args.demo) {
     throw new Error("需要 --input <json> 或 --demo")
@@ -121,7 +148,18 @@ function generateDemoResults(seed: number, gamesPerPair = 80): GameResult[] {
       for (let k = 0; k < gamesPerPair; k++) {
         const r = rng()
         const winner = r < w ? "p1" : r < w + 0.06 ? "draw" : "p2"
-        out.push({ p1: agents[i]!, p2: agents[j]!, winner, period: Math.floor(k / 5) })
+        out.push({
+          p1: agents[i]!,
+          p2: agents[j]!,
+          winner,
+          period: Math.floor(k / 5),
+          // 演示用显式 seed 字段：同 k 跨 matchup 共享一个簇（CRN 的示意），
+          // 但局号/seed 值都不是推断簇的依据——这里由显式 seedCluster 指定。
+          seed: 100_000 + k,
+          seedCluster: `demo-${k}`,
+          matchup: `demo:${i}-vs-${j}`,
+          planSide: (k % 2) as 0 | 1,
+        })
       }
     }
   }
@@ -159,25 +197,43 @@ function denseSubsetIds(ids: string[], counts: number[][], threshold: number): s
   return ids.filter((_, i) => kept.has(i))
 }
 
-function printGlicko(agents: RatedAgent[]): void {
+function printGlicko(agents: RatedAgent[], bootstrap: GlickoSeedClusterBootstrapReport): void {
   const w = Math.max(8, ...agents.map((a) => a.id.length))
-  console.log("  " + "Agent".padEnd(w) + "  Rating  ±RD    σ    W   L   D")
-  console.log("  " + "-".repeat(w + 38))
+  const byId = new Map(bootstrap.players.map((p) => [p.id, p]))
+  console.log("  " + "Agent".padEnd(w) + "  Rating  ±RD    seed 95% CI            σ    W   L   D")
+  console.log("  " + "-".repeat(w + 64))
   for (const a of agents) {
+    const b = byId.get(a.id)
+    const ci = b?.seedClusterCI
+      ? `[${fmt(b.seedClusterCI.low, 0)}, ${fmt(b.seedClusterCI.high, 0)}]`
+      : `n/a${bootstrap.reason ? ` (${bootstrap.reason})` : ""}`
     console.log(
       `  ${a.id.padEnd(w)}  ${fmt(a.player.mu, 0).padStart(6)}  ${fmt(a.player.phi, 0).padStart(5)}  ` +
-        `${fmt(a.player.sigma, 3).padStart(5)}  ${String(a.wins).padStart(3)}  ${String(a.losses).padStart(3)}  ` +
-        `${String(a.draws).padStart(3)}`,
+        `${ci.padEnd(22)}  ${fmt(a.player.sigma, 3).padStart(5)}  ${String(a.wins).padStart(3)}  ` +
+        `${String(a.losses).padStart(3)}  ${String(a.draws).padStart(3)}`,
     )
   }
+  console.log(
+    `  注: ±RD 是 Glicko-2 的 φ（μ±2φ 区间）；seed 95% CI 是 seed-cluster bootstrap 的抽样区间。` +
+      `两者不是同一个量，spinning-top 的 bootstrap 也不是 Glicko CI。`,
+  )
+}
+
+function playerGeneration(playerId: string): number | null {
+  const match = /@r(\d+)$/.exec(playerId)
+  return match ? Number(match[1]) : null
 }
 
 function main(): void {
   const args = parseArgs(process.argv.slice(2))
-  const results = args.demo ? generateDemoResults(args.seed) : loadResults(args.input!)
+  const inputResults = args.demo ? generateDemoResults(args.seed) : loadResults(args.input!)
+  // 代际过滤必须先于 rating、heatmap 和 spin-top 的计算，不能只过滤展示层。
+  const results = args.generation === undefined
+    ? inputResults
+    : inputResults.filter((g) => playerGeneration(g.p1) === args.generation && playerGeneration(g.p2) === args.generation)
 
   if (results.length === 0) {
-    throw new Error("没有可用的对局记录")
+    throw new Error(args.generation === undefined ? "没有可用的对局记录" : `generation r${args.generation} 没有可用的同代对局记录`)
   }
   const agentIds = collectAgentIds(results)
 
@@ -218,6 +274,16 @@ function main(): void {
   const ranked = rankedAgents(agents)
   // 统一顺序:Glicko 榜序(heatmap/spin-top 的行列都按此排序)
   const orderedIds = ranked.map((a) => a.id)
+
+  // Glicko-2 seed-cluster bootstrap（独立于 spinning-top 的 --bootstrap）：
+  // 每个 replicate 从初始评级重放全部 period；同 seedCluster 的局整簇进出。
+  const glickoBootstrap = bootstrapGlickoSeedClusters(results, orderedIds, {
+    replicates: args.glickoBootstrap,
+    seed: args.seed,
+    confidence: 0.95,
+  })
+  // G3 描述性 seed 稳健性（只报告，不估计方差成分、不做 μ−λσ 排名）
+  const seedRobustness = computeSeedRobustness(results)
 
   // ---------- 2. 胜率矩阵 + heatmap ----------
   const A = buildWinProbMatrix(orderedIds, results)
@@ -270,20 +336,63 @@ function main(): void {
     agents: Object.fromEntries(ranked.map((a) => [a.id, { ...a.player, wins: a.wins, losses: a.losses, draws: a.draws }])),
     periods: periods.size,
     nGames: results.length,
+    generation: args.generation ?? null,
   }, null, 2))
-  writeFileSync(join(args.out, "ratings-history.json"), JSON.stringify({ periods: history }, null, 2))
+  writeFileSync(join(args.out, "ratings-history.json"), JSON.stringify({ generation: args.generation ?? null, periods: history }, null, 2))
+  writeFileSync(join(args.out, "glicko-bootstrap.json"), JSON.stringify({ generation: args.generation ?? null, ...glickoBootstrap }, null, 2))
+  writeFileSync(join(args.out, "seed-robustness.json"), JSON.stringify({ generation: args.generation ?? null, ...seedRobustness }, null, 2))
   writeFileSync(join(args.out, "heatmap.svg"), renderHeatmapSvg(orderedIds, A, { title: "配对胜率 (冷色=行更强)" }))
-  writeFileSync(join(args.out, "heatmap.json"), JSON.stringify({ agents: orderedIds, winProbMatrix: A, gamesMatrix: counts, coverage, pairs }, null, 2))
-  writeFileSync(join(args.out, "spin-top.json"), JSON.stringify(usedSubset ? { usedSubset, report, bootstrap: boot } : { report, bootstrap: boot }, null, 2))
+  writeFileSync(join(args.out, "heatmap.json"), JSON.stringify({ generation: args.generation ?? null, agents: orderedIds, winProbMatrix: A, gamesMatrix: counts, coverage, pairs }, null, 2))
+  writeFileSync(join(args.out, "spin-top.json"), JSON.stringify({ generation: args.generation ?? null, nGames: results.length, ...(usedSubset ? { usedSubset } : {}), report, bootstrap: boot }, null, 2))
 
   const src = args.demo ? "合成演示数据" : args.input
-  console.log(`\n==== tree-bench 分析(${src}, ${results.length} 局, ${agentIds.length} 名选手, ${periods.size} 个 rating period) ====`)
+  console.log(`\n==== tree-bench 分析(${src}, ${results.length} 局, ${agentIds.length} 名选手, ${periods.size} 个 rating period, ${args.generation === undefined ? "全代输入池" : `仅 r${args.generation} 同代对局`}) ====`)
   console.log(
     `  coverage: ${coverage.pairsPlayed}/${coverage.pairsTotal} 对交手(${fmt(coverage.ratio * 100, 1)}%)` +
       (args.denseSubset > 0 ? `  |  稠密子集: ${spinIds.length}/${orderedIds.length} 名选手(每对 ≥ ${args.denseSubset} 局)` : ""),
   )
   console.log("\n-- Glicko-2 排行榜 --")
-  printGlicko(ranked)
+  printGlicko(ranked, glickoBootstrap)
+  if (glickoBootstrap.status === "ok") {
+    console.log(
+      `  seed-cluster bootstrap: ${glickoBootstrap.replicates} 次，${glickoBootstrap.nSeedClusters} 个簇，`
+      + `${glickoBootstrap.nPeriods} 个 rating period（每次从初始评级重放）`,
+    )
+  } else {
+    console.log(`  seed-cluster bootstrap: n/a（${glickoBootstrap.reason}）`)
+  }
+
+  console.log("\n-- G3 seed 描述性稳健性 --")
+  if (seedRobustness.status === "n/a") {
+    console.log(`  n/a（${seedRobustness.reason}）`)
+  } else {
+    console.log(
+      `  ${seedRobustness.nPlans} 个 plan，${seedRobustness.nGames} 局，${seedRobustness.nSeedClusters} 个 seed cluster；`
+      + `分位数 q${fmt(seedRobustness.quantiles[0] * 100, 0)}/q${fmt(seedRobustness.quantiles[1] * 100, 0)}`,
+    )
+    console.log(`  ${seedRobustness.degenerateNote}`)
+    for (const plan of seedRobustness.plans.slice(0, 8)) {
+      const q10 = plan.overall.q10 === null ? "n/a" : fmt(plan.overall.q10 * 100, 1) + "%"
+      const q90 = plan.overall.q90 === null ? "n/a" : fmt(plan.overall.q90 * 100, 1) + "%"
+      const power = plan.overall.power
+      const mdeText = power === null
+        ? "MDE80=n/a"
+        : `MDE80≈${fmt(power.mde80VsChance! * 100, 1)}pp（两臂≈${fmt(power.mde80BetweenEqualPlans! * 100, 1)}pp）`
+      console.log(
+        `  ${plan.plan}: seeds=${plan.seedClusters} games=${plan.games} q10=${q10} q90=${q90} `
+        + mdeText
+        + `${power?.insufficient ? "（功效不足，只作描述）" : ""}`
+        + `${plan.degenerateSeedOutcome ? "（每 seed 一局：0/0.5/1）" : ""}`,
+      )
+    }
+    if (seedRobustness.plans.length > 8) {
+      console.log(`  ……其余 ${seedRobustness.plans.length - 8} 个 plan 见 seed-robustness.json`)
+    }
+  }
+  console.log(
+    "  边界: 只做描述性读数；不估计方差成分、不声称实力稳定、不做 μ−λσ 排名；"
+    + "小样本的 MDE80 已在输出中标注。",
+  )
 
   const dec = report.decomposition
   console.log("\n-- Spinning-top 诊断 --")

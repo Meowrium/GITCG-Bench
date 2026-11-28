@@ -1,0 +1,15 @@
+{
+  "_doc": "W4.1 hongniu-mirror recollection PILOT — 1 game into a scratch lake (packages/gi-agent/output/_w41-recollect/pilot.sqlite) to validate the end-to-end write path before touching the real v31-f6 lake. Config shape mirrors self-play.v31-f6.json verbatim except dbPath/outputPath/gamesMultiplier.",
+  "benchmarkPath": "./benchmark.w41-hongniu.json",
+  "gamesMultiplier": 1,
+  "dbPath": "../../output/_w41-recollect/pilot.sqlite",
+  "source": "self_play",
+  "featureExtension": {
+    "enabled": true,
+    "fingerprintArtifactPath": "../../output/entity-fingerprints.generated.json"
+  },
+  "stateObservation": { "enabled": true },
+  "sideA": { "name": "baseline-a", "kind": "baseline", "options": { "endTurnPenalty": 5 } },
+  "sideB": { "name": "baseline-b", "kind": "baseline", "options": { "endTurnPenalty": 5 } },
+  "outputPath": "../../output/_w41-recollect/pilot-result.json"
+}

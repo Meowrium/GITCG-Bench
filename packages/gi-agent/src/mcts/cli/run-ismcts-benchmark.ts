@@ -24,7 +24,7 @@
  *       [--time-budget MS] [--seed S] [--matchups a,b,...]
  */
 
-import { Game, CURRENT_VERSION, type GameState, type DeckConfig } from "@gi-tcg/core"
+import { Game, CURRENT_VERSION, deriveGameSeeds, type GameState, type DeckConfig } from "@gi-tcg/core"
 import getData from "@gi-tcg/data"
 import { ActionValidity, type DiceType } from "@gi-tcg/typings"
 import { chooseDice } from "@gi-tcg/utils"
@@ -42,6 +42,8 @@ import {
 } from "../neural-leaf.js"
 import { legalActions } from "../engine-step.js"
 import type { LeafEvaluator, ActionPriorFn } from "../ismcts.js"
+// P0（2026-09-30 路线 A）：hpLeaf 提升为共享模块（执行期门控搜索与 benchmark 同一叶值）
+import { hpLeaf } from "../heuristic-leaf.js"
 import type { DecideActionFn } from "../engine-step.js"
 
 interface Matchup {
@@ -86,19 +88,6 @@ function parseArgs(argv: string[]) {
 
 function stubResp(method: string, value: Record<string, unknown>) {
   return { response: { $case: method as never, value: value as never } }
-}
-
-/** HP-ratio win-prob leaf (no encoder) — for isolating harness vs encoder quality. */
-const hpLeaf: LeafEvaluator = (state, who) => {
-  const me = state.players[who]
-  const opp = state.players[(1 - who) as 0 | 1]
-  const aliveOpp = opp.characters.filter((c) => c.variables.alive).length
-  if (aliveOpp === 0) return 1
-  const aliveMe = me.characters.filter((c) => c.variables.alive).length
-  if (aliveMe === 0) return 0
-  const sum = (p: typeof me) => p.characters.reduce((s, c) => s + (c.variables.alive ? (c.variables.health ?? 0) : 0), 0)
-  const total = sum(me) + sum(opp)
-  return total > 0 ? sum(me) / total : 0.5
 }
 
 /**
@@ -202,9 +191,20 @@ async function playGame(
   ismctsSide: 0 | 1,
   predictor: V30NeuralPredictor,
   cfg: { determinizations: number; simulations: number; timeBudgetMs: number; roundActionBudget: number; seed: number; leafKind: "encoder" | "hp" },
-  shuffleSeed: number,
+  rawSeed: number,
 ): Promise<0 | 1 | null> {
-  const initial = Game.createInitialState({ data, decks: [deck0, deck1], shuffleSeed } as never)
+  // 两副牌各自使用 shuffle 域派生种子、骰流使用 dice 域；搜索随机流使用 search 域。
+  // 旧写法把 shuffleSeed 放在 CreateInitialStateConfig 顶层（引擎忽略 ⇒ Math.random），
+  // 也不传 randomSeed。
+  const derivation = deriveGameSeeds(rawSeed)
+  const initial = Game.createInitialState({
+    data,
+    decks: [
+      { ...deck0, shuffleSeed: derivation.seeds.shuffle[0] },
+      { ...deck1, shuffleSeed: derivation.seeds.shuffle[1] },
+    ],
+    randomSeed: derivation.seeds.dice,
+  })
   const game = new Game(initial)
   const getState = () => game.state
 
@@ -215,13 +215,21 @@ async function playGame(
 
   const baseline = new BaselinePolicy({ endTurnPenalty: 5 })
   const oppSide = (1 - ismctsSide) as 0 | 1
-  const baselineIo = new PolicyPlayerIO({ side: oppSide, policy: baseline })
+  const baselineIo = new PolicyPlayerIO({
+    side: oppSide,
+    policy: baseline,
+    // 基线侧的策略随机源也走派生清单（本侧 policy 种子）
+    seedDerivation: derivation,
+  })
   ;(baselineIo as unknown as { attachGameContext?: (c: unknown) => void }).attachGameContext?.({
     data,
     stateProvider: getState,
   })
 
-  const ismctsIo = makeIsmctsIo(ismctsSide, getState, leaf, prior, opponent, cfg)
+  const ismctsIo = makeIsmctsIo(ismctsSide, getState, leaf, prior, opponent, {
+    ...cfg,
+    seed: derivation.seeds.search,
+  })
 
   game.players[ismctsSide].io = ismctsIo as never
   game.players[oppSide].io = baselineIo as never
@@ -267,8 +275,8 @@ async function main() {
     for (let g = 0; g < mu.games; g++) {
       // Alternate which engine seat ISMCTS occupies to cancel first-move bias.
       const ismctsSide: 0 | 1 = g % 2 === 0 ? 0 : 1
-      const shuffleSeed = args.seed + g * 101 + mu.id.length
-      const winner = await playGame(data, d0, d1, ismctsSide, predictor, cfg, shuffleSeed)
+      const rawSeed = args.seed + g * 101 + mu.id.length
+      const winner = await playGame(data, d0, d1, ismctsSide, predictor, cfg, rawSeed)
       if (winner === ismctsSide) wins++
       totalGames++
       if (winner === ismctsSide) totalWins++

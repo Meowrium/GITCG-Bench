@@ -42,13 +42,16 @@
  *   `--concurrency N` (default 1) spawns N worker_threads. Each worker
  *   owns its own predictor + DataLake; SQLite WAL serialises writers.
  *   Per-game seeds are deterministically derived from `(workerId,
- *   gameOrdinal, matchupId)` via `deriveGameSeeds` so the resulting
- *   samples are reproducible regardless of N. `N = 1` reproduces the
- *   historical single-process loop bit-for-bit. The runner auto-downgrades
+ *   gameOrdinal, matchupId)` via `deriveSelfPlaySeeds` so the resulting
+ *   samples are reproducible regardless of N. The raw per-game seed is then
+ *   expanded by the engine's domain derivation (`deriveGameSeeds`) into the
+ *   dice / two deck-shuffle / search seeds; both decks get different shuffle
+ *   seeds (the old single top-level `shuffleSeed` was ignored by the engine
+ *   and every deck fell back to `Math.random()`). The runner auto-downgrades
  *   to sequential when `totalGames / N < 5` (cold-start dominates).
  */
 
-import { Game, CURRENT_VERSION, type GameState, type DeckConfig } from "@gi-tcg/core"
+import { Game, CURRENT_VERSION, deriveGameSeeds, type GameState, type DeckConfig, type GameSeedDerivation } from "@gi-tcg/core"
 import getData from "@gi-tcg/data"
 import { ActionValidity, type DiceType } from "@gi-tcg/typings"
 import { chooseDice } from "@gi-tcg/utils"
@@ -310,12 +313,20 @@ export async function playAndRecord(
   deck1: DeckConfig,
   predictor: V30NeuralPredictor,
   cfg: SelfPlayConfig,
-  shuffleSeed: number,
+  derivation: GameSeedDerivation,
   gameId: string,
   lake: DataLake | null,
-  decisionSeedBase?: number,
 ): Promise<{ winner: 0 | 1 | null; inserted: number }> {
-  const initial = Game.createInitialState({ data, decks: [deck0, deck1], shuffleSeed } as never)
+  // 两副牌各自使用 shuffle 域派生种子，骰流使用 dice 域；不再把 shuffleSeed
+  // 写到 CreateInitialStateConfig 顶层（引擎只读 deck.shuffleSeed，旧写法会被忽略）。
+  const initial = Game.createInitialState({
+    data,
+    decks: [
+      { ...deck0, shuffleSeed: derivation.seeds.shuffle[0] },
+      { ...deck1, shuffleSeed: derivation.seeds.shuffle[1] },
+    ],
+    randomSeed: derivation.seeds.dice,
+  })
   const game = new Game(initial)
   const getState = () => game.state
 
@@ -323,10 +334,8 @@ export async function playAndRecord(
   const prior = createNeuralPrior(predictor)
   const opponent = createSameEvaluatorOpponent(predictor)
 
-  // Per-game decisionSeedBase ensures every game's ISMCTS search consumes a
-  // unique RNG stream even when many games share the same `cfg.seed`. Caller
-  // (sequential main / worker shard) is responsible for diversifying it.
-  const baseSeed = decisionSeedBase ?? cfg.seed
+  // 每局搜索随机流来自本局派生的 search 域，不与其他对局的 raw seed 共用。
+  const baseSeed = derivation.seeds.search
 
   const samples0: PendingSample[] = []
   const samples1: PendingSample[] = []
@@ -372,34 +381,28 @@ export async function playAndRecord(
 }
 
 /**
- * Per-game seed derivation shared by sequential and worker paths so that the
- * `(workerId, gameOrdinal, matchupId)` triple deterministically maps to a
- * unique `(shuffleSeed, decisionSeed)` pair regardless of `--concurrency`.
+ * Per-game raw-seed derivation shared by sequential and worker paths so that
+ * `(workerId, gameOrdinal, matchupId)` deterministically maps to one raw seed
+ * regardless of `--concurrency`. The raw seed is then expanded by the engine
+ * contract (`deriveGameSeeds`) into dice / two deck shuffles / search seeds.
  *
- * Backward compatibility: when `workerId === 0`, both `shuffleSeed` and
- * `decisionSeedBase` reproduce the historical single-process loop bit-for-bit
- * (shuffleSeed = baseSeed + g*101 + len(id); decisionSeedBase = baseSeed
- * shared across all games — matching the pre-parallel `makeRecordingIsmctsIo`
- * initialisation `cfg.seed ^ 0x1111/0x2222`). So `--concurrency 1` yields
- * the exact same samples as before this change.
- *
- * For `workerId > 0`, a golden-ratio + FNV mix gives each worker a disjoint
- * RNG stream so multi-worker runs are reproducible without seed collisions.
+ * The raw seed still advances linearly (`baseSeed + workerSalt + g*101 +
+ * matchupId.length`); the domain hash removes the near-seed correlation of
+ * the resulting engine streams. Worker ids add a large salt so shards do not
+ * overlap. Changing this formula is a compatibility break: `gameId` embeds the
+ * raw seed, so old and new runs are not paired.
  */
-export function deriveGameSeeds(
+export function deriveSelfPlaySeeds(
   baseSeed: number,
   matchupId: string,
   gameOrdinal: number,
   workerId: number,
-): { shuffleSeed: number; decisionSeedBase: number; gameId: string } {
+): { rawSeed: number; derivation: GameSeedDerivation; gameId: string } {
   const workerSalt = workerId === 0 ? 0 : workerId * 1_000_003
-  const shuffleSeed = baseSeed + workerSalt + gameOrdinal * 101 + matchupId.length
-  const decisionSeedBase =
-    workerId === 0
-      ? baseSeed
-      : (baseSeed ^ Math.imul(workerId, 0x9e3779b9) ^ Math.imul(gameOrdinal + 1, 0x01000193)) >>> 0
-  const gameId = `${matchupId}-${gameOrdinal + 1}-${shuffleSeed}${workerId > 0 ? `-w${workerId}` : ""}`
-  return { shuffleSeed, decisionSeedBase, gameId }
+  const rawSeed = baseSeed + workerSalt + gameOrdinal * 101 + matchupId.length
+  const derivation = deriveGameSeeds(rawSeed)
+  const gameId = `${matchupId}-${gameOrdinal + 1}-${rawSeed}${workerId > 0 ? `-w${workerId}` : ""}`
+  return { rawSeed, derivation, gameId }
 }
 
 /** One self-play game request (workerId is purely for seed isolation). */
@@ -438,11 +441,11 @@ async function runSequential(
     const d1 = DEFAULT_ASSETS_MANAGER.decode(mu.deck1) as DeckConfig
     let muInserted = 0
     for (let g = 0; g < mu.games; g++) {
-      const { shuffleSeed, decisionSeedBase, gameId } = deriveGameSeeds(
+      const { derivation, gameId } = deriveSelfPlaySeeds(
         cfg.seed, mu.id, g, workerId,
       )
       const { winner, inserted } = await playAndRecord(
-        data, d0, d1, predictor, cfg, shuffleSeed, gameId, lake, decisionSeedBase,
+        data, d0, d1, predictor, cfg, derivation, gameId, lake,
       )
       muInserted += inserted
       totalInserted += inserted
@@ -496,8 +499,8 @@ export function shardTasks(matchups: Matchup[], workerCount: number): Matchup[][
   }
   // NOTE: We deliberately *do not* preserve the original ordinals — round-robin
   // shard ordinals start at 0 within each worker, but the worker still uses
-  // `deriveGameSeeds(workerId=w, gameOrdinal)` so seeds remain unique. To keep
-  // exact replay parity with sequential, callers should pass `workerCount=1`.
+  // `deriveSelfPlaySeeds(workerId=w, gameOrdinal)` so raw seeds remain unique.
+  // To keep exact replay parity with sequential, callers should pass `workerCount=1`.
   for (let w = 0; w < workerCount; w++) {
     for (const { mu, ordinals } of perWorker[w].values()) {
       shards[w].push({ ...mu, games: ordinals.length })

@@ -15,12 +15,20 @@
 
 /**
  * rule-key 测试：旧格式逐字节一致（往返）、层前缀格式往返、add: 前缀、
- * 垃圾输入拒绝、collectRuleKeys 口径（只含 global + phases，不含 opening）。
+ * 垃圾输入拒绝、collectRuleKeys 口径（global + phases + 意图局部规则 + opening）、
+ * intentLocalRulesOf（H8：意图局部规则遍历的单一来源）的防御行为。
  */
 
 import { describe, expect, it } from "vitest"
-import { formatRuleKey, parseRuleKey, collectRuleKeys } from "./rule-key.js"
-import type { GamePlanV1 } from "./game-plan-v1.js"
+import {
+  formatRuleKey,
+  parseRuleKey,
+  collectRuleKeys,
+  collectReplayDeclaredRuleKeys,
+  intentLocalRulesOf,
+  intentScriptStepsOf,
+} from "./rule-key.js"
+import type { DecisionRuleV1, GamePlanV1 } from "./game-plan-v1.js"
 
 describe("formatRuleKey：旧格式逐字节一致", () => {
   it("无层输出与历史字符串一致", () => {
@@ -51,6 +59,17 @@ describe("formatRuleKey：旧格式逐字节一致", () => {
     expect(formatRuleKey({ scope: "global", priority: 3, layer: "single", layerLabel: "hongniu", added: true })).toBe("add:single:hongniu:global:3")
     expect(formatRuleKey({ scope: "phase", phaseId: "burst", priority: 2, layer: "general", added: true })).toBe("add:general:phase:burst:2")
   })
+
+  it("intent 层前缀（§4.4/§7.2）：`intent:<id>:global:<p>`", () => {
+    expect(formatRuleKey({ scope: "global", priority: 5, layer: "intent", intentId: "setup_332006" })).toBe("intent:setup_332006:global:5")
+    // patch 半分插入的小数 priority
+    expect(formatRuleKey({ scope: "global", priority: 7.5, layer: "intent", intentId: "burst" })).toBe("intent:burst:global:7.5")
+    // intentId 缺省占位（与 phase 的 "?" 同法）
+    expect(formatRuleKey({ scope: "global", priority: 1, layer: "intent" })).toBe("intent:?:global:1")
+    expect(formatRuleKey({ scope: "global", priority: 1, layer: "intent", intentId: null })).toBe("intent:?:global:1")
+    // add: 整体前置
+    expect(formatRuleKey({ scope: "global", priority: 2, layer: "intent", intentId: "setup", added: true })).toBe("add:intent:setup:global:2")
+  })
 })
 
 describe("parseRuleKey", () => {
@@ -67,6 +86,22 @@ describe("parseRuleKey", () => {
     expect(parseRuleKey("single:hongniu:global:5")).toEqual({ layer: { kind: "single", label: "hongniu" }, scope: "global", priority: 5 })
     expect(parseRuleKey("single:hongniu:phase:burst:20")).toEqual({ layer: { kind: "single", label: "hongniu" }, scope: "phase", phaseId: "burst", priority: 20 })
     expect(parseRuleKey("single:hongniu:opening:0")).toEqual({ layer: { kind: "single", label: "hongniu" }, scope: "opening", priority: 0 })
+  })
+
+  it("intent 格式往返（§4.4）", () => {
+    expect(parseRuleKey("intent:setup_332006:global:5")).toEqual({ layer: { kind: "intent", id: "setup_332006" }, scope: "global", priority: 5 })
+    expect(parseRuleKey("intent:burst:global:-1.5")).toEqual({ layer: { kind: "intent", id: "burst" }, scope: "global", priority: -1.5 })
+    expect(parseRuleKey("add:intent:setup:global:2")).toEqual({ layer: { kind: "intent", id: "setup" }, scope: "global", priority: 2, added: true })
+    // 层前缀 + intent（嵌套形态）**不支持**：§4.4 的形态是 canonical 的
+    // `intent:<id>:global:<p>`，不带 general:/single: 前缀（意图归属层由计划承载）；
+    // 因此 portfolio 两层的同 id 意图在键面上会合并——已知边界，P3 若需要逐层键再扩。
+    expect(parseRuleKey("single:hongniu:intent:setup:global:5")).toBe(null)
+  })
+
+  it("intent 垃圾形态被拒", () => {
+    for (const bad of ["intent:", "intent:setup", "intent:setup:global", "intent:setup:global:x", "intent::global:5"]) {
+      expect(parseRuleKey(bad)).toBe(null)
+    }
   })
 
   it("add: 前缀", () => {
@@ -109,6 +144,8 @@ describe("parseRuleKey", () => {
       { scope: "global", priority: 5, layer: "general" as const },
       { scope: "phase", phaseId: "late", priority: 1, layer: "single" as const, layerLabel: "leihe" },
       { scope: "global", priority: 3, layer: "single" as const, layerLabel: "hongniu", added: true },
+      { scope: "global", priority: 5, layer: "intent" as const, intentId: "setup_332006" },
+      { scope: "global", priority: 2.5, layer: "intent" as const, intentId: "burst", added: true },
     ] as const
     for (const c of cases) {
       const parsed = parseRuleKey(formatRuleKey(c))
@@ -121,6 +158,8 @@ describe("parseRuleKey", () => {
         expect(parsed!.layer).toEqual({ kind: "single", label: c.layerLabel })
       } else if ("layer" in c && c.layer === "general") {
         expect(parsed!.layer).toEqual({ kind: "general" })
+      } else if ("layer" in c && c.layer === "intent") {
+        expect(parsed!.layer).toEqual({ kind: "intent", id: c.intentId })
       } else {
         expect(parsed!.layer).toBeUndefined()
       }
@@ -172,5 +211,175 @@ describe("collectRuleKeys", () => {
   it("空 opening 不产生 opening 键", () => {
     const empty = { ...plan, opening: { chooseActive: [], mulligan: [], reroll: [] } } satisfies GamePlanV1 as GamePlanV1
     expect([...collectRuleKeys(empty)].sort()).toEqual(["global:1", "global:10", "phase:burst:20"])
+  })
+
+  // ── H8（2026-09-20 静态工具审计修复）：意图局部规则入闭集 ──────────────
+  const v2Plan = {
+    ...plan,
+    version: "GamePlanV2",
+    intents: [
+      {
+        id: "setup_332006",
+        entry_priority: 2,
+        rules: [
+          { priority: 5, then: { action_case: "elementalTuning" }, reason: "意图内写侧", sets: ["combo"] },
+          { priority: 7.5, then: { action_case: "playCard", card_def_id: 332006 }, reason: "半分优先级" },
+        ],
+      },
+      { id: "burst", entry_priority: 1, rules: [{ priority: 20, then: { action_case: "useSkill", skill_type: "burst" }, reason: "另一意图" }] },
+    ],
+  } as unknown as GamePlanV1
+
+  it("V2：意图局部规则以 canonical `intent:<id>:global:<p>` 入闭集（无层前缀）", () => {
+    expect([...collectRuleKeys(v2Plan)].sort()).toEqual([
+      "global:1", "global:10", "intent:burst:global:20", "intent:setup_332006:global:5", "intent:setup_332006:global:7.5",
+      "opening:0", "phase:burst:20",
+    ])
+  })
+
+  it("V2 + portfolio 层：意图键仍不带层前缀（意图归属层由计划承载）", () => {
+    const keys = collectRuleKeys(v2Plan, { kind: "single", label: "hongniu" })
+    expect(keys.has("intent:setup_332006:global:5")).toBe(true)
+    expect([...keys].some((k) => k.startsWith("single:") && k.includes("intent:"))).toBe(false)
+    expect(keys.has("single:hongniu:global:1")).toBe(true)
+  })
+
+  it("意图键与 parseRuleKey 往返（消费侧按 intent 层定位）", () => {
+    for (const key of [...collectRuleKeys(v2Plan)].filter((k) => k.startsWith("intent:"))) {
+      expect(parseRuleKey(key)?.layer).toEqual({ kind: "intent", id: key.split(":")[1] })
+    }
+  })
+
+  it("intentLocalRulesOf：V1 / intents=[] / 垃圾条目一律安全跳过", () => {
+    expect(intentLocalRulesOf(plan)).toEqual([])
+    expect(intentLocalRulesOf({ ...plan, intents: [] } as unknown as GamePlanV1)).toEqual([])
+    const dirty = {
+      ...plan,
+      intents: [
+        { id: "", entry_priority: 1, rules: [{ priority: 1, then: { action_case: "declareEnd" }, reason: "空 id" }] },
+        { entry_priority: 1, rules: [{ priority: 2, then: { action_case: "declareEnd" }, reason: "缺 id" }] },
+        { id: "ok", entry_priority: 1, rules: [{ then: { action_case: "declareEnd" }, reason: "缺 priority" }, { priority: 3, then: { action_case: "declareEnd" }, reason: "合法" }] },
+        null,
+      ],
+    } as unknown as GamePlanV1
+    expect(intentLocalRulesOf(dirty)).toEqual([
+      { intentId: "ok", rule: expect.objectContaining({ priority: 3 }), ref: "intent:ok:global:3" },
+    ])
+  })
+
+  it("intentLocalRulesOf 的 ref 与 trace 键同域（rule 引用原对象）", () => {
+    const rule: DecisionRuleV1 = { priority: 4, then: { action_case: "declareEnd" }, reason: "r" }
+    const got = intentLocalRulesOf({ ...plan, intents: [{ id: "a", entry_priority: 1, rules: [rule] }] } as unknown as GamePlanV1)
+    expect(got).toHaveLength(1)
+    expect(got[0].rule).toBe(rule)
+    expect(got[0].ref).toBe(formatRuleKey({ scope: "global", priority: 4, layer: "intent", intentId: "a" }))
+  })
+})
+
+// ── 方案 B P1：意图脚本步键 `intent:<id>:script:<k>`（§5.1 / §5.4 / 附录 B-3）────
+//
+// 步序取 0-based 数组下标（与执行期 `slot.scriptStepIndex` 同域；口径理由见 rule-key.ts
+// 文件头的 script 形态注记：§4.2 的游标算术与 exhausted 判据都按 0-based 写）。
+describe("script 步键：format / parse / collect / 回放排除集", () => {
+  const plan = {
+    version: "GamePlanV1",
+    planId: "bbbbbbbbbbbb",
+    parentPlanId: null,
+    createdAt: "2026-09-30T00:00:00Z",
+    author: "test",
+    context: { deckCode: "ABC", opponent: { kind: "unknown_deck" } },
+    predictions: { winRateEstimate: 0.5, expectedRounds: 6, confidence: 0.5, keyThreats: [] },
+    opening: { chooseActive: [], mulligan: [], reroll: [] },
+    phases: [],
+    rules: [{ priority: 1, then: { action_case: "declareEnd" }, reason: "全局" }],
+    intents: [
+      {
+        id: "a",
+        entry_priority: 2,
+        rules: [{ priority: 5, then: { action_case: "elementalTuning" }, reason: "局部" }],
+        script: { steps: [{ then: { action_case: "declareEnd" }, reason: "第一步" }, { id: "s2", then: { action_case: "declareEnd" }, reason: "第二步" }] },
+      },
+      { id: "b", entry_priority: 1, rules: [{ priority: 1, then: { action_case: "declareEnd" }, reason: "b 局部" }] },
+    ],
+    fallback: { policy: "conservative" },
+  } as unknown as GamePlanV1
+
+  it("formatRuleKey：intent 层 + script 形态 ⇒ intent:<id>:script:<k>", () => {
+    expect(formatRuleKey({ scope: "script", priority: 0, layer: "intent", intentId: "burst_setup" })).toBe("intent:burst_setup:script:0")
+    expect(formatRuleKey({ scope: "script", priority: 3, layer: "intent", intentId: "a" })).toBe("intent:a:script:3")
+    // add: 前缀整体前置（ablate 合成形态）
+    expect(formatRuleKey({ scope: "script", priority: 1, layer: "intent", intentId: "a", added: true })).toBe("add:intent:a:script:1")
+    // intentId 缺省占位（与 phase 的 "?" 同法）；无 intent 层时照拼但不可解析（下方 parse 用例）
+    expect(formatRuleKey({ scope: "script", priority: 2, layer: "intent" })).toBe("intent:?:script:2")
+  })
+
+  it("parseRuleKey：往返；**只有** intent 前缀下合法（fail closed）", () => {
+    expect(parseRuleKey("intent:a:script:0")).toEqual({ layer: { kind: "intent", id: "a" }, scope: "script", priority: 0 })
+    expect(parseRuleKey("intent:a:script:12")).toMatchObject({ scope: "script", priority: 12 })
+    // 裸 / 层前缀 / single 形态一律 null（§5.1：只在 layer === "intent" 时合法）
+    expect(parseRuleKey("script:0")).toBeNull()
+    expect(parseRuleKey("general:script:0")).toBeNull()
+    expect(parseRuleKey("single:x:script:0")).toBeNull()
+    expect(parseRuleKey("add:intent:a:script:1")).toMatchObject({ scope: "script", priority: 1, added: true })
+    // 非非负整数步序 / 缺尾号
+    expect(parseRuleKey("intent:a:script:-1")).toBeNull()
+    expect(parseRuleKey("intent:a:script:1.5")).toBeNull()
+    expect(parseRuleKey("intent:a:script")).toBeNull()
+    // 旧键面不受影响（回归：intent 局部规则键与旧格式都在）
+    expect(parseRuleKey("intent:a:global:5")).toEqual({ layer: { kind: "intent", id: "a" }, scope: "global", priority: 5 })
+    expect(parseRuleKey("global:1")).toEqual({ scope: "global", priority: 1 })
+    expect(parseRuleKey("phase:burst:20")).toEqual({ scope: "phase", phaseId: "burst", priority: 20 })
+    expect(parseRuleKey("opening:0")).toEqual({ scope: "opening", priority: 0 })
+    // 往返：拼键 → 解析 → 再拼键逐字节一致
+    for (const k of [0, 1, 7]) {
+      const key = formatRuleKey({ scope: "script", priority: k, layer: "intent", intentId: "a" })
+      const parsed = parseRuleKey(key)!
+      expect(formatRuleKey({ scope: parsed.scope, priority: parsed.priority, layer: "intent", intentId: "a" })).toBe(key)
+    }
+  })
+
+  it("collectRuleKeys：脚本步键一并纳入（trace / verdict 白名单侧必须看得见，§5.1）", () => {
+    expect([...collectRuleKeys(plan)].sort()).toEqual([
+      "global:1",
+      "intent:a:global:5",
+      "intent:a:script:0",
+      "intent:a:script:1",
+      "intent:b:global:1",
+    ])
+    // 带层前缀（portfolio 逐层调用）时脚本键**仍不带** general:/single: 前缀（canonical 形态）
+    expect(collectRuleKeys(plan, { kind: "general" }).has("intent:a:script:0")).toBe(true)
+    expect([...collectRuleKeys(plan, { kind: "general" })].some((k) => k.startsWith("general:intent:"))).toBe(false)
+  })
+
+  it("collectReplayDeclaredRuleKeys：脚本步键**排除**，其余键面与 collectRuleKeys 逐键相同（附录 B-3）", () => {
+    const withScript = collectRuleKeys(plan)
+    const replayKeys = collectReplayDeclaredRuleKeys(plan)
+    expect([...replayKeys].sort()).toEqual(["global:1", "intent:a:global:5", "intent:b:global:1"])
+    // 差集**恰好**是脚本步键（不多不少 ⇒ 切分点精确）
+    expect([...withScript].filter((k) => !replayKeys.has(k)).sort()).toEqual(["intent:a:script:0", "intent:a:script:1"])
+    // 无脚本计划：两个集合逐键相同（旧产物/旧树零 delta）
+    const noScript = { ...plan, intents: [{ id: "a", entry_priority: 1, rules: [{ priority: 5, then: { action_case: "declareEnd" }, reason: "r" }] }] } as unknown as GamePlanV1
+    expect([...collectReplayDeclaredRuleKeys(noScript)].sort()).toEqual([...collectRuleKeys(noScript)].sort())
+    // 显式选项等价（collectRuleKeys 的 scriptSteps: false）
+    expect([...collectRuleKeys(plan, undefined, { scriptSteps: false })].sort()).toEqual([...replayKeys].sort())
+    // 解析面：排除集里的键全部可被 parseRuleKey 解析，且**没有** script scope 的键
+    for (const k of replayKeys) expect(parseRuleKey(k)?.scope).not.toBe("script")
+  })
+
+  it("intentScriptStepsOf：防御（畸形 intents / script / steps 一律跳过，不产垃圾键）", () => {
+    expect(intentScriptStepsOf(plan).map((s) => s.ref)).toEqual(["intent:a:script:0", "intent:a:script:1"])
+    expect(intentScriptStepsOf(plan)[0].index).toBe(0)
+    expect(intentScriptStepsOf(plan)[1].step).toEqual({ id: "s2", then: { action_case: "declareEnd" }, reason: "第二步" })
+    const dirty = {
+      ...plan,
+      intents: [
+        { id: "", entry_priority: 1, rules: [], script: { steps: [{ then: {}, reason: "空 id" }] } },
+        { id: "b", entry_priority: 2, rules: [], script: { steps: "nope" } },
+        { id: "c", entry_priority: 3, rules: [], script: [1, 2] },
+        { id: "d", entry_priority: 4, rules: [], script: { steps: [null, 5, { then: {}, reason: "ok" }] } },
+        null,
+      ],
+    } as unknown as GamePlanV1
+    expect(intentScriptStepsOf(dirty).map((s) => s.ref)).toEqual(["intent:d:script:2"])
   })
 })

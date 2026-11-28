@@ -19,12 +19,13 @@
   "scripts": {
     "check": "tsc --noEmit",
     "lint": "eslint src/",
+    "test": "vitest run",
     "build": "tsup",
     "build:card-index": "node ./dist/card-index/buildCardIndex.js",
     "standalone": "tsx ./standalone-mcp.ts"
   },
   "keywords": ["mcp", "genius-invokation", "tcg", "ai"],
-  "author": "",
+  "author": "Meowrium",
   "license": "AGPL-3.0",
   "dependencies": {
     "@gi-tcg/assets-manager": "workspace:*",

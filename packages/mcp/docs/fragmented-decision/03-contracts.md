@@ -140,7 +140,7 @@
 - `resolver_reason`
 - `score_breakdown`
 
-## Artifact 落盘建议
+## Artifact 写入文件建议
 
 建议统一落在：
 

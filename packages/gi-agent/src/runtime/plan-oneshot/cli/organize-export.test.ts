@@ -24,7 +24,7 @@ import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { GameStateLogEntry } from "@gi-tcg/core"
-import { buildEvidencePack, computeOutliers, percentile, reconstructDrawSequence, type EvidencePackResult } from "./organize-export.js"
+import { buildEvidencePack, computeOutliers, dropRenderedDecisionRows, percentile, reconstructDrawSequence, type EvidencePackResult } from "./organize-export.js"
 
 // ── 合成 fixture 构造 ────────────────────────────────────────────────
 
@@ -153,6 +153,9 @@ describe("organize-export 证据导出器", () => {
       traceEntry({ seq: 2, method: "rerollDice", round: 1, matchedRule: { scope: "opening", priority: 0, reason: "保留火/雷/万能骰" }, chosen: { actionCase: "rerollDice" } }),
       traceEntry({ seq: 3 }),
       traceEntry({ seq: 4, fallbackUsed: true, fallbackPolicy: "conservative", chosen: { actionCase: "declareEnd" }, thenMiss: ["global:99"] }),
+      // 引擎代选 selectCard：P1-5 起 game_summary 也放行该类行 ⇒ 与 non-action 块重复渲染，
+      // 去重后只由 non-action 块渲染一次（本条目专门钉住去重）
+      traceEntry({ seq: 5, method: "selectCard", candidateCount: 6, matchedRule: null, fallbackUsed: true, fallbackPolicy: "first_candidate", chosen: { actionCase: "selectCard", cardDefId: 311502 } }),
     ], 0)
     await writeFile(join(g1, "plan_trace.json"), JSON.stringify(trace1), "utf-8")
     // oracle 泄漏探针：engine-only 门控下该文件内容不得出现在任何产物中
@@ -233,10 +236,46 @@ describe("organize-export 证据导出器", () => {
     expect(text).not.toContain("oracle 回算原文")
   })
 
+  it("fullDigest 双渲染去重：switchHands / selectCard 各只渲染一次（唯一渲染点 = non-action 块）", async () => {
+    const text = await readFile(join(packDir, "fullDigest.txt"), "utf-8")
+    const count = (needle: string) => text.split(needle).length - 1
+    // 信息更全的 non-action 块是唯一渲染点（带 game 前缀 + 整条 entry JSON），各一次
+    expect(count("[game-0001 seq0 ")).toBe(1)
+    expect(count("[game-0001 seq5 ")).toBe(1)
+    expect(count("chose switchHands")).toBe(1)
+    expect(count("chose selectCard")).toBe(1)
+    // game-0001 块内的 game_summary 行（`[seqN] …`）不再重复这两类条目（只剩 action 行）
+    const g1Start = text.indexOf("## game-0001")
+    const g2Start = text.indexOf("## game-0002")
+    expect(g1Start).toBeGreaterThanOrEqual(0)
+    expect(g2Start).toBeGreaterThan(g1Start)
+    const g1Block = text.slice(g1Start, g2Start)
+    expect(g1Block).toContain("chose switchHands")
+    expect(g1Block).toContain("[seq3]")
+    expect(g1Block).toContain("[seq4]")
+    for (const seq of [0, 1, 2, 5]) expect(g1Block).not.toContain(`[seq${seq}]`)
+    // game-0002 只有一个 action 条目（seq0）：game_summary 行照旧渲染
+    expect(text.slice(g2Start)).toContain("[seq0]")
+    // selectCard 代选点仍带完整的 entry JSON（fallbackPolicy 可读，信息不丢）
+    expect(text).toContain('"fallbackPolicy":"first_candidate"')
+  })
+
+  it("dropRenderedDecisionRows：整行剔除已渲染 seq，保留 action 行与无 seq 前缀行", () => {
+    const gs = ["game-0001: result win", "", "per decision point (…):", "[seq0] switchHands row", "[seq3] action row", "[seq5] selectCard row", "[seq10] action row"].join("\n")
+    const out = dropRenderedDecisionRows(gs, new Set([0, 5]))
+    expect(out).toContain("[seq3] action row")
+    expect(out).toContain("[seq10] action row")
+    expect(out).toContain("per decision point")
+    expect(out).not.toContain("[seq0]")
+    expect(out).not.toContain("[seq5]")
+    // 旧文本（无 `[seqN]` 行前缀，如 decision_detail 原文）原样保留
+    expect(dropRenderedDecisionRows("plain text\n[game-0001 seq0] x", new Set([0]))).toBe("plain text\n[game-0001 seq0] x")
+  })
+
   it("stateSignatures.jsonl 每决策点整条签名（不抽摘要）", async () => {
     const raw = await readFile(join(packDir, "stateSignatures.jsonl"), "utf-8")
     const lines = raw.split("\n").filter((l) => l.length > 0)
-    expect(lines).toHaveLength(6) // game-0001 5 条 + game-0002 1 条
+    expect(lines).toHaveLength(7) // game-0001 6 条 + game-0002 1 条
     const first = JSON.parse(lines[0]!) as { game: string; seq: number; method: string; stateSignature: Record<string, unknown> }
     expect(first.game).toBe("game-0001")
     expect(first.seq).toBe(0)
@@ -249,16 +288,16 @@ describe("organize-export 证据导出器", () => {
   it("draw-sequence 与 pile 差分一致（事件 + 结算自洽）", async () => {
     const md = await readFile(join(packDir, "draw-sequence.md"), "utf-8")
     // P0：log#1 一次抽 2 张（entity 1/2 离堆进手），剩 entity 3
-    expect(md).toContain("- log#1 r1 t0 phase=roll 抽 999111(999111) [entity 1]")
-    expect(md).toContain("- log#1 r1 t0 phase=roll 抽 999222(999222) [entity 2]")
-    expect(md).toContain("### P0（deck DECKCODEAAAA")
+    expect(md).toContain("- log#1 r1 t0 phase=roll draw 999111(999111) [entity 1]")
+    expect(md).toContain("- log#1 r1 t0 phase=roll draw 999222(999222) [entity 2]")
+    expect(md).toContain("### P0 (deck DECKCODEAAAA")
     // P1：entity 4 离堆进手（抽），entity 5 进堆（回洗）
-    expect(md).toContain("抽 999444(999444) [entity 4]")
-    expect(md).toContain("回洗 999555(999555) [entity 5]")
+    expect(md).toContain("draw 999444(999444) [entity 4]")
+    expect(md).toContain("reshuffle 999555(999555) [entity 5]")
     // 结算行自洽：初始 - 抽出 - 离堆 = 牌堆剩
-    expect(md).toContain("- 结算：初始 3 ｜ 抽出 2 ｜ 离堆 0 ｜ 回洗 0 ｜ 牌堆剩 1")
+    expect(md).toContain("- totals: initial 3 | drawn 2 | left 0 | reshuffled 0 | pile left 1")
     // game-0002 无 state log：标注不可用而非崩溃
-    expect(md).toContain("state log 不可用")
+    expect(md).toContain("state log unavailable")
   })
 
   it("outliers.json 离群判定与阈值数字和 perGame 一致", async () => {
@@ -310,9 +349,9 @@ describe("organize-export 证据导出器", () => {
     expect(tight.omittedGames).toEqual(["game-0001", "game-0002"])
     expect(tight.fullDigest.lines).toBeLessThan(20)
     const text = await readFile(`${packDir}-tight/fullDigest.txt`, "utf-8")
-    expect(text).toContain("因总上限省略 2 局")
+    expect(text).toContain("2 games omitted due to the global cap")
     expect(text).toContain("planId: testplan0001") // 头部 run 概览仍在
-    expect(text).not.toContain("## game-0001 ｜ 结果") // 整局省略，不截断半局
+    expect(text).not.toContain("## game-0001 ｜ result") // 整局省略，不截断半局
     await rm(`${packDir}-tight`, { recursive: true, force: true })
   })
 })
@@ -372,5 +411,95 @@ describe("reconstructDrawSequence（pile 差分）", () => {
     expect(seq.finalPileCount).toBe(0)
     // 结算自洽：初始 = 剩 + 抽出 + 离堆 - 回洗
     expect(seq.finalPileCount).toBe(seq.initialCount - seq.drawn - seq.left + seq.returned)
+  })
+})
+
+// ── 逐局渲染视角：trace.side（alternateFirstPlayer 交替局的证据包）───────────
+// fullDigest 的 action 行由 modules.ts 的 game_summary 渲染、非 action 行由本文件
+// 的 renderNonActionEntry 渲染——两者必须同侧，且同按该局 trace.side
+// （请求/文件侧固定 0 只描述"读的是 plan_trace.json"）。
+
+describe("organize-export 逐局视角（trace.side ?? 文件侧 0）", () => {
+  let runDir: string
+  let packDir: string
+
+  beforeAll(async () => {
+    runDir = await mkdtemp(join(tmpdir(), "organize-export-side-run-"))
+    packDir = await mkdtemp(join(tmpdir(), "organize-export-side-pack-"))
+    // game-0001: side=1 / game-0002: side=0 / game-0003: 旧产物（无 side 键）
+    const games: Array<{ game: string; side?: 0 | 1 }> = [
+      { game: "game-0001", side: 1 },
+      { game: "game-0002", side: 0 },
+      { game: "game-0003" },
+    ]
+    for (const g of games) {
+      const dir = join(runDir, g.game)
+      await mkdir(dir, { recursive: true })
+      const trace: Record<string, unknown> = makeTrace([
+        traceEntry({ seq: 0, method: "switchHands", round: 0, matchedRule: null, fallbackUsed: true, fallbackPolicy: "keep_all", chosen: { actionCase: "switchHands" } }),
+        traceEntry({ seq: 1, stateSignature: sigJson(1, 0, 5) }),
+      ], g.side ?? 0)
+      if (g.side === undefined) delete trace.side
+      await writeFile(join(dir, "plan_trace.json"), JSON.stringify(trace), "utf-8")
+    }
+    const summary = {
+      planId: "testplan0001", gameVersion: "v6.6.0", games: 3, seedBase: 100,
+      alternateFirstPlayer: true, wins: 0, losses: 3, draws: 0, winRate: 0,
+      avgRounds: 12.5, avgCoverage: 0.5, fallbackRate: 0.5,
+      perRuleHits: { "global:10": 3 }, perRuleThenMiss: {},
+      perGame: ["game-0001", "game-0002", "game-0003"].map((g) => perGameRow(g, 0.5, 8)),
+    }
+    await writeFile(join(runDir, "summary.json"), JSON.stringify(summary), "utf-8")
+    await buildEvidencePack({ runDir, outDir: packDir, games: "all" })
+  })
+
+  afterAll(async () => {
+    await rm(runDir, { recursive: true, force: true })
+    await rm(packDir, { recursive: true, force: true })
+  })
+
+  it("非 action 块与 action 行都按该局执舵侧；seat0 与「无 side 键」同形", async () => {
+    const text = await readFile(join(packDir, "fullDigest.txt"), "utf-8")
+    const lines = text.split("\n")
+    /** 取某局的非 action 行（`[<game> seqN tN] …`，renderNonActionEntry 产出） */
+    const nonAction = (game: string) => lines.find((l) => l.startsWith(`[${game} seq0 t0] `))!
+    /** 取某局的 action 行（`[seqN] …`，modules.ts game_summary 产出） */
+    const action = (game: string) => {
+      const at = lines.findIndex((l) => l.startsWith(`## ${game} `))
+      const next = lines.findIndex((l, i) => i > at && l.startsWith("## game-"))
+      const block = lines.slice(at, next < 0 ? undefined : next)
+      return block.find((l) => l.startsWith("[seq1] "))!
+    }
+    // game-0001（执舵侧 1）：两侧行都必须以 player1 为 our（hand 0）+ player0 为 opp（hand 5）
+    expect(nonAction("game-0001")).toContain("hand 0 | opp hand 5")
+    expect(action("game-0001")).toContain("hand 0 | opp hand 5")
+    expect(nonAction("game-0001")).not.toContain("hand 5[311502")
+    // game-0002（执舵侧 0）与 game-0003（无 side 键 ⇒ 回落文件侧 0）：同形、同列
+    for (const game of ["game-0002", "game-0003"]) {
+      expect(nonAction(game)).toContain("hand 5[311502,311502,311502,311502,311502] | opp hand 0")
+      expect(action(game)).toContain("hand 5[311502,311502,311502,311502,311502] | opp hand 0")
+    }
+  })
+
+  it("fullDigest 头部文案自述逐局视角（per-game trace.side ?? 文件侧 0 + 实际侧分布）", async () => {
+    const text = await readFile(join(packDir, "fullDigest.txt"), "utf-8")
+    const header = text.split("\n")[0]!
+    // 旧文案「side 0 view」已欠描述（渲染早已逐局取 trace.side），不得残留
+    expect(header).not.toContain("side 0 view")
+    expect(header).toContain("organizer evidencePack")
+    expect(header).toContain("per-game view = that game's trace.side ?? file side 0")
+    // 分布按本 fixture：game-0001 side=1 / game-0002 side=0 / game-0003 无 side 键回落 0
+    expect(header).toContain("selected games with a trace: side0 ×2 / side1 ×1")
+    // 头部仍是单行、且不因逐局文案多出换行
+    expect(header.startsWith("# fullDigest — per-game decision evidence with relaxed limits (")).toBe(true)
+  })
+
+  it("stateSignatures.jsonl 的 side 列与渲染视角同源（trace.side）", async () => {
+    const rows = (await readFile(join(packDir, "stateSignatures.jsonl"), "utf-8"))
+      .trim().split("\n").map((l) => JSON.parse(l) as { game: string; side?: number })
+    const sideOf = (game: string) => rows.find((r) => r.game === game)!.side
+    expect(sideOf("game-0001")).toBe(1)
+    expect(sideOf("game-0002")).toBe(0)
+    expect(sideOf("game-0003")).toBeUndefined()
   })
 })

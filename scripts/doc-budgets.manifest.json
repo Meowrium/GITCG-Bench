@@ -1,0 +1,20 @@
+{
+  "unit": "effective_words = ASCII words + CJK chars / 2.65",
+  "scope": "父级文档三类：根 AGENTS.md / 子树 AGENTS.md / 包 README；其余层由评审治理",
+  "files": {
+    "AGENTS.md": 1200,
+    "docs/AGENTS.md": 1450,
+    "packages/gi-agent/AGENTS.md": 600,
+    "packages/gi-ml/AGENTS.md": 600
+  },
+  "globs": {
+    "packages/*/README.md": 1500
+  },
+  "exempt": [
+    "**/prompts/**",
+    "docs/records/**",
+    "packages/gitcg-theory/paper-scout/**",
+    ".opencode/**",
+    "output/**"
+  ]
+}

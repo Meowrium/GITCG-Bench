@@ -11,12 +11,13 @@
   },
   "packageManager": "pnpm@11.3.0",
   "scripts": {
-    ".filter": "gnx scripts/filter.ts",
-    ".filter-prod": "gnx scripts/filter.ts -P",
-    "build": "pnpm .filter build",
+    "pfilter": "gnx scripts/filter.ts",
+    "pfilter-prod": "gnx scripts/filter.ts -P",
+    "build": "pnpm pfilter build",
     "test": "pnpm -r test",
     "publish": "pnpm -r publish",
-    "build:no-typing": "NO_TYPING=1 pnpm build"
+    "build:no-typing": "NO_TYPING=1 pnpm build",
+    "docs:check": "gnx scripts/docs/check.ts"
   },
   "devDependencies": {
     "@bufbuild/buf": "^1.47.2",

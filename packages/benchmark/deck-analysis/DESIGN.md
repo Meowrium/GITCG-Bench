@@ -191,7 +191,7 @@ interface KeyCard {
   checkbox 中以 `[已录:draw/ramp]` 标出他卡组已录入的卡牌。
 - **下游整合**（题目生成/judge，阶段 1-3 实现时遵循）：按 `definitionId` 去重，
   同一张卡的多个 role 合并为多标签；T2 检查清单中的组件数量按去重后计数。
-  **评分按角色覆盖度从严**：多属性组件需答出全部已标角色才得满分
+  **评分按角色覆盖率从严**：多属性组件需答出全部已标角色才得满分
   （全覆盖 → 1；只答出部分角色 → 0.5；答错角色或漏答组件 → 0），
   题面会显式告知"只答一种视为不完整"，保证公平。
 
@@ -310,7 +310,7 @@ v1.0 草案（曾写在本文件 §3）与 v3.0 冻结版的差异，供历史�
 | v1.0 | v3.0 | 说明 |
 |------|------|------|
 | `keyComponents`（7 种 role 平铺） | `keyCards`（7 组，role 随组定） | `draw_and_dice`→`draw`、`survival`→`sustain`、`damage_amplifier`→独立 `damage` 组、新增 `flex` 组（role=`flex_slot`） |
-| `threatCounterMap.threat.type` = one_shot/snowball/lockdown/outgrind | `threats.kind` = lethal/ramping/disrupting/grinding | 一一对应：lethal≈one_shot、ramping≈snowball、disrupting≈lockdown、grinding≈outgrind；`existingCounterCards` 语义不变 |
+| `threatCounterMap.threat.type` = one_shot/snowball/lockdown/outgrind | `threats.kind` = lethal/ramping/disrupting/grinding | 一一对应：lethal≈one_shot、ramping≈snowball、disrupting≈lockdown、grinding≈outgrind；`existingCounterCards` 含义不变 |
 | `matchups[]` 内嵌于卡组文件 | 独立 `matchups/` 目录，每无序对一份（双视角合并） | 支持 28 对局规模与断点续标 |
 | （无） | `playOrder`（先后手）、`deckProfile`（画像）、`assessment` | v3.0 新增维度 |
 
@@ -656,7 +656,7 @@ pnpm annotate --batch deck-analysis/data/deck-list.json --mirror --resume
 - **每次编辑后自动保存**（Ctrl+C 不丢数据）；"保存并退出"额外打印校验告警
   （如：同一牌进多个关键卡组、开局序列总骰数 >8、对局缺 decisiveFactor）。
 - 批量模式进度持久化到 `data/.batch-progress.json`；`--resume` 跳过已完成项。
-- 非 TTY 环境回退为数字序号输入（仅适合冒烟，不建议实际标注使用）。
+- 非 TTY 环境回退为数字序号输入（仅适合基本可用性检查，不建议实际标注使用）。
 
 输出：`data/ground-truth/{version}/decks/*.json` 与 `.../matchups/*.json`。
 
@@ -970,5 +970,5 @@ packages/benchmark/shared/
 | 正确答案来源 | data 源文件 | 专家推理（静态层）+ 引擎验证 |
 | 评分方式 | 关键词子串匹配 | 检查清单 + DSL 合法性 + LLM-judge |
 | 人工标注量 | 0 | 首次 ~37.5h（8 卡组 + 28 对局×双视角），后续 ~0（仅版本更新时追加） |
-| 核心价值 | 测量 LLM 训练数据覆盖度 | 测量 LLM 对复杂游戏的推理能力和迭代学习能力 |
+| 核心价值 | 测量 LLM 训练数据覆盖率 | 测量 LLM 对复杂游戏的推理能力和迭代学习能力 |
 | 是否涉及对战 | 否 | 是（迭代阶段，作为反思质量的输入） |

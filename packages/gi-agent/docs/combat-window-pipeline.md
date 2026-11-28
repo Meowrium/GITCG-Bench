@@ -1,12 +1,14 @@
 # Combat Window Pipeline
 
-> **⚠️ 状态：部分过时** — 管道架构仍在用，但 V25 主要依赖 self-play 训练数据而非 combat windows。 最后审阅：2026-05-16. 见 [INDEX.md](INDEX.md)
+> **⚠️ 状态：已冻结（legacy）** — 本生产线（11 个 CLI + extractor/analyzer/validator/aligner/importer/library）与 MCP `FragmentResolver` 的运行时遍历一并冻结：**代码不删不改**，仅作新状态机的行为对照物与「离线语料 → intent 挖掘」的指纹/对齐资产；无语料、上游 digest 通道从未接通。处置决定与替代形态（GamePlanV2 的 `intent` 层）见 [strategy-mesh-unification 记录](../../../docs/records/archived/architecture/2026-09-15-strategy-mesh-unification.md) §10。以下为冻结时的口径说明，不反映当前引擎形态。
 
-这份文档对应 `packages/gi-agent` 里的一阶段局部树流水线。目标不是直接训练最终 AI，而是把对局日志整理成可验证的 `combat_window_plan` 种子库。
+> **⚠️ 口径断点（2026-09-26）**：本管线（`replay-alignment.ts` 等）经 `sim.legalActions()`（VALID 子集）下标调用 `sim.step`；commit `4ff21802`（SimAdapter fullIndex 映射修复）之前的全部历史产出（窗口树、replay 对齐、library 评估、concept 导出）与修复后数值**不可直接比较**。详见 [CUTOFF-NOTICE-20260926.md](../../../packages/gi-agent/output/attribution-testdata/CUTOFF-NOTICE-20260926.md)。
+
+这份文档对应 `packages/gi-agent` 里的一阶段局部树管线。目标不是直接训练最终 AI，而是把对局日志整理成可验证的 `combat_window_plan` 种子库。
 
 ## 目标
 
-流水线分三步：
+管线分三步：
 
 1. 从 `runtime-plans/` 里提取 2 到 4 动作的候选窗口
 2. 用 LLM 对每个窗口做赛后结构化分析，生成 `combat_window_plan`
@@ -24,7 +26,7 @@
 
 ## 命令
 
-在 [package.json](<repo-root>/packages/gi-agent/package.json) 里新增了三条命令：
+在 [package.json](../package.json) 里共有 11 条命令（全 `combat-window:*` 前缀，逐条旗标见 [docs/cli-help.md](../../../docs/cli-help.md)）：
 
 - `pnpm run combat-window:extract`
 - `pnpm run combat-window:analyze`
@@ -35,6 +37,8 @@
 - `pnpm run combat-window:query-library`
 - `pnpm run combat-window:evaluate-library`
 - `pnpm run combat-window:evaluate-workload`
+- `pnpm run combat-window:export-concepts`
+- `pnpm run combat-window:export-combo-concepts`
 
 ## 1. 提取候选窗口
 
@@ -67,7 +71,7 @@ pnpm run combat-window:extract `
 
 ## 2. 赛后结构化分析
 
-这一步需要 OpenAI API 环境变量。仓库里已有说明见 [README.md](<repo-root>/packages/gi-agent/README.md#L316)。
+这一步需要 OpenAI API 环境变量。仓库里已有说明见 [README.md](../README.md#L316)。
 
 ```powershell
 cd packages/gi-agent
@@ -136,7 +140,7 @@ pnpm run combat-window:align-replay `
   --threshold 0.6
 ```
 
-这一步会为每棵 tree 生成一个 `replay_alignment`，并在命中时额外生成 `canonical_fingerprint`：
+这一步会为每棵 tree 生成一个 `replay_alignment`，并在匹配时额外生成 `canonical_fingerprint`：
 
 - `matched`
 - `matchup_id`
@@ -196,7 +200,7 @@ pnpm run combat-window:import-branch-eval `
   --status validated
 ```
 
-导入后，每棵命中的 tree 会补一个 `branch_eval_summary`，核心字段：
+导入后，每棵匹配的 tree 会补一个 `branch_eval_summary`，核心字段：
 
 - `best_action_win_rate`
 - `replay_action_win_rate`
@@ -274,7 +278,7 @@ pnpm run combat-window:query-library `
 当前 selector 有两个刻意保守的设计：
 
 - 默认要求 `deck_fingerprint_self` 一致，否则直接过滤
-- 如果 runtime artifact 缺少 `character_definitions`，检索仍会退化为“部分指纹命中”
+- 如果 runtime artifact 缺少 `character_definitions`，检索仍会退化为“部分指纹匹配”
 - 如果 digest 自带 `character_definitions`，selector 会自动恢复双方 deck fingerprint 和 active character definition id，不需要额外传参
 
 ## 8. 评估检索质量
@@ -354,7 +358,7 @@ pnpm run combat-window:evaluate-workload `
 - `strong_match_count`
   有多少窗口的 top-1 分数超过阈值
 - `deck_pairs`
-  覆盖缺口集中在哪些 self deck / opp deck 组合
+  未覆盖的场景集中在哪些 self deck / opp deck 组合
 - `top_match_matchups`
   当前 workload 最常被哪类 matchup 树吸附
 
@@ -406,17 +410,17 @@ pnpm run combat-window:evaluate-workload `
 
 ## 代码位置
 
-- 提取器：[window-extractor.ts](<repo-root>/packages/gi-agent/src/learning/combat-windows/window-extractor.ts)
-- LLM 分析器：[post-analysis.ts](<repo-root>/packages/gi-agent/src/learning/combat-windows/post-analysis.ts)
-- 树库存储：[tree-lake.ts](<repo-root>/packages/gi-agent/src/learning/combat-windows/tree-lake.ts)
-- 验证器：[tree-validator.ts](<repo-root>/packages/gi-agent/src/learning/combat-windows/tree-validator.ts)
-- replay 对齐器：[replay-alignment.ts](<repo-root>/packages/gi-agent/src/learning/combat-windows/replay-alignment.ts)
-- branch-eval 导入器：[branch-eval-import.ts](<repo-root>/packages/gi-agent/src/learning/combat-windows/branch-eval-import.ts)
-- library 导出器：[export-library.ts](<repo-root>/packages/gi-agent/src/learning/combat-windows/export-library.ts)
-- library 检索器：[library-selector.ts](<repo-root>/packages/gi-agent/src/learning/combat-windows/library-selector.ts)
-- library 评估器：[library-evaluator.ts](<repo-root>/packages/gi-agent/src/learning/combat-windows/library-evaluator.ts)
-- workload 评估器：[library-workload-evaluator.ts](<repo-root>/packages/gi-agent/src/learning/combat-windows/library-workload-evaluator.ts)
-- runtime digest 特征工具：[runtime-digest-utils.ts](<repo-root>/packages/gi-agent/src/learning/combat-windows/runtime-digest-utils.ts)
+- 提取器：[window-extractor.ts](../src/learning/combat-windows/window-extractor.ts)
+- LLM 分析器：[post-analysis.ts](../src/learning/combat-windows/post-analysis.ts)
+- 树库存储：[tree-lake.ts](../src/learning/combat-windows/tree-lake.ts)
+- 验证器：[tree-validator.ts](../src/learning/combat-windows/tree-validator.ts)
+- replay 对齐器：[replay-alignment.ts](../src/learning/combat-windows/replay-alignment.ts)
+- branch-eval 导入器：[branch-eval-import.ts](../src/learning/combat-windows/branch-eval-import.ts)
+- library 导出器：[export-library.ts](../src/learning/combat-windows/export-library.ts)
+- library 检索器：[library-selector.ts](../src/learning/combat-windows/library-selector.ts)
+- library 评估器：[library-evaluator.ts](../src/learning/combat-windows/library-evaluator.ts)
+- workload 评估器：[library-workload-evaluator.ts](../src/learning/combat-windows/library-workload-evaluator.ts)
+- runtime digest 特征工具：[runtime-digest-utils.ts](../src/learning/combat-windows/runtime-digest-utils.ts)
 
 ## 推荐起步规模
 

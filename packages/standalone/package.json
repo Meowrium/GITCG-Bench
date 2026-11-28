@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",
+    "lint": "eslint src/",
+    "test": "vitest run --config ../../vitest.config.ts",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview"
@@ -17,7 +19,9 @@
     "@gi-tcg/data-code-analyzer": "workspace:*",
     "@gi-tcg/deck-builder": "workspace:*",
     "@gi-tcg/detail-log-viewer": "workspace:*",
+    "@gi-tcg/mcp": "workspace:*",
     "@gi-tcg/state-editor": "workspace:*",
+    "@gi-tcg/typings": "workspace:*",
     "@gi-tcg/utils": "workspace:*",
     "@gi-tcg/web-ui-core": "workspace:*",
     "@vercel/analytics": "^1.2.0",

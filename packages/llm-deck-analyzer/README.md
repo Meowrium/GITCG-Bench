@@ -62,7 +62,7 @@ pnpm exec gnx src/cli/analyze-deck-rich.ts
 ```
 
 输出 JSON：`{ deckCode, deckName, baseline, deckContext }`
-- `baseline` — 启发式基线（可选参考）
+- `baseline` — 启发式参照值（可选参考）
 - `deckContext` — 纯数据结构化上下文（characters / cards / entityDescriptions / generatedHandCards / summary）
 - **不含 `analysis` 块**（triggerChains / comboClock / skillEfficiency 等启发式中间产物已移除）
 
@@ -188,5 +188,5 @@ const matchupFeatures = await extractMatchupFeaturesV2(deckA, deckB)
 - `extractDeckFeaturesV2()` 输出 `dense + sparse + actionCards + graph + labels + diagnostics`
 - `extractMatchupFeaturesV2()` 输出完整交叉特征、桥接 graph 和 matchup labels
 - 词表、类型与 schema 位于 `src/features/`
-- 示例脚本：`bun run extract:features:v2`
+- 示例脚本：`pnpm run extract:features:v2`
 - 自动生成的样例输出：`examples/features-v2.fixture.json`

@@ -68,7 +68,7 @@ export {
   type PolicyPlayerSearchOptions,
   type PolicyPlayerGameContext,
 } from "./runtime/io/policy-player-io.js";
-// ── One-Shot GamePlan（赛前决策树 benchmark；docs/plans/2026-08-21-one-shot-gameplan-benchmark.md）──
+// ── One-Shot GamePlan（赛前决策树 benchmark；设计记录见 docs/records/archived/testing/2026-08-21-one-shot-gameplan-benchmark.md）──
 export * from "./runtime/plan-oneshot/index.js";
 export { BaselinePolicy, type BaselinePolicyOptions } from "./runtime/policy/baseline-policy.js";
 export { EvaluatorPolicy, type EvaluatorPolicyOptions } from "./runtime/policy/evaluator-policy.js";

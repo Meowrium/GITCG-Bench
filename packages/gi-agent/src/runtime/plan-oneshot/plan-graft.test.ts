@@ -19,13 +19,15 @@
  */
 
 import { describe, expect, it } from "vitest"
-import type { GamePlanV1 } from "./game-plan-v1.js"
+import type { GamePlanV1, WhenConditionV1 } from "./game-plan-v1.js"
+import type { GamePlanV2 } from "./game-plan-v2.js"
 import {
   PLAN_ALTERNATES_VERSION,
   adoptedUnitMap,
   applyRouteGraft,
   buildAlternatesSidecar,
   checkGraftUnits,
+  intentMeshIssues,
   normalizeGraftUnit,
   planShapeSummary,
   type AlternateCandidate,
@@ -87,6 +89,92 @@ describe("normalizeGraftUnit", () => {
     expect(normalizeGraftUnit("phase:")).toBeNull()
     expect(normalizeGraftUnit("opening+fallback")).toBeNull()
     expect(normalizeGraftUnit(42)).toBeNull()
+  })
+
+  it("intent:<id> 单元（GamePlanV2，§4.6）", () => {
+    expect(normalizeGraftUnit("intent:setup_332006")).toBe("intent:setup_332006")
+    expect(normalizeGraftUnit(" intent:burst ")).toBe("intent:burst")
+    expect(normalizeGraftUnit("intent:")).toBeNull()
+  })
+})
+
+// ── GamePlanV2 intent 单元（§4.6）───────────────────────────────────────
+
+const v2Plan = (intents: Array<{ id: string; entry_priority: number; next?: Array<{ to: string; priority: number; condition: WhenConditionV1[] }> }>): GamePlanV2 => ({
+  ...(plan() as Omit<GamePlanV1, "version">),
+  version: "GamePlanV2",
+  intents: intents.map((i) => ({
+    id: i.id,
+    entry_priority: i.entry_priority,
+    rules: [{ priority: 1, then: { action_case: "declareEnd" as const }, reason: `${i.id} 局部` }],
+    ...(i.next !== undefined ? { next: i.next } : {}),
+  })),
+})
+
+describe("applyRouteGraft / checkGraftUnits：intent:<id>（§4.6）", () => {
+  it("原位替换已有意图 / 追加缺失意图，其余单元保留工作树", () => {
+    const working = v2Plan([{ id: "setup", entry_priority: 1 }])
+    const cand = v2Plan([{ id: "setup", entry_priority: 9 }, { id: "burst", entry_priority: 5 }])
+    const replaced = applyRouteGraft(working, cand, ["intent:setup"])
+    expect(replaced.applied).toEqual(["intent:setup"])
+    expect(replaced.plan.intents?.map((i) => [i.id, i.entry_priority])).toEqual([["setup", 9]])
+    const appended = applyRouteGraft(working, cand, ["intent:burst"])
+    expect(appended.plan.intents?.map((i) => i.id)).toEqual(["setup", "burst"])
+    // 输入不被修改
+    expect(working.intents?.map((i) => i.entry_priority)).toEqual([1])
+  })
+
+  it("候选树内不存在 ⇒ 守卫报错（既有守卫口径不变）", () => {
+    const working = v2Plan([{ id: "setup", entry_priority: 1 }])
+    const cand = v2Plan([{ id: "setup", entry_priority: 9 }])
+    const r = checkGraftUnits(cand, ["intent:ghost"], { working })
+    expect(r.ok).toBe(false)
+    if (!r.ok) expect(r.errors.some((e) => e.includes("does not exist in the candidate tree"))).toBe(true)
+  })
+
+  it("post-graft 边闭合性：候选意图的 to 指向工作树里不存在的 id ⇒ 拒绝", () => {
+    const working = v2Plan([{ id: "setup", entry_priority: 1 }])
+    // 候选内部自洽（burst 存在），但工作树没有 burst；嫁接 setup 后 setup→burst 悬空
+    const cand = v2Plan([
+      { id: "setup", entry_priority: 9, next: [{ to: "burst", priority: 1, condition: [] }] },
+      { id: "burst", entry_priority: 5 },
+    ])
+    const guarded = checkGraftUnits(cand, ["intent:setup"], { working })
+    expect(guarded.ok).toBe(false)
+    if (!guarded.ok) expect(guarded.errors.some((e) => e.includes("post-graft V2 check failed") && e.includes("edge closure"))).toBe(true)
+    // 同源边 priority 重复也被拦（§3.4 #3）
+    const dup = v2Plan([{ id: "setup", entry_priority: 9, next: [{ to: "setup", priority: 1, condition: [] }, { to: "setup", priority: 1, condition: [] }] }])
+    const g2 = checkGraftUnits(dup, ["intent:setup"], { working })
+    expect(g2.ok).toBe(false)
+  })
+
+  it("闭合的工作树 + 候选 ⇒ 通过；不传 working 时跳过闭合性核验（旧调用点零变化）", () => {
+    const working = v2Plan([
+      { id: "setup", entry_priority: 1, next: [{ to: "burst", priority: 1, condition: [] }] },
+      { id: "burst", entry_priority: 2 },
+    ])
+    const cand = v2Plan([{ id: "setup", entry_priority: 9, next: [{ to: "burst", priority: 1, condition: [] }] }])
+    expect(checkGraftUnits(cand, ["intent:setup"], { working }).ok).toBe(true)
+    expect(checkGraftUnits(cand, ["intent:setup"]).ok).toBe(true)
+  })
+
+  it("单次/累计上限与已采纳守卫对 intent 单元同样生效", () => {
+    const working = v2Plan([{ id: "setup", entry_priority: 1 }])
+    const cand = v2Plan([{ id: "setup", entry_priority: 9 }, { id: "burst", entry_priority: 5 }])
+    expect(checkGraftUnits(cand, ["intent:setup", "intent:burst"], { working, maxUnits: 1 }).ok).toBe(false)
+    expect(checkGraftUnits(cand, ["intent:setup"], { working, adopted: new Set(["intent:setup"]) }).ok).toBe(false)
+    expect(checkGraftUnits(cand, ["intent:setup"], { working, graftedThisRun: new Set(["intent:setup"]) }).ok).toBe(false)
+  })
+
+  it("工作树无 intents 键时嫁接意图不自动升版（§3.3）；intentMeshIssues 独立可用", () => {
+    const v1 = plan()
+    const cand = v2Plan([{ id: "setup", entry_priority: 1 }])
+    const { plan: out, applied } = applyRouteGraft(v1, cand, ["intent:setup"])
+    expect(applied).toEqual(["intent:setup"])
+    expect(out.version).toBe("GamePlanV1")
+    expect((out as unknown as GamePlanV2).intents?.map((i) => i.id)).toEqual(["setup"])
+    expect(intentMeshIssues(out)).toEqual([])
+    expect(intentMeshIssues(v2Plan([{ id: "a", entry_priority: 1, next: [{ to: "ghost", priority: 1, condition: [] }] }]))).toHaveLength(1)
   })
 })
 
@@ -173,7 +261,7 @@ describe("checkGraftUnits", () => {
   it("单次 >2 个单元 → 拒绝", () => {
     const r = checkGraftUnits(candidate(), ["opening", "fallback", "rules"])
     expect(r.ok).toBe(false)
-    if (!r.ok) expect(r.errors.join("\n")).toContain("单次最多嫁接 2 个单元")
+    if (!r.ok) expect(r.errors.join("\n")).toContain("at most 2 units can be grafted per call")
   })
 
   it("非数组 / 空数组 / 非法 unit / 重复 unit → 拒绝", () => {
@@ -181,10 +269,10 @@ describe("checkGraftUnits", () => {
     expect(checkGraftUnits(candidate(), []).ok).toBe(false)
     const bad = checkGraftUnits(candidate(), ["opening", "opening"])
     expect(bad.ok).toBe(false)
-    if (!bad.ok) expect(bad.errors.join("\n")).toContain("重复")
+    if (!bad.ok) expect(bad.errors.join("\n")).toContain("repeated")
     const illegal = checkGraftUnits(candidate(), ["opening:all"])
     expect(illegal.ok).toBe(false)
-    if (!illegal.ok) expect(illegal.errors.join("\n")).toContain("非法")
+    if (!illegal.ok) expect(illegal.errors.join("\n")).toContain("is invalid")
   })
 
   it("phaseId 必须在候选树中存在（工作树有、候选树没有也拒绝）", () => {
@@ -192,7 +280,7 @@ describe("checkGraftUnits", () => {
     expect(r.ok).toBe(false)
     if (!r.ok) {
       expect(r.errors.join("\n")).toContain("phase:nope")
-      expect(r.errors.join("\n")).toContain("候选树中不存在")
+      expect(r.errors.join("\n")).toContain("does not exist in the candidate tree")
     }
     // burst 在候选树中存在 → 放行
     expect(checkGraftUnits(candidate(), ["phase:burst"]).ok).toBe(true)
@@ -201,19 +289,19 @@ describe("checkGraftUnits", () => {
   it("已采纳单元（候选 adoptedUnits）→ 拒绝", () => {
     const r = checkGraftUnits(candidate(), ["opening"], { adopted: new Set(["opening"]) })
     expect(r.ok).toBe(false)
-    if (!r.ok) expect(r.errors.join("\n")).toContain("已被该候选采纳")
+    if (!r.ok) expect(r.errors.join("\n")).toContain("was already adopted by this candidate")
   })
 
   it("本 run 已从其他候选嫁接 → 拒绝", () => {
     const r = checkGraftUnits(candidate(), ["fallback"], { graftedThisRun: new Set(["fallback"]) })
     expect(r.ok).toBe(false)
-    if (!r.ok) expect(r.errors.join("\n")).toContain("本 run 已从其他候选嫁接")
+    if (!r.ok) expect(r.errors.join("\n")).toContain("already grafted from another candidate")
   })
 
   it("本 run 累计上限：已嫁接 1 个后再嫁 2 个 → 拒绝", () => {
     const r = checkGraftUnits(candidate(), ["opening", "fallback"], { graftedThisRun: new Set(["rules"]) })
     expect(r.ok).toBe(false)
-    if (!r.ok) expect(r.errors.join("\n")).toContain("超过本 run 上限 2")
+    if (!r.ok) expect(r.errors.join("\n")).toContain("exceed the per-run limit of 2")
     // 再嫁 1 个仍可
     expect(checkGraftUnits(candidate(), ["opening"], { graftedThisRun: new Set(["rules"]) }).ok).toBe(true)
   })
@@ -222,11 +310,11 @@ describe("checkGraftUnits", () => {
 describe("planShapeSummary", () => {
   it("给出首发/phases/rules/fallback 的紧凑形态", () => {
     const s = planShapeSummary(candidate())
-    expect(s).toContain("opening 首发=1403")
-    expect(s).toContain("phases=2（burst/late）")
+    expect(s).toContain("opening first=1403")
+    expect(s).toContain("phases=2 (burst/late)")
     expect(s).toContain("global rules=2")
     expect(s).toContain("fallback=declare_end")
-    expect(planShapeSummary(plan({ phases: [] }))).toContain("phases=0；")
+    expect(planShapeSummary(plan({ phases: [] }))).toContain("phases=0;")
   })
 })
 

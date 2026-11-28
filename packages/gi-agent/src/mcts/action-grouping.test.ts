@@ -99,6 +99,36 @@ describe("progressiveWidth", () => {
     expect(large.length).toBeLessThanOrEqual(20)
   })
 
+  it("同分代表选取按 actionKey（不依赖引擎下标顺序）", () => {
+    const groups: ActionGroupKey[] = ["damage", "damage", "damage"]
+    const prior = [0.2, 0.2, 0.2]
+    const keys = ["cc", "aa", "bb"]
+    const kept = progressiveWidth(groups, prior, 0.5, 1, keys)
+    // 预算 = 1 个族代表；同分 ⇒ actionKey 最小者
+    expect(kept).toEqual([1])
+    expect(keys[kept[0]]).toBe("aa")
+  })
+
+  it("打乱候选顺序不改变保留集合（键相同）", () => {
+    const groups: ActionGroupKey[] = ["damage", "damage", "support_setup", "pass", "damage"]
+    const prior = [0.2, 0.2, 0.1, 0.1, 0.2]
+    const keys = ["kk5", "kk1", "kk3", "kk4", "kk2"]
+    const kept = progressiveWidth(groups, prior, 0.5, 3, keys)
+    const order = [4, 2, 0, 3, 1]
+    const shuffledGroups = order.map((i) => groups[i])
+    const shuffledPrior = order.map((i) => prior[i])
+    const shuffledKeys = order.map((i) => keys[i])
+    const keptShuffled = progressiveWidth(
+      shuffledGroups,
+      shuffledPrior,
+      0.5,
+      3,
+      shuffledKeys,
+    )
+    expect(keptShuffled.map((i) => shuffledKeys[i]).sort())
+      .toEqual(kept.map((i) => keys[i]).sort())
+  })
+
   it("prefers higher-prior candidates when widening within a family", () => {
     const groups: ActionGroupKey[] = ["damage", "damage", "damage"]
     const prior = [0.1, 0.7, 0.2]

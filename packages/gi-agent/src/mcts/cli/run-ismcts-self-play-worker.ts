@@ -20,9 +20,10 @@
  * owns its own `@gi-tcg/data`, `V30NeuralPredictor`, and `DataLake` instances
  * (SQLite WAL mode serialises concurrent writers).
  *
- * Determinism: every (workerId, matchupId, gameOrdinal) triple maps to a
- * unique (shuffleSeed, decisionSeedBase) pair via `deriveGameSeeds`, so the
- * generated samples are reproducible given the same `cfg.seed`.
+ * Determinism: every (workerId, matchupId, gameOrdinal) triple maps to one
+ * raw seed via `deriveSelfPlaySeeds`, then to dice / two deck-shuffle / search
+ * seeds via the engine's `deriveGameSeeds`, so the generated samples are
+ * reproducible given the same `cfg.seed`.
  *
  * See `docs/ismcts-selfplay-perf-optimizations.md` §方案一.
  */
@@ -34,7 +35,7 @@ import getData from "@gi-tcg/data"
 import { DataLake } from "../../db/data-lake.js"
 import { V30NeuralPredictor } from "../../learning/encoder/neural-predictor.js"
 import {
-  deriveGameSeeds,
+  deriveSelfPlaySeeds,
   playAndRecord,
   type SelfPlayConfig,
 } from "./run-ismcts-self-play.js"
@@ -85,7 +86,7 @@ async function main(): Promise<WorkerResult> {
   try {
     for (const mu of input.matchups) {
       for (let g = 0; g < mu.games; g++) {
-        const { shuffleSeed, decisionSeedBase, gameId } = deriveGameSeeds(
+        const { derivation, gameId } = deriveSelfPlaySeeds(
           input.cfg.seed,
           mu.id,
           g,
@@ -97,10 +98,9 @@ async function main(): Promise<WorkerResult> {
           mu.deck1,
           predictor,
           input.cfg,
-          shuffleSeed,
+          derivation,
           gameId,
           lake,
-          decisionSeedBase,
         )
         totalGames++
         totalInserted += inserted

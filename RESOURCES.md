@@ -6,16 +6,15 @@
 - `packages/gi-agent/AGENTS.md` — 包结构契约，CLI 入口表，依赖方向，公共 API
 
 ### gi-agent docs/
-- `docs/INDEX.md` — 文档索引
-- `docs/READEME.md` — 包总览
-- `docs/v26-ai-architecture-recommendations.md` — 架构建议（第 26 版复盘）
-- `docs/v28-gi-agent-ml-review-and-improvement-plan.md` — ML review
-- `docs/combat-window-pipeline.md` — 局部窗口树流水线
-- `docs/plans/2026-04-08-hidden-constraints-analysis.md` — 隐式约束分析
-- `docs/plans/2026-04-24-skill-to-execution-gap.md` — 技能到执行的 gap
+- `packages/gi-agent/docs/README.md` — 包内文档人工索引
+- `packages/gi-agent/docs/v26-ai-architecture-recommendations.md` — 架构建议（第 26 版复盘）
+- `packages/gi-agent/docs/v28-gi-agent-ml-review-and-improvement-plan.md` — ML review
+- `packages/gi-agent/docs/combat-window-pipeline.md` — 局部窗口树管线
+- `docs/records/archived/feature/2026-04-08-hidden-constraints-analysis.md` — 隐式约束分析（仓库根记录层）
+- `docs/records/proposed/architecture/2026-04-24-skill-to-execution-gap.md` — 技能到执行的 gap（仓库根记录层）
 
 ### Archive docs（项目演进历史，可过后再看）
-- `docs/archive/` 下的各种 v5-v25 复盘文档
+- `packages/gi-agent/docs/archive/` 下的各种 v5-v25 复盘文档
 - 按需翻阅
 
 ### 相关包

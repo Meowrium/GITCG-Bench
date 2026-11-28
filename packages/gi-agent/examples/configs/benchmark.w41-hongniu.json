@@ -1,0 +1,28 @@
+{
+  "_doc": "W4.1 backfill follow-up — hongniu-mirror only. Deck codes copied verbatim from benchmark.v30-kpib.json (the benchmark used by self-play.v31-f6.json), so the recollection is matchup-identical to the original 2026-06-20 batch. `games` is overridden per run config via gamesMultiplier.",
+  "version": "v6.3.0",
+  "matchups": [
+    {
+      "id": "hongniu-mirror",
+      "deck0Name": "红牛",
+      "deck1Name": "红牛",
+      "deck0": "ApDg6RkOAqCw6ogPCECA9J0PCWDQ/cIPDNEgAsYQDKFgC8kQDLGQDtEQDeEQD9sQDvAA",
+      "deck1": "ApDg6RkOAqCw6ogPCECA9J0PCWDQ/cIPDNEgAsYQDKFgC8kQDLGQDtEQDeEQD9sQDvAA",
+      "games": 1,
+      "sideA": {
+        "name": "baseline-a",
+        "kind": "baseline",
+        "options": {
+          "endTurnPenalty": 5
+        }
+      },
+      "sideB": {
+        "name": "baseline-b",
+        "kind": "baseline",
+        "options": {
+          "endTurnPenalty": 5
+        }
+      }
+    }
+  ]
+}

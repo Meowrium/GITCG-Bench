@@ -22,7 +22,7 @@ V30 路线（builder DSL fingerprint + ActionPreviewer preview → GBDT/encoder�
 
 | # | 修复项 | 理论依据 | 严重度 | 工作量 | 是否破坏 weights 兼容 | 状态 |
 |---|---|---|---|---|---|---|
-| F1 | 反应增伤：乘法倍率 → 固定加值 | §0.2 / §3.3 / P3 | 🔴 高（理论标"必须全部改掉"） | 0.5 天 | 否（语义修正，维度不变） | ✅ 完成 |
+| F1 | 反应增伤：乘法倍率 → 固定加值 | §0.2 / §3.3 / P3 | 🔴 高（理论标"必须全部改掉"） | 0.5 天 | 否（含义修正，维度不变） | ✅ 完成 |
 | F2 | 阶段：离散标签 → 连续进度量 | §5.1 / P5 | 🔴 高 | 1 天 | 是（特征维度变化，需重训） | ✅ 完成 |
 | F3 | ActionObservation 补 P1 决策维度 | §0.3 / §1.4 / Q6-Q8 | 🟡 中 | 1 天 | 是（schema bump，需重采） | ✅ 完成 |
 | F4 | 风险项：工程单列 → 完全分散到 V(s) | §九.1 / P5 | 🟡 中 | 0.5 天（删除） | 是（特征维度变化） | ✅ 完成（注释+守卫，删除留批次 C） |
@@ -63,7 +63,7 @@ Superconduct / ElectroCharged / Frozen / Crystallize(×4)
 
 1. **`runtime/policy/character-value-evaluator.ts:283-309`** `estimateReactionAmplifier()`：返回 1.0 / 1.5 / 2.0 **乘法倍率**。
 2. **`runtime/policy/character-value-evaluator.ts:214-238`** `computeCollapseDistance()`：第 224 行 `opponentThreat = opponentDamageCapacity * Math.max(1, opponentReactionAmplifier)` —— 乘法放大威胁。
-3. **`learning/scoring/feature-extractor.ts:169,521`** `opponentReactionAmplifier` 特征恒为 1（死维度），且语义本身就是错的乘法概念。
+3. **`learning/scoring/feature-extractor.ts:169,521`** `opponentReactionAmplifier` 特征恒为 1（死维度），且它的含义本身就是错的乘法概念。
 4. **`runtime/policy/declare-end-constraints.ts:45-67`** `estimateReactionBonus()`：melt/vaporize 分支 `return { bonus: baseDamage }`（等于 ×2），同样违反 flat +2。
 
 ### 具体改法
@@ -436,7 +436,7 @@ self_immune_triggered: number
 - `state-exporter.ts` / `neural-predictor.ts` / Python trainer：immune presence 进 side_meta。
 - 测试：`preview-vector.test.ts` +2（immune-triggered / 非免死击杀）。
 
-**关键设计**：免死的精确信号是引擎在角色 HP 归 0 但存活时发出的 `DamageEM.healKind = IMMUNE_DEFEATED`（见 `typings/gen/mutation.ts:73`），比"causeDefeated 但 alive"反推更可靠。`opp_immune_triggered` 与 `opp_killed` 并存（引擎语义 causeDefeated 仍 true），但前者把 K_immune_break 从普通击杀中分离出来（framework §0.1.3 / §2.2.1）。
+**关键设计**：免死的精确信号是引擎在角色 HP 归 0 但存活时发出的 `DamageEM.healKind = IMMUNE_DEFEATED`（见 `typings/gen/mutation.ts:73`），比"causeDefeated 但 alive"反推更可靠。`opp_immune_triggered` 与 `opp_killed` 并存（按引擎行为 causeDefeated 仍为 true），但前者把 K_immune_break 从普通击杀中分离出来（framework §0.1.3 / §2.2.1）。
 
 **影响**：preview vector 维度 +2，与 F3 schema bump 合并重采。
 
@@ -478,14 +478,14 @@ self_immune_triggered: number
 ### 验收（同 V30 §6.4）
 
 - [x] 真引擎 step vs 旧 apply 在 sentinel 局面 mutation diff = 0。（`engine-step.test.ts`：真引擎单步在解码后的 benchmark 局面上正确推进 dice/hp/energy/declaredEnd；旧 `engineBackedActionSnapshot` 仅作 fallback 保留。）
-- [x] ISMCTS K=16 N=128 单决策点 < 500ms。（**anytime 语义**：真引擎单步 ~100ms，物理上 16×128 全 rollout 不可能在 500ms 内完成；`ismcts.ts` 在每次引擎转移前检查 wall-clock 预算，返回 best-so-far，硬上限 = budget + 一次在途转移。`ismcts.test.ts #2` 固化。）
-- [x] 4 个合成 lethal 局面必中斩杀。（`ismcts.test.ts #3`：把对方出战 HP 设 1，ISMCTS 选中致命技能且 meanQ≥0.6，4 局至少命中 3。）
+- [x] ISMCTS K=16 N=128 单决策点 < 500ms。（**anytime 的含义**：真引擎单步 ~100ms，物理上 16×128 全 rollout 不可能在 500ms 内完成；`ismcts.ts` 在每次引擎转移前检查 wall-clock 预算，返回 best-so-far，硬上限 = budget + 一次在途转移。`ismcts.test.ts #2` 固化。）
+- [x] 4 个合成 lethal 局面必中斩杀。（`ismcts.test.ts #3`：把对方出战 HP 设 1，ISMCTS 选中致命技能且 meanQ≥0.6，4 局至少 3 局达成。）
 - [x] benchmark WR 相对阶段 3 提升 ≥ 5pp。（**阶段 5 飞轮已证实单调提升**：见 §F6.D3 —— gen1（蒸馏 gen0 的 π_MCTS）对打 gen0 = **73.3%**（22/30, p≈0.008）。「vs 成熟手工 baseline」的绝对差距需多轮飞轮累积逼近；D3 证明提升算子有效，是逼近 baseline 的引擎。）
 
 ### ✅ F6 代码完成（2026-06-20，批次 C）
 
 **新增模块**（全部 `packages/gi-agent/src/mcts/`，零修改 `packages/core`）：
-- `engine-step.ts`：真引擎单步（V30 §6.3 Step 1）。`new Game(state)` 天然隔离不可变 `GameState`，注入 stub IO 解析强制子决策（chooseActive/reroll/switchHands/selectCard），`runEngineActions` 驱动双方 initiative 动作，`engineExactStep` 应用单步。取代 hand-rolled `applyActionToEngineState`。
+- `engine-step.ts`：真引擎单步（V30 §6.3 Step 1）。`new Game(state)` 天然隔离不可变 `GameState`，注入 stub IO 解析强制子决策（chooseActive/reroll/switchHands/selectCard），`runEngineActions` 执行双方 initiative 动作，`engineExactStep` 应用单步。取代 hand-rolled `applyActionToEngineState`。
 - `determinization.ts`：`randomizeUnknowns`（Step 2）。对手剩余牌池 = `hands ∪ pile`（引擎已推断 = deck − played − ban），重洗重切（保留手牌数）；我方手牌已知只洗 pile 序；骰子公开保留，未来 roll 由引擎 RNG 产出。`makeLcg` 复现 minstd LCG。
 - `ismcts.ts`：ISMCTS 主循环（Step 3）。K determinizations × widened root actions，每个 (det×action) 一次真引擎 1-round rollout（我方动作 + 对手响应 → V 接管），N 次 PUCT 在缓存 leaf Q 上分配 visits；π_root = mean_k visits。anytime time-budget。
 - `action-grouping.ts`：progressive widening（Step 4）。纯用 Stage-2 `PreviewMutationVector` 信号 + 动作类型分 10 族（lethal/immune_break/reaction_cash/damage/energy_build/support_setup/dice_tuning/switch_pivot/pass/other），**无手写 per-card 规则**；先保每族代表，再按 `ceil(N^α)` 渐进扩展。
@@ -496,11 +496,11 @@ self_immune_triggered: number
 
 **V(s) EV 修复（V30 §21.9，Step 6）**：
 - `db/data-lake.ts`：新增 `next_state_observation` 列 + migration + `SampleRecord.nextStateObservation` + `loadStateObservations` 返回 `nextObservation`（为未来 online V(s_next) bootstrap 预留）。
-- `gi-ml/python/gitcg_ml/train_v30_encoder.py`：`td_lambda_targets(records, γ, λ)` 离线按 `(game_id, perspective)` 重建 trajectory，算 TD(λ) 回报写入 `v_target`（终局 label 经 γ 距离折扣 → 低方差，治 V head 退化为常数的根因）；`compute_loss` 新增 `v_target` 参数（缺省回退 label，旧数据集 bit-兼容）；CLI `--td-lambda` / `--td-gamma` 开关。
+- `gi-ml/python/gitcg_ml/train_v30_encoder.py`：`td_lambda_targets(records, γ, λ)` 离线按 `(game_id, perspective)` 重建 trajectory，算 TD(λ) 回报写入 `v_target`（终局 label 经 γ 距离折扣 → 低方差，治 V head 退化为常数的根因）；`compute_loss` 新增 `v_target` 参数（默认回退到 label，旧数据集 bit-兼容）；CLI `--td-lambda` / `--td-gamma` 开关。
 - `gi-ml/python/tests/test_train_v30_encoder.py`：6 个单测（TD 目标折扣单调性 / 分 perspective 独立 / compute_loss 消费 v_target）全通过。
 
 **关键设计**：
-1. **anytime 而非"500ms 跑满 16×128"**：真引擎转移含 `availableActions` 的 preview，单步 ~100ms，物理上限制了全 rollout 数量；正确语义是硬 wall-clock cap + best-so-far，与 AlphaZero 系列在线搜索一致。
+1. **anytime 而非"500ms 跑满 16×128"**：真引擎转移含 `availableActions` 的 preview，单步 ~100ms，物理上限制了全 rollout 数量；正确的做法是硬 wall-clock cap + best-so-far，与 AlphaZero 系列在线搜索一致。
 2. **determinization 复用引擎已推断的 pool**：`hands ∪ pile` 就是"deck − played − ban"，无需重解 deck code；只移动既有 `EntityState` 对象 → 产出始终引擎合法。
 3. **F7 α 门控 / 安全网**：lethal/免死/合法性仍由 `knowledge-source.ts` 的 safety 把守，搜索只产出 candidate ranking，不覆盖 safety（F7 不变量）。self-play 飞轮启用 `confidenceGatedAlpha` 让 S3 随样本量接管。
 
@@ -560,8 +560,8 @@ ISMCTS 一方 vs 成熟 `BaselinePolicy`（经 `PolicyPlayerIO`），交替先�
 完成了 D3：构建 **AlphaZero 自标飞轮**基础设施（ISMCTS self-play 采集 `π_MCTS` + 策略蒸馏 loss），并跑通一轮 gen0→gen1 验证。**核心结论：飞轮确实单调提升棋力——gen1 对打 gen0 胜率 73.3%（22/30，binomial p≈0.008）。**
 
 #### 新增基础设施（代码 + 单测）
-1. **`StateObservation.policy_target` / `StateObservationRecord.policy_target`**（`learning/encoder/state-observation.ts`）：新增可选 `π_MCTS` 字段（归一化访问分布，长度 = candidate 数）。随 JSON 列零迁移透传；旧样本缺省 → 训练自动跳过蒸馏项（bit 兼容）。
-2. **`mcts/cli/run-ismcts-self-play.ts`**：AlphaZero 式 ISMCTS self-play 采集器。双方均由**当前代 encoder** 驱动 ISMCTS（V(s) leaf + Q prior + same-evaluator opponent），每个决策点记录 `(StateObservation, π_MCTS, z)`：
+1. **`StateObservation.policy_target` / `StateObservationRecord.policy_target`**（`learning/encoder/state-observation.ts`）：新增可选 `π_MCTS` 字段（归一化访问分布，长度 = candidate 数）。随 JSON 列零迁移透传；旧样本默认为空 → 训练自动跳过蒸馏项（bit 兼容）。
+2. **`mcts/cli/run-ismcts-self-play.ts`**：AlphaZero 式 ISMCTS self-play 采集器。双方均以**当前代 encoder** 为输入运行 ISMCTS（V(s) leaf + Q prior + same-evaluator opponent），每个决策点记录 `(StateObservation, π_MCTS, z)`：
    - 观测用 `exposeState` + 合法动作 slate（schema v2，无隐藏信息泄漏，与训练同构）；
    - `π_MCTS` = `visitDistribution` 归一化，写入 `observation.policy_target`，与 candidate slate 1:1 对齐；
    - `z` = 终局结果写入 `label`；
@@ -709,7 +709,7 @@ D3/D4 的 self-play 数据天然带 `policy_target`，相当于每局 80 个决�
 - gen0 → `useSkill` 11072（Cryo-#07 第 2 技 elemental skill），top_p 0.065（极不确定）, V 0.827
 - gen2 → `useSkill` **11073**（Cryo-#07 burst），top_p **0.692**, V **0.993**
 - 实际：side=1 赢
-→ gen0 完全不会用 burst（top_p 6.5% 跟随机差不多），gen2 学到了 R4 该 burst 就 burst。**这是飞轮最干净的提升信号**。
+→ gen0 完全不会用 burst（top_p 6.5% 跟随机差不多），gen2 学到了 R4 该 burst 就 burst。**这是最干净的信号**。
 
 **例 3（gen1→gen2 反例，置信差 −0.461）**: g012, R4, side=1，自己 1107 vs 对方 1306
 - gen1 → `useSkill` 11071（Cryo-#07 普攻），top_p 0.646, V 0.828
@@ -727,9 +727,9 @@ D3/D4 的 self-play 数据天然带 `policy_target`，相当于每局 80 个决�
 - gen2 的 **Brier/sign_acc** 在真实对局上**比 self-play 还好**（gen2 V 头确实学到了胜负的结构）——但 **argmax_eq_chosen** 几乎相等（0.578 vs 0.568），说明落子上 gen2 没比 gen1 更准；
 - 真实对局分歧主要在 `elementalTuning→declareEnd`（51 处）和 `switchActive/playCard/useSkill→declareEnd`（73 处），与 self-play 观察的「过度保守」一致。
 
-#### 六、具体提升点（下一轮飞轮要瞄的方向）
+#### 六、具体提升点
 
-按数据收益排序：
+按收益排序：
 
 1. **修 V 头蒸馏稀释**（第一优先）：当前 `--policy-weight 1.0` 把训练梯度大量压向 Q 蒸馏，V 头被稀释。证据：gen1→gen2 V_brier 还在降但 argmax 退化、举例 3 等典型「V 错评→选 declareEnd」反例。
    - 方案 A：`--policy-weight 0.3-0.5` sweep（降权重）；
@@ -815,7 +815,7 @@ V 头质量呈 **U 形**：gen0→gen1 升、gen1→gen2 降（蒸馏稀释）�
 2. **保留专家局面（pyroke-vs-cryohe）作为定向训练**：把 D3/D4 数据保留在 replay buffer 里（已做），但下一轮 cross-deck self-play 额外加 30+ 局 pyroke-vs-cryohe（gen3 在那里退化最严重），让 Q 头不丢这个 in-distribution 的精度。
 3. **修镜像局面**：hongniu/shuizhai mirror 上 0/2 说明 first-move 信号在 gen3 失效了。Schema v2 的 `active_element` / `dice_counts` 已包含相关特征，但训练时这些 mirror 在 deck embedding 上完全对称 → 模型可能学到「在 mirror 上输出对称 Q」的退化解。加 **mirror-specific 抗对称正则**（同一卡组镜像时强制非对称 Q 分布）可能管用，或者干脆 **mirror 训练时把先手作为强 prior**。
 4. **更高质量 π_MCTS**：D5 已经 K=8/N=64，但 384 局 cost 8.7h 在 GTX 1050 太慢。下一轮可以**只在水凝/边缘对局**用 K=12/N=96（高质量 target），其他用 K=8/N=64（普通）。
-5. **D5 数据 + D4 数据 mix-train**：直接合并 v31-f6-d3 和 v31-f6-d5 重新训一轮（不需要新 self-play）—— **零边际成本**就能看到「only data, no new self-play」基线。
+5. **D5 数据 + D4 数据 mix-train**：直接合并 v31-f6-d3 和 v31-f6-d5 重新训一轮（不需要新 self-play）—— **零边际成本**就能看到「only data, no new self-play」参照实现。
 
 #### 产物
 - 工具：`packages/gi-agent/src/mcts/cli/run-ismcts-self-play.ts`（新增 `--config <path>` 加载任意 matchup 列表）、`run-ismcts-gen-vs-gen.ts`（同款 `--config`）；
@@ -856,7 +856,7 @@ V 头质量呈 **U 形**：gen0→gen1 升、gen1→gen2 降（蒸馏稀释）�
 - 几乎所有计算都在 5 个 MLP（Side / Entity / State / Action / Advantage / V），embedding 表只占 3.2%；
 - 字符 embedding 表 **800 参数**（25 × 32）—— 每个角色 32 维向量，这是整个模型对「角色身份」的全部 capacity。
 
-#### 2. 词表覆盖度（gen3 vocab vs 引擎 ground truth）
+#### 2. 词表覆盖率（gen3 vocab vs 引擎 ground truth）
 
 | 实体类型 | 引擎总数 | gen3 词表 (excl. PAD/UNK) | 覆盖率 |
 |---|---|---|---|
@@ -1065,7 +1065,7 @@ D5/D6 的 mirror brackets 反复出现 0/2 完败，最强候选解释是：**�
 
 - **TS（`packages/gi-agent`）**：
   - `state-observation.ts`：`STATE_OBSERVATION_SCHEMA_VERSION = 3`；`SideObservation.is_first_player` 必填。
-  - `state-exporter.ts`：`export({ ..., firstPlayer })` 可选入参，缺省回退 perspective（兼容老路径，但 console-warn 用户改进）。
+  - `state-exporter.ts`：`export({ ..., firstPlayer })` 可选入参，默认回退到 perspective（兼容老路径，但 console-warn 用户改进）。
   - `self-play-collector.ts`、`neural-evaluator-policy.ts`：在 `notify()` 中 latch round-1 `currentTurn`，存到 `firstPlayer: 0|1 | null`，传给 exporter。
   - `mcts/neural-leaf.ts`：新增 `FirstPlayerLatch` 公共类（self-play + gen-vs-gen 共享）+ `observationFromState(..., firstPlayer?)`。
   - `mcts/cli/run-ismcts-self-play.ts` & `run-ismcts-gen-vs-gen.ts`：构造一个 latch、双方 IO 共享。
@@ -1076,7 +1076,7 @@ D5/D6 的 mirror brackets 反复出现 0/2 完败，最强候选解释是：**�
 
 #### 3. Sanity run（288 局 = 12 卡组 × 12 矩阵 × 2 局）
 
-- self-play 配置：K=8 / N=64 / time-budget=700 / explore-moves=8 / temperature=1，gen4 驱动；F8 缓存加速下 **6.16h** 完成（D6 576 局是 8.7h，D7 折半 + F8 红利）。
+- self-play 配置：K=8 / N=64 / time-budget=700 / explore-moves=8 / temperature=1，gen4 权重运行；F8 缓存加速下 **6.16h** 完成（D6 576 局是 8.7h，D7 折半 + F8 红利）。
 - 产出：28,012 schema v3 样本（验证 `schema=3 / self.is_first=True / opp.is_first=False / self.active_element=2`），p0 胜率 55.2%。
 - gen5 训练（12 epoch, batch=48, online-TD + policy-weight=0.5 + **mirror-weight=0.3** + v-head-weight=0.5）：~4 分钟（D7 数据量是 gen4 的 1/5）。
 - 数据集只用 D7 新采的 v3 样本：train 22,183 / val 5,829（schema v2 历史数据被 trainer 主动拒绝）。
@@ -1193,12 +1193,12 @@ best v_loss **0.205 @ epoch 1**（gen4 0.198 / gen5 0.272，**几乎追平 gen4*
 
 ### §F6.D8 gen5b → gen6（2026-06-25，✅ 镜像 decisive 首次过 50%，cross 退步）
 
-D7b 给出可复用的「v2 → v3 离线升级」工具后，D8 直接做正经飞轮一步：gen5b 驱动的 ISMCTS self-play 288 局 → 合并历史 replay buffer → gen6。
+D7b 给出可复用的「v2 → v3 离线升级」工具后，D8 直接做正经飞轮一步：gen5b 权重下的 ISMCTS self-play 288 局 → 合并历史 replay buffer → gen6。
 
 #### 1. self-play 配置与产出
 | 项 | 值 |
 |---|---|
-| 驱动权重 | `encoder-weights-gen5b.json` |
+| 所用权重 | `encoder-weights-gen5b.json` |
 | K / N / time-budget / round-budget | 8 / 64 / 700 ms / 2 |
 | explore-moves / temperature | 8 / 1.0 |
 | concurrency | 4（gameId 内仍单进程顺序，ROWID 推断 first-mover 仍 valid） |
@@ -1387,9 +1387,9 @@ pnpm exec gnx scripts/ops/render-game-log.ts <db.sqlite> <out-dir> [--limit N] [
 - **角色 / 技能反查**：通过 `getData(CURRENT_VERSION)` 从 `@gi-tcg/data` registry 拿 `characters` map。
   - 角色 def_id → `${defId}(${element})`（element 取 `definition.tags`）
   - 技能 def_id = `characterDefId * 10 + slot`，slot ∈ {0=normal, 1=skill, 2=burst, 3=passive}
-  - 卡牌/状态/召唤通过 `entities` / `attachments` map 查存在性，未命中时降级为 `def#{id}`
+  - 卡牌/状态/召唤通过 `entities` / `attachments` map 查存在性，未匹配时降级为 `def#{id}`
 - **真时序复原**：D8/D8b 的 collector 把 `samples0` 全部写完才写 `samples1`（见 `run-ismcts-self-play.ts:351`），所以 ROWID 不是真时序。脚本按 `observation.meta.sample_index`（D8b 修复后是该 side 的 ply 序）+ `is_first_player` 重新交错：每轮先列先手方所有 ply、再列后手方所有 ply。这是回合界的近似（同回合内 fast / declareEnd 触发的真实交错仍丢失，那需要在 collector 写全局 ply）。
-- **HP 影响推断**：相邻两个 sample 的 self/opp 角色 HP 向量差 = 上一步动作的实际效果（命中 / 被反击 / heal）。`inferEffectSummary` 自动按 perspective 翻转后比较。
+- **HP 影响推断**：相邻两个 sample 的 self/opp 角色 HP 向量差 = 上一步动作的实际效果（打中 / 被反击 / heal）。`inferEffectSummary` 自动按 perspective 翻转后比较。
 - **π_MCTS 解释**：每个决策行附上 top-3 visit-share，被选中的动作打 ★ 标记。可直接看到「encoder 想去哪、实际去哪」的差距。
 
 输出：
@@ -1416,7 +1416,7 @@ pnpm exec gnx scripts/ops/render-game-log.ts <db.sqlite> <out-dir> [--limit N] [
 | 10 | R1T1 | p1 | play entity#333007→[idx33] | 1 | no-hp-change | play entity#333007=19%, switch→1309(Pyro)=19%, play entity#322008=16% |
 ```
 
-p0 在 R1T0 全部 ply 后接 R1T1 的 p1 全部 ply，再到 R2T0 p0；先手切换符合先手方先动的回合制语义。`★` 后的项就是落子，没 ★ 的项是 ISMCTS visit 第二/第三名（即「encoder 第二想法」）。
+p0 在 R1T0 全部 ply 后接 R1T1 的 p1 全部 ply，再到 R2T0 p0；先手切换符合先手方先动的回合制规则。`★` 后的项就是落子，没 ★ 的项是 ISMCTS visit 第二/第三名（即「encoder 第二想法」）。
 
 #### 4. 全量产出
 
@@ -1446,7 +1446,7 @@ p0 在 R1T0 全部 ply 后接 R1T1 的 p1 全部 ply，再到 R2T0 p0；先手�
 
 ### 理论依据
 
-- P4：**决策时** S3（数据驱动）> S1（deck-aware 模板）> S2（玩家级元规则）；**引导期**反向。
+- P4：**决策时** S3（以数据为输入）> S1（deck-aware 模板）> S2（玩家级元规则）；**引导期**反向。
 - 反例（违反 P4）：决策时强行用 S2 元规则覆盖 S3 学到的精细模式。
 
 ### 当前实现位置（隐患）
@@ -1505,7 +1505,7 @@ p0 在 R1T0 全部 ply 后接 R1T1 的 p1 全部 ply，再到 R2T0 p0；先手�
 
 | 批次 | 含修复项 | 是否改 base 特征维度 | 是否改 state_observation schema | 动作 | 状态 |
 |---|---|---|---|---|---|
-| 批次 A（纯改语义/删改） | F1, F4(注释), F7(注释) | F1 改值不改维 | 否 | 重训 base weights（无需重采 encoder） | ✅ 代码完成（F1+F4+F7 已落地；重训待执行） |
+| 批次 A（纯改含义/删改） | F1, F4(注释), F7(注释) | F1 改值不改维 | 否 | 重训 base weights（无需重采 encoder） | ✅ 代码完成（F1+F4+F7 已落地；重训待执行） |
 | 批次 B（schema v2） | F2, F3, F5 | 是（F2 ±2 维） | 是（bump v2） | 重采 50k+ 样本 + 重训 base + encoder | ✅ 代码完成（重采+重训待执行） |
 | 批次 C（阶段 4） | F6, F7(α门控) | 否 | 否（含 `next_state_observation` 追加列，向后兼容） | 新模块 + self-play 飞轮 | ✅ 代码 + 59k 重采 + GPU 重训完成；阶段 5 飞轮 gen1 vs gen0 = 73.3%（D3 ✅，单调提升已证实） |
 
@@ -1530,7 +1530,7 @@ p0 在 R1T0 全部 ply 后接 R1T1 的 p1 全部 ply，再到 R2T0 p0；先手�
 
 ## 10. 一句话总结
 
-> V30 把基建接上了学习链路并跑通阶段 3，但实现里仍残留理论已明确否定的旧形态：**乘法反应增伤、离散阶段标签、工程单列风险**是三处必须改的硬冲突（F1/F2/F4）；**ActionObservation 缺 P1 决策维度、K_now 未拆免死、ISMCTS 缺失、知识源未分层**是四处理论已拍板但实现未跟进的缺口（F3/F5/F6/F7）。按"先改语义、再一次性重采、最后上阶段 4"的三批次推进。
+> V30 把基建接上了学习链路并跑通阶段 3，但实现里仍残留理论已明确否定的旧形态：**乘法反应增伤、离散阶段标签、工程单列风险**是三处必须改的硬冲突（F1/F2/F4）；**ActionObservation 缺 P1 决策维度、K_now 未拆免死、ISMCTS 缺失、知识源未分层**是四处理论已拍板但实现未跟进的四项（F3/F5/F6/F7）。按"先改含义、再一次性重采、最后上阶段 4"的三批次推进。
 
 ---
 
@@ -1542,14 +1542,14 @@ p0 在 R1T0 全部 ply 后接 R1T1 的 p1 全部 ply，再到 R2T0 p0；先手�
 
 ### 11.1 修改概述
 
-针对 V30/V31 反复提及的"`sim.step` ~25-100ms 不可压" 问题，从 gi-agent 侧做两个**对引擎完全只读、对游戏语义完全无影响**的优化：
+针对 V30/V31 反复提及的"`sim.step` ~25-100ms 不可压" 问题，从 gi-agent 侧做两个**对引擎完全只读、对游戏规则完全无影响**的优化：
 
-- **C1**：在 `runtime/adapters/legal-actions-cache.ts` 新增 `WeakMap<GameState, Promise<CacheEntry>>`，把 `Game.availableActions()` 的结果按 `GameState` 引用缓存。`GameState` 是不可变（immer 结构共享），同一引用必然产生同一动作 slate；`ActionPreviewer.modifyAndPreview` 是单次 `availableActions()` 的主成本，命中即跳过。命中场景：BoundedSearcher minimax 子节点回访、beam 重评估、MCTS 转置、ISMCTS K 个 determinization 共享根状态查询。
-- **C3**：`mcts/engine-step.ts` 的 stop 路径（`stopBeforeWho`/`actionsApplied >= maxActions` 命中）在 `game.terminate()` 之后**直接返回 stub 而不再调 `safeAvailableActions`**——后者的返回值会被 `terminate()` 触发的 `start()` rejection 丢弃，原本就不被引擎消费。`sim-adapter.ts` 的对手回合 stub 改用 `declareEndIndexFull`（预算的引擎侧 declareEnd 索引），完全绕过 `Game.availableActions()` 全量预演。
+- **C1**：在 `runtime/adapters/legal-actions-cache.ts` 新增 `WeakMap<GameState, Promise<CacheEntry>>`，把 `Game.availableActions()` 的结果按 `GameState` 引用缓存。`GameState` 是不可变（immer 结构共享），同一引用必然产生同一动作 slate；`ActionPreviewer.modifyAndPreview` 是单次 `availableActions()` 的主成本，匹配到即跳过。匹配场景：BoundedSearcher minimax 子节点回访、beam 重评估、MCTS 转置、ISMCTS K 个 determinization 共享根状态查询。
+- **C3**：`mcts/engine-step.ts` 的 stop 路径（`stopBeforeWho`/`actionsApplied >= maxActions` 满足）在 `game.terminate()` 之后**直接返回 stub 而不再调 `safeAvailableActions`**——后者的返回值会被 `terminate()` 触发的 `start()` rejection 丢弃，原本就不被引擎消费。`sim-adapter.ts` 的对手回合 stub 改用 `declareEndIndexFull`（预算的引擎侧 declareEnd 索引），完全绕过 `Game.availableActions()` 全量预演。
 
 实现细节见 commit-level 备注：
 - `legal-actions-cache.ts` 同时缓存 `full`（引擎原始 slate，用于 RPC `chosenActionIndex` 的引擎侧索引）和 `valid`（VALID-only 视图，用于策略 / 搜索消费）以及 `declareEndIndexFull`。
-- `sim-adapter.ts` 在 `declareEndIndexFull < 0` 时**抛错而非静默 fallback 到 0**，避免引擎语义变化时对手被强制执行 `actions[0]`（可能是 skill / playCard）污染搜索 rollout。
+- `sim-adapter.ts` 在 `declareEndIndexFull < 0` 时**抛错而非静默 fallback 到 0**，避免引擎行为变化时对手被强制执行 `actions[0]`（可能是 skill / playCard）污染搜索 rollout。
 
 ### 11.2 是否需要调整采样 / 训练参数
 
@@ -1573,7 +1573,7 @@ p0 在 R1T0 全部 ply 后接 R1T1 的 p1 全部 ply，再到 R2T0 p0；先手�
 1. **现有训练 / benchmark 脚本**：保持默认参数继续运行，自动获得加速红利。新跑的 KPI / win-rate 数据建议在结果文件中标注 `optimization_revision: "F8"` 字段以区分。
 2. **严格复现历史 baseline**（如重做 gen0 → gen1 飞轮验证）：把 `IsmctsConfig.timeBudgetMs` 临时调到 ~300ms（可通过 CLI `--time-budget 300` 传入），或退回到本补丁之前的 commit。
 3. **大规模扩量采样**：保持默认 `timeBudgetMs=500`，把 `self-play.*.json` 的 `gamesMultiplier` 按实测 wall-clock 提速倍数同步上调（即用相同 budget 采更多样本）。本仓库无需提供新 example config——`self-play.v31-f6.json` 即可直接使用。
-4. **观测命中率**（可选）：设置环境变量 `GI_AGENT_LEGAL_ACTIONS_STATS=1`，调用 `getLegalActionsCacheStats()` 取 `{ hits, misses }` 验证缓存生效。生产场景不要开启（会引入计数原子操作开销）。
+4. **观测匹配率**（可选）：设置环境变量 `GI_AGENT_LEGAL_ACTIONS_STATS=1`，调用 `getLegalActionsCacheStats()` 取 `{ hits, misses }` 验证缓存生效。生产场景不要开启（会引入计数原子操作开销）。
 
 ### 11.5 为什么不在脚本中改默认 `timeBudgetMs`
 
@@ -1585,16 +1585,16 @@ p0 在 R1T0 全部 ply 后接 R1T1 的 p1 全部 ply，再到 R2T0 p0；先手�
 
 ### 11.6 测试覆盖
 
-- `runtime/adapters/legal-actions-cache.test.ts`：4 个新增测试（引用一致性、语义等价性、`declareEndIndexFull` 正确性、跨状态隔离）。
+- `runtime/adapters/legal-actions-cache.test.ts`：4 个新增测试（引用一致性、含义一致性、`declareEndIndexFull` 正确性、跨状态隔离）。
 - `mcts/engine-step.test.ts`：原有 4 个测试在缓存接入后仍 100% 通过，证明 stop 路径的 stub 返回值变化不破坏既有断言。
 - `mcts/{determinization,engine-continuation,ismcts,mcts,neural-leaf}.test.ts` + `runtime/search/*` + `sandbox/*`：共 40 个既有测试全绿。
-- 基线本身已有 6 个无关失败（`createPolicyFromConfig` 路径解析、`train-evaluator` EBUSY 临时文件锁），与本次优化正交，不在回归范围内。
+- 当前实现本身已有 6 个无关失败（`createPolicyFromConfig` 路径解析、`train-evaluator` EBUSY 临时文件锁），与本次优化正交，不在回归范围内。
 
 ### 11.7 与后续优化项的关系
 
 本节落地的是 **P0/P1 第一批**（C1 + C3）。后续按修正后的优先级队列推进：
 
-- **P0 A**：多进程采样池（self-play / ISMCTS CLI 加 `--workers N`，`scripts/v30_parallel_benchmark.ts` 已有模板）—— **会显著影响 wall-clock**，但同样不改任何参数语义；上线时 self-play 配置可按物理核数提升 `gamesMultiplier`，或主进程做自动 sharding。
+- **P0 A**：多进程采样池（self-play / ISMCTS CLI 加 `--workers N`，`scripts/v30_parallel_benchmark.ts` 已有模板）—— **会显著影响 wall-clock**，但同样不改任何参数含义；上线时 self-play 配置可按物理核数提升 `gamesMultiplier`，或主进程做自动 sharding。
 - **P1 C4**：BoundedSearcher 候选剪枝 Top-K 收紧 —— 会改 search 分布，需要 ablation。
 - **P2 B2**：候选 `preview_vector` 单点汇总 —— **改 PolicyCandidateAction 形状**，影响 `evaluator-policy.ts:191`、`neural-evaluator-policy.ts:232`、`self-play-collector.ts:966` 共 3 处下游；不动 base/encoder 权重但需要回归。
 - **P3 D2**：神经叶估值批处理 —— **改 forward 调用拓扑**，需要 numerical-equivalence 测试。

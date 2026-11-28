@@ -35,7 +35,7 @@ output/plan-bench/                      # runRoot：run 目录根
 
 `evidence[].opponentPlanFile` / `metric.opponentPlanFile` / `heldout[].opponentPlanFile`
 是 **plan 型对手**（批跑 config `opponent: {"type":"plan"}`），要求是真实存在的
-GamePlanV1 计划文件——其 `context.deckCode` 即对手牌表（缺省对手码的推导来源；
+GamePlanV1 计划文件——其 `context.deckCode` 即对手牌表（默认对手码的推导来源；
 `opponentDeckCode` 显式给出时以显式值为准）。本示例选用的签入文件：
 
 | 对手 label | opponentPlanFile | 说明 |
@@ -70,13 +70,13 @@ seed 约定：evidence `seedBase + (r-1)*1000 + i*10`；metric `seedBase + 5000`
 
 ## 游戏版本钉扎（gameVersion，V2）
 
-config 可选键 `"gameVersion": "v6.6.0"`（缺省 = CURRENT_VERSION，须为 core `VERSIONS` 白名单内的版本串，非法值启动报错）。显式指定后全链路同版本钉扎：
+config 可选键 `"gameVersion": "v6.6.0"`（默认 = CURRENT_VERSION，须为 core `VERSIONS` 白名单内的版本串，非法值启动报错）。显式指定后全链路同版本钉扎：
 
 1. **r0 起草**：全部 `plan:author` 调用（singles + general）追加 `--game-version <v>` —— prompt 卡面文本按该版本（versioned AssetsManager），产物写 `context.gameVersion`（进 planId/portfolioId 内容哈希，跨版本产物自动区分）；
-2. **每代 plan:batch**：生成的 config 带 `gameVersion` 键 —— 对局数据与开局机制行为（versionBehavior）按该版本，state log `gv` / plan_trace / summary 三处一致落盘；
+2. **每代 plan:batch**：生成的 config 带 `gameVersion` 键 —— 对局数据与开局机制行为（versionBehavior）按该版本，state log `gv` / plan_trace / summary 三处一致写入文件；
 3. **plan:reflect / plan:ablate**：无需版本参数 —— 从 manifest 各层共同版本（V0/V1 校验保证一致）推导，证据组 run 目录版本自动断言（错配中断，`--force` 放行）。
 
-版本解析优先级（plan:batch 侧）：config `gameVersion` ?? plan `context.gameVersion` ?? CURRENT_VERSION；两个显式来源冲突默认 fail-fast，`--force` / config `force: true` 放行（降级 warning）。详见 `docs/plans/2026-09-02-game-version-pinning.md`。
+版本解析优先级（plan:batch 侧）：config `gameVersion` ?? plan `context.gameVersion` ?? CURRENT_VERSION；两个显式来源冲突默认 fail-fast，`--force` / config `force: true` 放行（降级 warning）。详见 `docs/records/archived/feature/2026-09-02-game-version-pinning.md`。
 
 ## 方式 B：手工逐步 CLI（不依赖 orchestrator）
 
@@ -103,4 +103,4 @@ pnpm run plan:batch -- output/plan-bench/configs/heldout-r1-moyou.json
 
 - roundS1-S8 = 每代**一棵树**在多对手上收证据；本示例 = **两层 portfolio**（general + 每对手一棵 single），反思按 D6 层路由修订。
 - roundS 的批跑 config 用 `planFile`（单树）；本示例全部用 `portfolio` 键（两层组合，与 `planFile` 互斥）。
-- 证据/度量/held-out 三种对局角色与 roundS 同义（见 `docs/plans/2026-09-02-two-layer-portfolio.md` §3 衔接）。
+- 证据/度量/held-out 三种对局角色与 roundS 同义（见 `docs/records/archived/feature/2026-09-02-two-layer-portfolio.md` §3 衔接）。

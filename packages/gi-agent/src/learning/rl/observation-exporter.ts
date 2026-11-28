@@ -21,8 +21,15 @@ import type {
 } from "@gi-tcg/ml/contracts"
 import {
   buildHandCardStaticAnnotation,
+  buildKeyResponseCardDefinitionIds,
   buildPlayerHandStaticPriorSummary,
+  classifyCardCategoryFromStaticPriors,
 } from "./static-priors.js"
+import {
+  buildEnhancedHiddenEstimate,
+  classifyCardCategory,
+  type OpponentDeckProfile,
+} from "./hidden-info-estimator.js"
 import { computeThresholdFeatures } from "./threshold-features.js"
 import { buildTemporalFeatures } from "./temporal-features.js"
 
@@ -298,8 +305,9 @@ function buildOpponentHiddenEstimate(
   options: ObservationExportOptionsV1,
 ): OpponentHiddenEstimateV1 {
   const knownDeckCount = options.knownOpponentDeckDefinitionIds?.length ?? 0
-  const revealed = new Set(options.knownOpponentRevealedDefinitionIds ?? [])
-  return {
+  const revealedIds = options.knownOpponentRevealedDefinitionIds ?? []
+  const revealed = new Set(revealedIds)
+  const base: OpponentHiddenEstimateV1 = {
     hidden_hand_count: opponent.hand.card_count,
     remaining_deck_count: Math.max(
       opponent.pile_count,
@@ -322,6 +330,32 @@ function buildOpponentHiddenEstimate(
       burst_enable_like: 0,
     },
   }
+
+  // rl-implementation-spec §3.9 / §18.3 P3：缺省经 hidden-info-estimator
+  // 的概率上界公式填充 expected_type_counts / expected_response_buckets；
+  // "placeholder" 为旧行为控制臂（两字段恒 0，供 A/B 对照）。
+  if ((options.hiddenEstimateMode ?? "estimated") === "placeholder") {
+    return base
+  }
+
+  const profile: OpponentDeckProfile = {
+    initialDeckSize:
+      knownDeckCount > 0
+        ? knownDeckCount
+        : opponent.pile_count + opponent.hand.card_count + revealed.size,
+    revealedDefinitionIds: revealedIds,
+    handCount: opponent.hand.card_count,
+    pileCount: opponent.pile_count,
+    maxCopiesPerCard: 2,
+  }
+  return buildEnhancedHiddenEstimate(
+    base,
+    profile,
+    buildKeyResponseCardDefinitionIds(),
+    (definitionId) =>
+      classifyCardCategoryFromStaticPriors(definitionId) ??
+      classifyCardCategory(definitionId),
+  )
 }
 
 export function buildDerivedFeatures(

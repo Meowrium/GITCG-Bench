@@ -6,6 +6,7 @@ import { staticDecode, getNameSync } from "@gi-tcg/assets-manager";
 import { SimAdapter } from "./src/sim-adapter";
 import { StateEvaluator } from "./src/state-evaluator";
 import { BoundedSearcher } from "./src/bounded-searcher";
+import type { SearchResult } from "./src/types";
 import { toRecommendations } from "./src/mcp-output";
 
 const deckCode = "ATAw5BYOAUDA7U8OBNDw8ZAPCRBw9JcPC1Aw9cIPDGAg9sgPDNCQ/ckQDbEgC+MRDjAA";
@@ -13,10 +14,10 @@ const deckCode = "ATAw5BYOAUDA7U8OBNDw8ZAPCRBw9JcPC1Aw9cIPDGAg9sgPDNCQ/ckQDbEgC+
 console.log(`🔍 Decoding deck: ${deckCode.slice(0, 30)}...`);
 
 const deck = staticDecode(deckCode);
-console.log(`📋 Characters: ${deck.characters.map(id => getNameSync(id) ?? `ID:${id}`).join(", ")}`);
+console.log(`📋 Characters: ${deck.characters.map(id => getNameSync("CHS", id) ?? `ID:${id}`).join(", ")}`);
 console.log(`🃏 Cards (${deck.cards.length}):`);
 for (const cardId of deck.cards) {
-  console.log(`   - ${getNameSync(cardId) ?? `ID:${cardId}`}`);
+  console.log(`   - ${getNameSync("CHS", cardId) ?? `ID:${cardId}`}`);
 }
 
 const gameData = getData();
@@ -98,7 +99,7 @@ const actions = await sim.legalActions(actionState);
 console.log(`   Available actions: ${actions.length}`);
 
 // Run multiple samples to find high-value combos
-const allResults: any[] = [];
+const allResults: SearchResult[] = [];
 const SAMPLES = 30;
 
 console.log(`\n🔍 Running ${SAMPLES} beam search samples...`);
@@ -146,7 +147,7 @@ for (let i = 0; i < uniqueResults.length; i++) {
   for (let j = 0; j < r.path.length; j++) {
     const action = r.path[j];
     const delta = r.deltas[j];
-    const name = getNameSync(action.definitionId) ?? `ID:${action.definitionId}`;
+    const name = getNameSync("CHS", action.definitionId) ?? `ID:${action.definitionId}`;
     console.log(`   Step ${j + 1}: ${action.type} - ${name} (id: ${action.definitionId})`);
     if (delta) {
       console.log(`     → damage: ${delta.damageDealt}, dice: ${delta.diceSpent}, turns: ${delta.turnsConsumed}`);

@@ -62,9 +62,32 @@ html {
   width: 100%;
   display: flex;
   flex-direction: row;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 0.5rem;
+}
+
+/* 标题行里的按钮不许被窄侧栏挤扁（否则「日志列表」会被压到看不见） */
+.title-row > button {
+  flex-shrink: 0;
+}
+
+/* 文件夹回放的「日志列表」开关：要在一屏里一眼看见 */
+.replay-filelist-toggle {
+  flex-shrink: 0;
+  font-size: 0.85rem;
+  padding: 0.2rem 0.6rem;
+  border: 1px solid #7aa7d0;
+  border-radius: 0.25rem;
+  background: #eaf3fb;
+  color: #245b8f;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.replay-filelist-toggle:hover {
+  background: #d8e8f7;
 }
 
 .config-panel {
@@ -215,88 +238,186 @@ html {
   }
 }
 
-/* Replay folder player controls */
-.replay-folder-controls {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  margin-bottom: 0.5rem;
-  padding: 0.5rem;
-  background: #f8f8f8;
-  border-radius: 0.5rem;
-  border: 1px solid #ddd;
-}
-
-.replay-folder-info {
-  display: flex;
-  flex-direction: row;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 0.85rem;
+/* 文件夹回放：标题行的「当前文件 / 标签条」 */
+.replay-file-now {
+  font-family: monospace;
+  font-size: 0.8rem;
   color: #555;
-}
-
-.replay-folder-filename {
-  font-weight: bold;
-  color: #333;
-  max-width: 60%;
+  max-width: 40%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.replay-folder-progress {
-  font-family: monospace;
+.replay-label-chip {
+  font-size: 0.78rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 9999px;
+  border: 1px solid #c9d6c1;
+  background: #eef7e8;
+  color: #3f5c32;
   white-space: nowrap;
 }
 
-.replay-folder-buttons {
+/* 文件夹回放：日志列表（按子目录分组，可过滤、可直达） */
+.replay-filelist {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-bottom: 0.5rem;
+  padding: 0.5rem;
+  background: #f8f8f8;
+  border: 1px solid #ddd;
+  border-radius: 0.5rem;
+}
+
+.replay-filelist__bar {
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 0.3rem;
-  flex-wrap: wrap;
-  justify-content: center;
+  gap: 0.4rem;
 }
 
-.replay-folder-buttons button {
-  font-size: 1rem;
-  padding: 0.25rem 0.5rem;
+.replay-filelist__filter {
+  flex-grow: 1;
+  min-width: 0;
+  font-size: 0.85rem;
+  padding: 0.2rem 0.5rem;
   border: 1px solid #ccc;
   border-radius: 0.25rem;
   background: white;
-  cursor: pointer;
-  min-width: 2rem;
+  color: #333;
 }
 
-.replay-folder-buttons button:hover:not(:disabled) {
+.replay-filelist__count {
+  font-family: monospace;
+  font-size: 0.78rem;
+  color: #666;
+  white-space: nowrap;
+}
+
+.replay-filelist__bar button {
+  font-size: 0.85rem;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid #ccc;
+  border-radius: 0.25rem;
+  background: white;
+  color: #333;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.replay-filelist__bar button:hover {
   background: #e0e0e0;
 }
 
-.replay-folder-buttons button:disabled {
-  opacity: 0.4;
-  cursor: default;
+.replay-filelist__body {
+  max-height: 32vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.05rem;
 }
 
-.replay-folder-buttons .play-button {
-  font-size: 1.2rem;
-  padding: 0.25rem 0.75rem;
-  background: #4caf50;
-  color: white;
-  border-color: #388e3c;
+.replay-filelist__hint {
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: #8a6d3b;
+  background: #fcf8e3;
+  border: 1px solid #f0e0b0;
+  border-radius: 0.25rem;
+  padding: 0.3rem 0.45rem;
 }
 
-.replay-folder-buttons .play-button:hover:not(:disabled) {
-  background: #43a047;
+.replay-filelist__item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.05rem;
+  width: 100%;
+  text-align: left;
+  font-size: 0.85rem;
+  padding: 0.25rem 0.4rem;
+  border: 1px solid transparent;
+  border-radius: 0.25rem;
+  background: transparent;
+  color: #333;
+  cursor: pointer;
 }
 
-.replay-folder-buttons .speed-label {
+.replay-filelist__item:hover {
+  background: #e8eef5;
+}
+
+.replay-filelist__item--active {
+  background: #dceaf7;
+  border-color: #7aa7d0;
+  font-weight: bold;
+}
+
+/* 目录单独一行：完整折行显示，不截断（路径尾巴才是区分度所在） */
+.replay-filelist__path {
+  font-family: monospace;
+  font-size: 0.75rem;
+  line-height: 1.25;
+  color: #6f6f6f;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.replay-filelist__path--missing {
+  color: #b07a2a;
+}
+
+.replay-filelist__row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.replay-filelist__name {
+  flex-grow: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.replay-filelist__time {
+  font-family: monospace;
+  font-size: 0.75rem;
+  color: #999;
+  white-space: nowrap;
+}
+
+.replay-filelist__labels {
+  font-size: 0.75rem;
+  color: #3f5c32;
+  white-space: nowrap;
+}
+
+.replay-filelist__steps {
+  font-family: monospace;
+  font-size: 0.75rem;
+  color: #777;
+  white-space: nowrap;
+}
+
+.replay-filelist__empty {
+  padding: 0.5rem;
+  font-size: 0.85rem;
+  color: #777;
+  text-align: center;
+}
+
+.replay-file-count,
+.replay-speed-label {
   font-family: monospace;
   font-size: 0.8rem;
   color: #666;
-  min-width: 3.5rem;
-  text-align: center;
+  white-space: nowrap;
 }
 
 .replay-folder-end {
@@ -318,6 +439,236 @@ html {
 
 .replay-folder-end button:hover {
   background: #e0e0e0;
+}
+
+/* 对局日志查看导航条（时间轴 + 关键边界步进） */
+.replay-nav {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-bottom: 0.5rem;
+  padding: 0.5rem;
+  background: #f8f8f8;
+  border-radius: 0.5rem;
+  border: 1px solid #ddd;
+}
+
+.replay-nav-info {
+  display: flex;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+  color: #333;
+}
+
+/* 当前步的 AI 决策记号（候选编号 + 决策文本） */
+.replay-nav-decision {
+  align-self: flex-start;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0.1rem 0.5rem;
+  border-radius: 0.75rem;
+  font-size: 0.8rem;
+  font-weight: bold;
+  color: #3e69a8;
+  background: #e4edf9;
+  border: 1px solid #b9cfe8;
+}
+
+.replay-nav-decision[data-first] {
+  color: #8a5a1c;
+  background: #f7eddc;
+  border-color: #e2c9a2;
+}
+
+.replay-nav-step {
+  font-weight: bold;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.replay-nav-progress {
+  font-family: monospace;
+  white-space: nowrap;
+  color: #666;
+}
+
+.replay-nav-range {
+  display: block;
+  width: 100%;
+  margin: 0;
+  accent-color: #4caf50;
+  cursor: pointer;
+}
+
+.replay-nav-range:disabled {
+  cursor: default;
+}
+
+/* 刻度条：回合 / 阶段 / 行动边界各一色，与滑杆等宽对齐 */
+.replay-nav-ticks {
+  position: relative;
+  height: 0.6rem;
+  margin-top: 0.1rem;
+}
+
+.replay-nav-tick {
+  position: absolute;
+  top: 0;
+  width: 1px;
+  height: 0.55rem;
+  background: #c9ced6;
+  transform: translateX(-50%);
+}
+
+.replay-nav-tick--round,
+.replay-nav-tick--start,
+.replay-nav-tick--end {
+  width: 2px;
+  height: 0.6rem;
+  background: #b06f22;
+}
+
+.replay-nav-tick--phase {
+  background: #7a8ba0;
+}
+
+.replay-nav-buttons {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.replay-nav-buttons button {
+  font-size: 0.9rem;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid #ccc;
+  border-radius: 0.25rem;
+  background: white;
+  color: #333;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.replay-nav-buttons button:hover:not(:disabled) {
+  background: #e0e0e0;
+}
+
+.replay-nav-buttons button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.replay-nav-buttons button.replay-nav-toggle--on {
+  background: #dceaf7;
+  border-color: #7aa7d0;
+}
+
+/* 跳转列表：按回合分组列出关键边界 */
+.replay-jump-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  max-height: 18rem;
+  overflow-y: auto;
+  padding: 0.25rem;
+  background: white;
+  border: 1px solid #e0e0e0;
+  border-radius: 0.25rem;
+}
+
+.replay-jump-round {
+  margin-top: 0.2rem;
+  padding: 0.15rem 0.4rem;
+  text-align: left;
+  font-size: 0.85rem;
+  font-weight: bold;
+  color: #7a4a12;
+  background: #f3ece0;
+  border: 0;
+  border-radius: 0.2rem;
+  cursor: pointer;
+}
+
+.replay-jump-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.12rem 0.4rem 0.12rem 0.9rem;
+  text-align: left;
+  font-size: 0.8rem;
+  color: #444;
+  background: transparent;
+  border: 0;
+  border-radius: 0.2rem;
+  cursor: pointer;
+}
+
+.replay-jump-round:hover,
+.replay-jump-row:hover {
+  background: #eee;
+}
+
+.replay-jump-row--phase {
+  color: #5c6b80;
+}
+
+.replay-jump-label {
+  flex: 1 1 auto;
+}
+
+.replay-jump-step {
+  font-family: monospace;
+  color: #999;
+}
+
+/* 跳转列表里的 AI 决策记号（🤖#N） */
+.replay-jump-decision {
+  flex: 0 0 auto;
+  padding: 0 0.25rem;
+  border-radius: 0.5rem;
+  font-size: 0.7rem;
+  font-weight: bold;
+  color: #3e69a8;
+  background: #e4edf9;
+}
+
+.replay-jump-decision[data-first] {
+  color: #8a5a1c;
+  background: #f7eddc;
+}
+
+.replay-jump-pending {
+  font-size: 0.7rem;
+  color: #b06f22;
+}
+
+.replay-jump-round.replay-jump-active,
+.replay-jump-row.replay-jump-active {
+  background: #dceaf7;
+  color: #14202c;
+  font-weight: bold;
+}
+
+/* 历史查看时导航条会额外占用高度，收紧棋盘最大宽度以免底部被截断 */
+.standalone-board-shell:has(.replay-nav) {
+  max-width: calc((100vh - 190px) * 160 / 81);
+}
+
+/* AI 对战观测模式是 flex 列布局，导航条不应被压缩 */
+.ai-battle-mode .replay-nav {
+  flex-shrink: 0;
 }
 
 /* AI 对战观测模式 */
@@ -379,4 +730,15 @@ html {
   overflow: hidden;
   text-overflow: ellipsis;
   opacity: 0.85;
+}
+
+/* 懒加载中的提示（选大文件夹时只建列表、点到哪份读哪份） */
+.replay-loading {
+  width: 100%;
+  padding: 1.5rem 0.75rem;
+  text-align: center;
+  font-size: 0.9rem;
+  color: #555;
+  font-family: monospace;
+  word-break: break-all;
 }

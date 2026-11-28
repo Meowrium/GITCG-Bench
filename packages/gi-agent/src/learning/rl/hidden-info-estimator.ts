@@ -114,24 +114,26 @@ export function batchCardProbabilities(
 export type CardCategory = "event" | "equipment" | "support" | "food" | "resonance"
 
 /**
- * 从 definition_id 推断卡牌类型。
+ * 从 definition_id 推断卡牌类型（基于 id 前缀的兜底规则）。
  *
- * 策略：基于 TCG ID 编码规则推断：
- * - 33xxxx → 装备（武器/圣遗物/天赋）
+ * 实际的 @gi-tcg/data id 编码：
+ * - 31xxxx → 装备（武器/圣遗物/天赋）
  * - 32xxxx → 支援
- * - 31xxxx → 装备
- * - 34xxxx → 事件
- * - 其他 → 事件（默认）
+ * - 33xxxx → 事件（含料理/元素共鸣/秘传，由 tags 进一步细分）
+ *
+ * 注意：此前版本把 33xxxx 误归为装备，与 data 包真实编码不符。
+ * 生产路径应优先使用 `buildEnhancedHiddenEstimate` 的 `classifyCard`
+ * 注入（由 static-priors 基于实体定义 + tags 给出精确分类），
+ * 本函数仅作为无数据上下文时的兜底。
  */
 export function classifyCardCategory(definitionId: number): CardCategory {
   const prefix = Math.floor(definitionId / 10000)
   switch (prefix) {
-    case 31: // 武器
-    case 33: // 天赋
+    case 31: // 武器/圣遗物/天赋
       return "equipment"
     case 32: // 支援/场地
       return "support"
-    case 34: // 事件
+    case 33: // 事件（含料理/共鸣/秘传）
       return "event"
     default:
       return "event"
@@ -154,7 +156,10 @@ export function buildEnhancedHiddenEstimate(
     swapCards?: number[]
     burstEnableCards?: number[]
   },
+  /** 可选注入的数据驱动分类器（缺省回退到 id 前缀规则 classifyCardCategory） */
+  classifyCard?: (definitionId: number) => CardCategory,
 ): OpponentHiddenEstimateV1 {
+  const classify = classifyCard ?? classifyCardCategory
   // 1. 估计剩余牌类型分布
   const revealedCategoryCounts: Record<CardCategory, number> = {
     event: 0,
@@ -164,7 +169,7 @@ export function buildEnhancedHiddenEstimate(
     resonance: 0,
   }
   for (const defId of profile.revealedDefinitionIds) {
-    const cat = classifyCardCategory(defId)
+    const cat = classify(defId)
     revealedCategoryCounts[cat]++
   }
 
@@ -214,7 +219,8 @@ export function buildEnhancedHiddenEstimate(
 
   return {
     ...baseEstimate,
-    remaining_deck_count: profile.pileCount,
+    // 保留 baseEstimate.remaining_deck_count：base 已融合已知牌表构成
+    // （known deck − revealed − hand）与可见 pile 的较大者，比裸 pileCount 更准。
     expected_type_counts: expectedTypes,
     expected_response_buckets: responseBuckets,
   }

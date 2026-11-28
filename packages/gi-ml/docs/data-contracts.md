@@ -188,7 +188,7 @@
 
 - `query_id` 在同一数据版本内必须稳定
 - `candidate_id` 必须在 `query_id` 范围内可唯一定位
-- `concept_id` 一旦发布，不应复用给不同语义
+- `concept_id` 一旦发布，不应复用给不同含义
 
 ### 5.2 Traceability Rules
 

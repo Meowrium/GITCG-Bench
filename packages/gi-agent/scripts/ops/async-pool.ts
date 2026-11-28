@@ -90,12 +90,13 @@ export async function runPool<T>(
 
 /**
  * 逐桶并发上限解析（纯函数）：桶自身上限（正整数）优先，缺省/非法回退全局上限；
- * 结果恒钳 1-8（API 限速友好——与 config.llmConcurrency 同口径）。
- * globalLimit 由调用方保证已解析（默认值 + 钳制），此处只做兜底钳制。
+ * 不设硬编码上限（仅兜底 ≥1），以便高核数机器或高配额供应商放开并发。
+ * globalLimit 由调用方保证已解析（默认值 + ≥1），此处只做兜底 ≥1。
  */
 export function resolveBucketConcurrency(bucketLimit: number | undefined, globalLimit: number): number {
-  const n = Number.isInteger(bucketLimit) && (bucketLimit as number) >= 1 ? (bucketLimit as number) : globalLimit
-  return Math.max(1, Math.min(n, 8))
+  const fallback = Number.isInteger(globalLimit) && globalLimit >= 1 ? globalLimit : 1
+  const n = Number.isInteger(bucketLimit) && (bucketLimit as number) >= 1 ? (bucketLimit as number) : fallback
+  return Math.max(1, n)
 }
 
 /** 分桶结果：同桶任务 + 该桶解析后的并发上限（桶按首次出现顺序排列） */

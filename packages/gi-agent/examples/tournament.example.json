@@ -21,5 +21,6 @@
   "seedBase": 20260905,
   "outRoot": "output/plan-oneshot/tournament/run-001",
   "gameArchive": { "stateLogSample": 0.1 },
+  "authorCandidates": 2,
   "schedule": { "crossGeneration": "none", "chainGap": 1 }
 }

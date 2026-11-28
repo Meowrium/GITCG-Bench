@@ -125,7 +125,7 @@ my characters with energy != maxEnergy limit 1
 
 在查询语句中以 `@` 开头的点分标识符是外部查询。在技能描述的语境下，它们有如下含义：
 
-| 查询                 | 语义                                                    |
+| 查询                 | 含义                                                    |
 | -------------------- | ------------------------------------------------------- |
 | `@self`              | [`c.self`](./data/operations.md#self)                   |
 | `@master`            | [`c.self.master`](./data/operations.md#entitycontext) |

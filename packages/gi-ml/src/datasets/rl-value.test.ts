@@ -118,6 +118,14 @@ function createRlValueFixture(): RlDatasetV1 {
             summon_pressure: 0,
             action_economy_ratio: 1,
             elemental_application_map: {},
+            self_temporal_setup_saturation: 0,
+            self_ready_to_cash_option_count: 0,
+            self_blocked_synergy_option_count: 0,
+            self_available_deferred_option_count: 0,
+            opp_temporal_setup_saturation: 0,
+            opp_ready_to_cash_option_count: 0,
+            opp_blocked_synergy_option_count: 0,
+            opp_available_deferred_option_count: 0,
           },
         },
         decision_point: { schema_version: "action.v1", game_id: "game-1", episode_id: "episode-1", decision_point_id: "dp-1", pending_method: "action", actor_who: 0, observation_ref: "obs://game-1/dp-1", candidate_count: 0, candidates: [] },
@@ -146,7 +154,7 @@ function createRlValueFixture(): RlDatasetV1 {
           opponent: { active_character_index: 0, characters: [{ slot_index: 0, id: 4, definition_id: 41, alive: true, is_active: true, health: 8, max_health: 10, energy: 1, max_energy: 2, aura: null, tags: 0, equipment_ids: [], status_ids: [], usage_counters: {}, entities: [] }], summons: [], supports: [], combat_statuses: [], dice: { counts_by_type: {}, total_count: 7, omni_count: 0, unspecified_count: 0 }, hand: { visible_cards: [], card_count: 4 }, pile_count: 0, discard_count: null, declared_end: false, can_charged: null, can_plunging: null, has_defeated: null, legend_used: false },
           public_state: { winner: null, self_declared_end: false, opponent_declared_end: false, self_support_count: 0, opponent_support_count: 0, self_summon_count: 0, opponent_summon_count: 0 },
           hidden_estimate: null,
-          derived: { self_damage_capacity_now: 0.2, opp_damage_capacity_now: 1.2, self_ko_pressure_now: 0.1, opp_ko_pressure_now: 0.9, self_resource_score: 1, opp_resource_score: 6, self_reaction_ready_score: 0, opp_reaction_ready_score: 1, self_burst_online_count: 0, opp_burst_online_count: 1, self_role_integrity_score: 0.4, opp_role_integrity_score: 1, self_window_score: 1, opp_window_score: 6, self_setup_window_score: 0, opp_setup_window_score: 0, self_reserve_value_score: 0, opp_reserve_value_score: 0, game_setup_completion: -1, game_phase_estimate: -1, game_primary_path_viable: -1, dice_efficiency: 0, summon_pressure: 0, action_economy_ratio: 1, elemental_application_map: {} },
+          derived: { self_damage_capacity_now: 0.2, opp_damage_capacity_now: 1.2, self_ko_pressure_now: 0.1, opp_ko_pressure_now: 0.9, self_resource_score: 1, opp_resource_score: 6, self_reaction_ready_score: 0, opp_reaction_ready_score: 1, self_burst_online_count: 0, opp_burst_online_count: 1, self_role_integrity_score: 0.4, opp_role_integrity_score: 1, self_window_score: 1, opp_window_score: 6, self_setup_window_score: 0, opp_setup_window_score: 0, self_reserve_value_score: 0, opp_reserve_value_score: 0, game_setup_completion: -1, game_phase_estimate: -1, game_primary_path_viable: -1, dice_efficiency: 0, summon_pressure: 0, action_economy_ratio: 1, elemental_application_map: {}, self_temporal_setup_saturation: 0, self_ready_to_cash_option_count: 0, self_blocked_synergy_option_count: 0, self_available_deferred_option_count: 0, opp_temporal_setup_saturation: 0, opp_ready_to_cash_option_count: 0, opp_blocked_synergy_option_count: 0, opp_available_deferred_option_count: 0 },
         },
         decision_point: { schema_version: "action.v1", game_id: "game-2", episode_id: "episode-2", decision_point_id: "dp-2", pending_method: "action", actor_who: 1, observation_ref: "obs://game-2/dp-2", candidate_count: 0, candidates: [] },
         next_observation: null,
@@ -171,7 +179,34 @@ test("buildValueDatasetFromRlDataset exports weighted value samples from observa
     derived: { self_resource_score: 5 },
   })
   expect(dataset.samples[1]?.target_value).toBe(0)
+  // Weight is rewardWeight × luckFactor (rl-value.ts: buildValueSample +
+  // computeStrategyFactor). dp-2 is a round-5 loss holding a single die, which
+  // cannot pay for any skill, so the "almost no agency / forced pass" gate
+  // applies and the strategy-luck discount dominates:
+  //   rewardWeight = clamp(0.5 + |terminal -1| + |clipped_shaping 0|, 0.25, 2) = 1.5
+  //   luckFactor   = min(omni 0.9125, diceCount 0.4, round5 1.0) = 0.4
+  //   weight       = clamp(1.5 × 0.4, 0.1, 2.5) = 0.6
+  expect(dataset.samples[1]?.weight).toBeCloseTo(0.6, 10)
+  // dp-1 is the other side of the same formula: a round-1 win with a full
+  // 8-dice pool has real agency, so the terminal reward still up-weights it
+  // above the neutral 1.0 (only the round-1 penalty of 0.85 survives):
+  //   rewardWeight = 1.5, luckFactor = min(0.9125, 1.0, 0.85) = 0.85 ⇒ 1.275
+  expect(dataset.samples[0]?.weight).toBeCloseTo(1.275, 10)
+})
+
+test("buildValueDatasetFromRlDataset keeps terminal up-weighting when dice agency is normal", () => {
+  const fixture = createRlValueFixture()
+  // Same losing decision point as the case above, but with a normal 8-dice
+  // pool: the "forced pass" gate no longer applies, so the terminal-magnitude
+  // weight of 1.5 survives every discount (× omni 0.9125 ⇒ 1.36875 > 1).
+  // This pins the reward-magnitude up-weighting that the luck discount must
+  // not erase when strategy actually had room to matter.
+  fixture.samples[1]!.observation.self.dice.total_count = 8
+
+  const dataset = buildValueDatasetFromRlDataset(fixture)
+
   expect(dataset.samples[1]?.weight).toBeGreaterThan(1)
+  expect(dataset.samples[1]?.weight).toBeCloseTo(1.36875, 10)
 })
 
 test("buildValueDatasetFromRlDataset can export deterministic holdout subsets", () => {

@@ -43,7 +43,8 @@ import type { PlanBatchSummary } from "../batch-runner.js"
 import { formatRuleKey } from "../rule-key.js"
 import { backfillTraceSignatures } from "../sig-backfill.js"
 import type { PlanTraceEntry, PlanTraceFile } from "../trace.js"
-import { compactStateDigest, formatChosen, formatThreat } from "./evidence-extract.js"
+import { compactStateDigest, formatChosen, formatInfoFlow, formatOppEstimate, formatThreat } from "./evidence-extract.js"
+import { perspectiveSideOf } from "../perspective.js"
 import { createModuleResolver } from "./modules.js"
 
 /** fullDigest 总行数上限初值（P1-3 人工校准后改终值，WP4 规格 §2） */
@@ -254,21 +255,75 @@ function isAnomalyEntry(e: PlanTraceEntry): boolean {
 
 /** 非 action（opening 类等）决策点 → fullDigest 行（签名脱敏——整条在 stateSignatures.jsonl） */
 function renderNonActionEntry(game: string, e: PlanTraceEntry, side: 0 | 1): string[] {
-  const digest = e.stateSignature ? compactStateDigest(e.stateSignature, side) : "(无 state)"
+  const digest = e.stateSignature ? compactStateDigest(e.stateSignature, side) : "(no state)"
   const rule = ruleKeyOf(e) ?? (e.fallbackUsed ? `<fallback${e.fallbackPolicy ? `:${e.fallbackPolicy}` : ""}>` : "-")
+  // P2-7：与 action 行同一归因段（单一渲染函数 formatInfoFlow；无 infoFlow 键 ⇒ 空串退化）
+  const infoFlow = formatInfoFlow(e.infoFlow, side)
   const extras = [
-    e.candidateCount !== undefined ? `候选${e.candidateCount}` : "",
+    e.candidateCount !== undefined ? `candidates=${e.candidateCount}` : "",
     (e.thenMiss ?? []).length > 0 ? `thenMiss:${e.thenMiss!.join("+")}` : "",
-    e.notes.length > 0 ? `notes:${e.notes.join("；")}` : "",
+    e.notes.length > 0 ? `notes:${e.notes.join("; ")}` : "",
   ].filter(Boolean).join(" | ")
   const entryJson = JSON.stringify({
     ...e,
-    stateSignature: `<已省略，整条见 stateSignatures.jsonl seq=${e.seq}>`,
+    stateSignature: `<elided; full signature in stateSignatures.jsonl seq=${e.seq}>`,
   })
   return [
-    `[${game} seq${e.seq} t${e.turn}] ${digest} | ${e.method} | ${rule} | 选 ${formatChosen(e.chosen)}${formatThreat(e.threat)}${extras ? ` | ${extras}` : ""}`,
+    `[${game} seq${e.seq} t${e.turn}] ${digest} | ${e.method} | ${rule} | chose ${formatChosen(e.chosen)}${formatThreat(e.threat)}${formatOppEstimate(e.oppEstimate)}${infoFlow ? ` | ${infoFlow}` : ""}${extras ? ` | ${extras}` : ""}`,
     `  trace: ${entryJson}`,
   ]
+}
+
+/**
+ * P2-7 透传（organize-export 侧最小接线）：fullDigest.txt 的 **action 行**由 modules.ts 的
+ * game_summary 文本化器产出（本文件不渲染 action 行，也不改写它）⇒ 这里按行首 `[seqN]`
+ * 把对应条目的 infoFlow 归因段**追加**到该行尾。单一渲染函数 = evidence-extract 的
+ * formatInfoFlow（不另立文法）。
+ *
+ * 逐字节兼容：历史 trace 无 infoFlow 键（或段内无白名单事件）⇒ 映射为空 ⇒ 文本原样返回。
+ * 非 `[seqN]` 行（块头 / 空行 / 其它前缀）与未知 seq 一律不动。
+ */
+export function appendInfoFlowToRows(
+  text: string,
+  entries: readonly PlanTraceEntry[],
+  side: 0 | 1,
+): string {
+  const flowBySeq = new Map<number, PlanTraceEntry>()
+  for (const e of entries) {
+    if (e.infoFlow !== undefined && e.infoFlow.length > 0) flowBySeq.set(e.seq, e)
+  }
+  if (flowBySeq.size === 0) return text
+  return text
+    .split("\n")
+    .map((line) => {
+      const m = /^\[seq(\d+)\]/.exec(line)
+      if (m === null) return line
+      const e = flowBySeq.get(Number(m[1]))
+      if (e === undefined) return line
+      const infoFlow = formatInfoFlow(e.infoFlow, side)
+      return infoFlow === "" ? line : `${line} | ${infoFlow}`
+    })
+    .join("\n")
+}
+
+/**
+ * WP4 去重（P1-5 收尾）：game_summary 的可见面已放宽到 opening 类 `switchHands` 与
+ * 引擎代选 `selectCard` 行，而本文件对**全部**非 action 条目另有一套渲染
+ * （`renderNonActionEntry`：带 game 前缀 + 候选数/notes/thenMiss 摘要 + 整条 entry JSON，
+ * 信息严格更全）⇒ 这两类条目此前在 fullDigest.txt 里出现两次。
+ *
+ * 唯一渲染点 = 非 action 块；本函数按行首 `[seqN]` 剔掉 game_summary 文本里
+ * **已由该块渲染**的重复行（`renderedSeqs`），action 行（seq 不在集合内）原样保留。
+ * 行形态与 `sigRedact` 脱敏都不改——只做整行删除。
+ */
+export function dropRenderedDecisionRows(text: string, renderedSeqs: ReadonlySet<number>): string {
+  return text
+    .split("\n")
+    .filter((line) => {
+      const m = /^\[seq(\d+)\]/.exec(line)
+      return m === null || !renderedSeqs.has(Number(m[1]))
+    })
+    .join("\n")
 }
 
 // ── 主流程 ───────────────────────────────────────────────────────────
@@ -396,7 +451,7 @@ export async function buildEvidencePack(opts: OrganizeExportOptions): Promise<Ev
     schema: "OrganizeOutliersV1",
     runDir,
     generatedAt: new Date().toISOString(),
-    rule: "离群 = coverage < median-2σ 或 rounds > P95（population σ、线性插值百分位）",
+    rule: "outlier = coverage < median-2σ or rounds > P95 (population σ, linear-interpolated percentile)",
     thresholds,
     outlierGames,
     perGame: rows,
@@ -414,6 +469,12 @@ export async function buildEvidencePack(opts: OrganizeExportOptions): Promise<Ev
       fallbackRate: summary.fallbackRate,
       perRuleHits: summary.perRuleHits,
       perRuleThenMiss: summary.perRuleThenMiss,
+      // thenMiss 三分（2026-09-13）：availability / preview-filtered 子集随包归档；
+      // 旧 run 产物无这两个字段 → 省略
+      ...(summary.perRuleThenMissAvailability !== undefined ? { perRuleThenMissAvailability: summary.perRuleThenMissAvailability } : {}),
+      ...(summary.perRuleThenMissPreviewFiltered !== undefined ? { perRuleThenMissPreviewFiltered: summary.perRuleThenMissPreviewFiltered } : {}),
+      // P1-5 disabled 子读（availability 的嵌套子集；只作细分展示，organizer 手算 constraint 时不得再减）
+      ...(summary.perRuleThenMissDisabled !== undefined ? { perRuleThenMissDisabled: summary.perRuleThenMissDisabled } : {}),
       perMethod: side0Agg.perMethod,
       declareEnd: { count: side0Agg.declareEnds, total: side0Agg.totalPoints },
     },
@@ -426,6 +487,11 @@ export async function buildEvidencePack(opts: OrganizeExportOptions): Promise<Ev
           fallbackRate: side1Summary!.fallbackRate,
           perRuleHits: side1Summary!.perRuleHits,
           perRuleThenMiss: side1Summary!.perRuleThenMiss,
+          // thenMiss 三分（2026-09-13）：availability / preview-filtered 子集随包归档；
+          // 旧 run 产物无这两个字段 → 省略
+          ...(side1Summary!.perRuleThenMissAvailability !== undefined ? { perRuleThenMissAvailability: side1Summary!.perRuleThenMissAvailability } : {}),
+          ...(side1Summary!.perRuleThenMissPreviewFiltered !== undefined ? { perRuleThenMissPreviewFiltered: side1Summary!.perRuleThenMissPreviewFiltered } : {}),
+          ...(side1Summary!.perRuleThenMissDisabled !== undefined ? { perRuleThenMissDisabled: side1Summary!.perRuleThenMissDisabled } : {}),
           perMethod: aggregateTraces(side1Traces).perMethod,
         }
       : null,
@@ -513,8 +579,8 @@ export async function buildEvidencePack(opts: OrganizeExportOptions): Promise<Ev
     alignmentWarnings: Object.fromEntries(selected.map((g) => [g, bundles.get(g)!.warnings])),
     files,
     serving: {
-      gameSummary: "modules.ts game_summary（evidence=engine-only，eval 门控；截断上限放宽至 maxChars）",
-      decisionDetail: "modules.ts decision_detail（fallback / thenMiss / declareEnd 点全量，无预算）",
+      gameSummary: "modules.ts game_summary (evidence=engine-only, eval reads gated; truncation cap raised to maxChars)",
+      decisionDetail: "modules.ts decision_detail (all fallback / thenMiss / declareEnd points, no budget)",
     },
   }
   await write("manifest.json", `${JSON.stringify(manifest, null, 2)}\n`)
@@ -541,20 +607,20 @@ function renderDrawSequenceMarkdown(
   summary: PlanBatchSummary,
 ): string {
   const lines: string[] = [
-    `# draw-sequence — 抽牌序列重建（initialPile/pile 差分，读取端计算）`,
+    `# draw-sequence — draw sequence reconstruction (initialPile/pile diff, computed at read time)`,
     ``,
     `- runDir: ${runDir}`,
     `- planId: ${summary.planId}`,
-    `- 口径：逐 state log 条目差分玩家牌堆（entity id）；离堆且进手 = 抽出；离堆但任一暂停点手牌均未见 = 离堆（两条日志间抽到即打出/检索，或移出游戏）；进堆 = 回洗。旧 run（无 e mutations）同样适用。`,
-    `- 视角：P0/P1 为物理玩家位（trace.deckCodes 顺序）；执舵侧见 perGame.planSide。`,
+    `- method: diff the player pile across consecutive state log entries (by entity id); left pile and entered hand = drawn; left pile but never seen in hand at any pause point = left (drawn and immediately played/tutored between two logs, or removed from the game); entered pile = reshuffled. Old runs (no e mutations) work the same way.`,
+    `- perspective: P0/P1 are the physical player seats (trace.deckCodes order); the plan-driving side is perGame.planSide.`,
     ``,
   ]
   for (const game of games) {
     const bundle = bundles.get(game)!
     const per = summary.perGame.find((g) => g.gameDir === game)
-    lines.push(`## ${game}（seed=${per?.seed ?? "?"}｜winner=${per?.winner ?? "?"}｜执舵 planSide=${per?.planSide ?? "?"}）`)
+    lines.push(`## ${game} (seed=${per?.seed ?? "?"} | winner=${per?.winner ?? "?"} | planSide=${per?.planSide ?? "?"})`)
     if (!bundle.aligned) {
-      lines.push(``, `（state log 不可用：${bundle.warnings[0] ?? "未知原因"}）`, ``)
+      lines.push(``, `(state log unavailable: ${bundle.warnings[0] ?? "unknown reason"})`, ``)
       continue
     }
     const stateLog = bundle.aligned.stateLog
@@ -562,14 +628,14 @@ function renderDrawSequenceMarkdown(
     for (const who of [0, 1] as const) {
       const seq = reconstructDrawSequence(stateLog, who)
       const deck = deckCodes?.[who] ?? "?"
-      lines.push(``, `### P${who}（deck ${deck.slice(0, 12)}…｜初始 ${seq.initialCount} 张）`)
-      lines.push(`- 初始构成：${seq.initialComposition.map((c) => `${nameOf(c.defId)}(${c.defId})×${c.count}`).join("、") || "（空）"}`)
-      if (seq.events.length === 0) lines.push(`- （无抽牌事件）`)
+      lines.push(``, `### P${who} (deck ${deck.slice(0, 12)}… | initial ${seq.initialCount} cards)`)
+      lines.push(`- initial composition: ${seq.initialComposition.map((c) => `${nameOf(c.defId)}(${c.defId})×${c.count}`).join(", ") || "(empty)"}`)
+      if (seq.events.length === 0) lines.push(`- (no draw events)`)
       for (const ev of seq.events) {
-        const label = ev.kind === "draw" ? "抽" : ev.kind === "leave" ? "离堆(未见于手牌)" : "回洗"
+        const label = ev.kind === "draw" ? "draw" : ev.kind === "leave" ? "leave(not seen in hand)" : "reshuffle"
         lines.push(`- log#${ev.logIndex} r${ev.round} t${ev.turn} phase=${ev.phase} ${label} ${nameOf(ev.defId)}(${ev.defId}) [entity ${ev.entityId}]`)
       }
-      lines.push(`- 结算：初始 ${seq.initialCount} ｜ 抽出 ${seq.drawn} ｜ 离堆 ${seq.left} ｜ 回洗 ${seq.returned} ｜ 牌堆剩 ${seq.finalPileCount}`)
+      lines.push(`- totals: initial ${seq.initialCount} | drawn ${seq.drawn} | left ${seq.left} | reshuffled ${seq.returned} | pile left ${seq.finalPileCount}`)
     }
     lines.push(``)
   }
@@ -594,13 +660,18 @@ async function renderFullDigest(
   outlierGames: string[],
   limits: { maxLines: number; maxChars: number },
 ): Promise<FullDigestRender> {
-  const side = 0
   // 复用 modules.ts serve 文本化器：game_summary（逐 action 决策行）+ decision_detail
   // （异常点原文级钻取）。截断上限放宽至 maxChars（reflect 路径不传保持 4000 不变）；
   // evidence=engine-only = eval 读取分支整体门控（organizer 不碰 oracle）。
+  //
+  // 视角：`side` 只描述**读的是哪份归档计划的 trace 文件**（本 pack 恒读
+  // plan_trace.json = 主计划侧）；逐局渲染一律按该局 `trace.side`（实际执舵侧，
+  // alternateFirstPlayer 下逐局摆动）——与 stateSignatures.jsonl 逐条落的
+  // `side: trace.side`、以及 modules.ts 的 renderSideOf 同源同口径（本文件的
+  // 非 action 块与 action 行必须同侧，否则同一局块内 self/opponent 自相矛盾）。
   const resolver = createModuleResolver(
     "reflect",
-    { runDir, side, evidence: "engine-only", sigRedact: true },
+    { runDir, side: 0, evidence: "engine-only", sigRedact: true },
     { maxModuleChars: limits.maxChars },
   )
   const requests: Array<{ kind: string; id: string }> = []
@@ -616,17 +687,26 @@ async function renderFullDigest(
   const servedByKey = new Map(served.map((s) => [s.key, s.content]))
 
   const agg = aggregateTraces([...bundles.values()].filter((b) => b.trace).map((b) => b.trace!))
+  // 头部自述的逐局视角口径（与下面逐局 `side` 同一判据、同一集合：本 pack 读的文件
+  // 侧恒为 plan_trace.json，但每局的执舵侧各自取 trace.side，alternateFirstPlayer
+  // 下一趟可两侧混排——故这里另报实际分布，读者不必逐局翻块反推）
+  const viewSides = [...bundles.values()].filter((b) => b.trace).map((b) => perspectiveSideOf(b.trace!.side, 0))
+  const side1Games = viewSides.filter((s) => s === 1).length
   const header = [
-    `# fullDigest — 放宽口径逐局决策证据（organizer evidencePack；side 0 视角）`,
+    `# fullDigest — per-game decision evidence with relaxed limits (organizer evidencePack; per-game view = that game's trace.side ?? file side 0; selected games with a trace: side0 ×${viewSides.length - side1Games} / side1 ×${side1Games})`,
     ``,
     `- runDir: ${runDir}`,
     `- planId: ${summary.planId} ｜ gameVersion: ${summary.gameVersion} ｜ games: ${summary.games} ｜ seedBase: ${summary.seedBase}`,
-    `- 战绩: ${summary.wins}W/${summary.losses}L/${summary.draws}D ｜ winRate ${(summary.winRate * 100).toFixed(1)}% ｜ avgRounds ${summary.avgRounds.toFixed(1)} ｜ avgCoverage ${(summary.avgCoverage * 100).toFixed(1)}% ｜ fallbackRate ${(summary.fallbackRate * 100).toFixed(1)}%`,
-    `- declareEnd 决策 ${agg.declareEnds}/${agg.totalPoints}（${agg.totalPoints > 0 ? ((agg.declareEnds / agg.totalPoints) * 100).toFixed(1) : "0.0"}%）——misalign 锚点（龟缩化代际信号）`,
-    `- 口径：单局不截断；总行上限 ${limits.maxLines}；总字符上限 ${limits.maxChars}；opening 类决策点（chooseActive/switchHands/rerollDice）全量收录（reflect digest 不覆盖块）`,
-    `- 文本化器：modules.ts game_summary / decision_detail（evidence=engine-only，不读任何 oracle 产物；截断上限放宽至 ${limits.maxChars} 字符；行内 stateSignature 脱敏——整条在 stateSignatures.jsonl）`,
-    `- 离群阈值：coverage < ${(thresholds.coverageLower * 100).toFixed(1)}%（中位数 ${(thresholds.coverageMedian * 100).toFixed(1)}% - 2σ[${thresholds.coverageStd.toFixed(4)}]）或 rounds > ${thresholds.roundsP95.toFixed(1)}（P95）`,
-    `- 离群局：${outlierGames.length > 0 ? outlierGames.join(", ") : "（无）"}`,
+    `- record: ${summary.wins}W/${summary.losses}L/${summary.draws}D ｜ winRate ${(summary.winRate * 100).toFixed(1)}% ｜ avgRounds ${summary.avgRounds.toFixed(1)} ｜ avgCoverage ${(summary.avgCoverage * 100).toFixed(1)}% ｜ fallbackRate ${(summary.fallbackRate * 100).toFixed(1)}%${
+      typeof summary.avgChoiceCoverage === "number"
+        ? ` ｜ avgChoiceCoverage ${(summary.avgChoiceCoverage * 100).toFixed(1)}% (games ${summary.choiceCoverageGames ?? "?"}${(summary.noDecisionSpaceDecisions ?? 0) > 0 ? `, noDecisionSpace ${summary.noDecisionSpaceDecisions}` : ""})`
+        : ""
+    }`,
+    `- declareEnd decisions ${agg.declareEnds}/${agg.totalPoints} (${agg.totalPoints > 0 ? ((agg.declareEnds / agg.totalPoints) * 100).toFixed(1) : "0.0"}%) — misalign anchor (cross-generation turtling signal)`,
+    `- limits: a single game is never truncated; max lines ${limits.maxLines}; max chars ${limits.maxChars}; opening-class decision points (chooseActive/switchHands/rerollDice) included in full (a block the reflect digest does not cover)`,
+    `- textifiers: modules.ts game_summary / decision_detail (evidence=engine-only; no oracle artifacts read; truncation cap raised to ${limits.maxChars} chars; in-line stateSignature redacted — full signatures in stateSignatures.jsonl; non-action decision points — chooseActive/switchHands/rerollDice/selectCard — are rendered once, in the non-action block of each game, so the game_summary rows for those methods are de-duplicated out of its text)`,
+    `- outlier thresholds: coverage < ${(thresholds.coverageLower * 100).toFixed(1)}% (median ${(thresholds.coverageMedian * 100).toFixed(1)}% - 2σ[${thresholds.coverageStd.toFixed(4)}]) or rounds > ${thresholds.roundsP95.toFixed(1)} (P95)`,
+    `- outlier games: ${outlierGames.length > 0 ? outlierGames.join(", ") : "(none)"}`,
     ``,
   ]
 
@@ -643,27 +723,42 @@ async function renderFullDigest(
       continue
     }
     const per = summary.perGame.find((g) => g.gameDir === game)
-    const outlierFlags = outlierGames.includes(game) ? " ｜ ⚠离群" : ""
+    const outlierFlags = outlierGames.includes(game) ? " ｜ ⚠outlier" : ""
+    // 逐局视角 = 该局执舵侧（trace.side），缺失 / 非法回落文件侧 0
+    const side = perspectiveSideOf(trace.side, 0)
     const nonAction = trace.entries.filter((e) => e.method !== "action")
+    // 去重（P1-5 收尾）：这些 seq 由本文件的 non-action 块唯一渲染，game_summary 里的
+    // 同名行（switchHands / selectCard 代选点已进其可见面）必须剔除，避免双份证据
+    const nonActionSeqs = new Set(nonAction.map((e) => e.seq))
     const anomalies = trace.entries.filter((e) => isAnomalyEntry(e))
     const blockLines: string[] = []
-    blockLines.push(`## ${game} ｜ 结果 ${trace.summary.result} ｜ rounds ${trace.summary.rounds} ｜ seed ${per?.seed ?? "?"} ｜ 执舵 planSide ${per?.planSide ?? "?"}${outlierFlags}`)
-    blockLines.push(`### 非 action 决策点（${nonAction.length} 条；含 opening 类，game_summary 不覆盖块）`)
-    if (nonAction.length === 0) blockLines.push(`（无）`)
+    blockLines.push(`## ${game} ｜ result ${trace.summary.result} ｜ rounds ${trace.summary.rounds} ｜ seed ${per?.seed ?? "?"} ｜ planSide ${per?.planSide ?? "?"}${outlierFlags}`)
+    blockLines.push(`### non-action decision points (${nonAction.length}; includes opening class — a block game_summary does not cover)`)
+    if (nonAction.length === 0) blockLines.push(`(none)`)
     for (const e of nonAction) blockLines.push(...renderNonActionEntry(game, e, side))
-    blockLines.push(``, `### action 决策点（${trace.summary.decisionCounts.total} 条；规则命中 ${trace.summary.decisionCounts.ruleMatched} / fallback ${trace.summary.decisionCounts.fallback}；coverage ${(trace.summary.coverage * 100).toFixed(1)}%）`)
+    // 2026-10-26 双口径批：并列给 choiceCoverage（旧 trace 无该键 ⇒ 行逐字节不变）
+    const choiceCoverage = trace.summary.choiceCoverage
+    const nds = trace.summary.decisionCounts.noDecisionSpace ?? 0
+    const choiceLine = typeof choiceCoverage === "number"
+      ? ` ｜ choiceCoverage ${(choiceCoverage * 100).toFixed(1)}% (${trace.summary.decisionCounts.ruleMatched}/${trace.summary.decisionCounts.total - (trace.summary.decisionCounts.selectCard ?? 0) - nds}${nds > 0 ? `, noDecisionSpace ${nds}` : ""})`
+      : ""
+    blockLines.push(``, `### action decision points (${trace.summary.decisionCounts.total}; rule matched ${trace.summary.decisionCounts.ruleMatched} / fallback ${trace.summary.decisionCounts.fallback}; coverage ${(trace.summary.coverage * 100).toFixed(1)}%${choiceLine})`)
     const gs = servedByKey.get(`game_summary:${game}`)
     if (gs !== undefined) {
-      const idx = gs.indexOf("逐决策点：")
-      blockLines.push(idx >= 0 ? gs.slice(idx) : gs)
+      // 裁掉 game_summary 的头部行，只留逐决策点块（头部信息 fullDigest 块头已有）
+      const idx = gs.indexOf("per decision point:")
+      // 唯一渲染点纪律：非 action 条目只在上面的 non-action 块渲染一次（信息更全），
+      // game_summary 段去重后只剩 action 行
+      // P2-7：action 行由 modules.ts 渲染 ⇒ 这里按 seq 透传追加 infoFlow 归因段
+      blockLines.push(appendInfoFlowToRows(dropRenderedDecisionRows(idx >= 0 ? gs.slice(idx) : gs, nonActionSeqs), trace.entries, side))
     } else {
-      blockLines.push(`（game_summary 文本化不可用）`)
+      blockLines.push(`(game_summary textifier unavailable)`)
     }
-    blockLines.push(``, `### 异常点 decision_detail（${anomalies.length} 条：fallback / thenMiss / declareEnd；无预算全量）`)
-    if (anomalies.length === 0) blockLines.push(`（无异常点）`)
+    blockLines.push(``, `### anomaly decision_detail (${anomalies.length}: fallback / thenMiss / declareEnd; all included, no budget)`)
+    if (anomalies.length === 0) blockLines.push(`(no anomalies)`)
     for (const e of anomalies) {
       const content = servedByKey.get(`decision_detail:${game}:${e.seq}`)
-      blockLines.push(content ?? `（decision_detail ${game}:${e.seq} 不可用）`, ``)
+      blockLines.push(content ?? `(decision_detail ${game}:${e.seq} unavailable)`, ``)
     }
     blockLines.push(``)
     const text = blockLines.join("\n")
@@ -679,7 +774,7 @@ async function renderFullDigest(
   }
 
   const tail = omittedGames.length > 0
-    ? [``, `# …（因总上限省略 ${omittedGames.length} 局：${omittedGames.join(", ")}；其余局的证据见 stateSignatures.jsonl / side1 包）`, ``]
+    ? [``, `# … (${omittedGames.length} games omitted due to the global cap: ${omittedGames.join(", ")}; evidence for those games is in stateSignatures.jsonl / the side1 pack)`, ``]
     : [``]
   const text = [...header, ...blocks, ...tail].join("\n")
   return { text, lines: text.split("\n").length, chars: text.length, omittedGames }

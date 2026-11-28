@@ -16,14 +16,36 @@
 /**
  * plan-oneshot CLI 共用的最小 OpenAI 兼容 chat 客户端 + .env 加载。
  * 环境变量：OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL（与仓库其他 LLM 工具一致）。
+ *
+ * H7（2026-09-19，cf-clause-ab-20260919 审计）：**截断 JSON 抢救** + **finish_reason 透传**。
+ * 审计实证：reflect d0-cf 第 4 轮输出 24938 字符、`{` 201 个 / `}` 200 个——只差最后一个
+ * 右花括号，其余内容（含 revisedPlan 与 18 条 ruleVerdicts，过同口径校验 0 issue）完整，
+ * 旧实现直接抛协议错误 ⇒ 整轮产物被丢弃、烧掉一个 turn、把失败误归因到模型/臂。
+ * `extractJson` 现按「括号配平补齐」做保守抢救（`completeTruncatedJson`），并把 API 的
+ * `finish_reason` 一路带到 agent-loop 的 transcript / harness sidecar（截断与格式错误可分）。
+ *
+ * F9（同日）：**数值旗标校验**。`resolveMaxTokens` 的 CLI 通道、`parsePositiveIntFlag` /
+ * `parseFiniteNumberFlag` 一律对 NaN / 0 / 负数 / 非整数报错——历史上 `--max-tokens abc`
+ * 会把 `max_tokens: null` 发给端点、`--turns abc` 静默退化成 one-shot。
  */
 
 import { readFileSync, existsSync } from "node:fs"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 
-/** 缺省时从包目录 .env 加载（不覆盖已有环境变量） */
+/**
+ * 缺省时从包目录 .env 加载（不覆盖已有环境变量）。
+ *
+ * 2026-10-23：进程内只读一次。此前每次取值都重读文件，调用方显式删掉某个变量后
+ * 会被 `.env` 立刻回填，`resolveMaxTokens` 的「删掉即视为未配置」语义不成立
+ * （测试里模拟「只配拼写错误形态」会读到 `.env` 的 canonical 值）。CLI 是短生命周期
+ * 进程，缓存一次不影响运行期改配置。
+ */
+let dotEnvLoaded = false
+
 export function loadDotEnvFallback(): void {
+  if (dotEnvLoaded) return
+  dotEnvLoaded = true
   const pkgDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..")
   const envPath = join(pkgDir, ".env")
   if (!existsSync(envPath)) return
@@ -34,6 +56,101 @@ export function loadDotEnvFallback(): void {
     if (process.env[key] !== undefined && process.env[key] !== "") continue
     process.env[key] = raw.replace(/^["']|["']$/g, "")
   }
+}
+
+/**
+ * env 侧输出上限：`OPENAI_MAX_TOKENS` 优先，其次按模型名的供应商变量
+ * （qwen_max_completion_tokens / mimo_max_completion_tokens / glm_max_tokens /
+ * deepseek_max_tokens / minimax_max_tokens）；无则 undefined。
+ * 2026-09-13 前这些 .env 变量全仓零读取（死配置），harness 只认 --max-tokens。
+ * 2026-10-22：补上 minimax 分支（此前该家的 .env 变量无人读取，作者 CLI 恒用默认值）。
+ * 变量名以 `minimax_max_tokens` 为准，兼容既有的拼写错误 `mimimax_max_tokens`。
+ */
+function envMaxTokens(model?: string): number | undefined {
+  loadDotEnvFallback()
+  const m = (model ?? process.env.OPENAI_MODEL ?? "").toLowerCase()
+  const raws = [
+    process.env.OPENAI_MAX_TOKENS,
+    m.includes("qwen") ? process.env.qwen_max_completion_tokens : undefined,
+    m.includes("mimo") ? process.env.mimo_max_completion_tokens : undefined,
+    m.includes("glm") ? process.env.glm_max_tokens : undefined,
+    m.includes("deepseek") ? process.env.deepseek_max_tokens : undefined,
+    m.includes("minimax")
+      ? (process.env.minimax_max_tokens ?? process.env.mimimax_max_tokens)
+      : undefined,
+  ]
+  for (const raw of raws) {
+    const n = Number(raw)
+    if (raw !== undefined && raw !== "" && Number.isFinite(n) && n > 0) return n
+  }
+  return undefined
+}
+
+/**
+ * 输出上限的取值出处（CG-L5-06，2026-10-23）：`cli` = `--max-tokens`、
+ * `env` = 供应商上限变量（见 envMaxTokens）、`fallback` = 调用方默认值。
+ * 与 `game-plan-v1.ts` 的 `sampling.maxTokensSource` 同域（该键直接取这里的值）。
+ */
+export type MaxTokensSource = "cli" | "env" | "fallback"
+
+/** `resolveMaxTokensDetail` 的结果：本次实际生效的上限 + 它从哪条通道来 */
+export interface MaxTokensDetail {
+  value: number
+  source: MaxTokensSource
+}
+
+/**
+ * 输出上限解析（含出处）：`--max-tokens` > env（见 envMaxTokens）> 调用方默认值。
+ * CLI 解析处统一走这里，保证 .env 的供应商变量真正生效。
+ *
+ * 2026-10-23（CG-L5-06）：从 `resolveMaxTokens` 拆出——产物要自证「这份计划是在多大
+ * 上限下写的、上限从哪来」，只回数值不够。`resolveMaxTokens` 保留为薄封装
+ * （`...Detail(...).value`），既有调用点行为逐字节不变。
+ *
+ * F9（2026-09-19）：CLI 值必须是正整数——旧行为 `Number(cliRaw)` 会把 `NaN` 原样
+ * 透传（`JSON.stringify` 落成 `max_tokens: null` 发给端点），静默把一次实验变成
+ * 不可解释的 4xx。env 侧本就有 `n > 0` 闸（`envMaxTokens`），现在两侧同口径。
+ */
+export function resolveMaxTokensDetail(cliRaw: string | undefined, model: string | undefined, fallback: number): MaxTokensDetail {
+  if (cliRaw === undefined) {
+    const envValue = envMaxTokens(model)
+    return envValue !== undefined ? { value: envValue, source: "env" } : { value: fallback, source: "fallback" }
+  }
+  const n = Number(cliRaw)
+  if (!Number.isInteger(n) || n <= 0) throw new Error(`--max-tokens 必须是正整数（本次 ${JSON.stringify(cliRaw)}）`)
+  return { value: n, source: "cli" }
+}
+
+/**
+ * 输出上限解析（只要数值）：`--max-tokens` > env（见 envMaxTokens）> 调用方默认值。
+ * 等价于 `resolveMaxTokensDetail(cliRaw, model, fallback).value`；需要出处（写
+ * `sampling.maxTokensSource`）的调用点改用 `resolveMaxTokensDetail`。
+ */
+export function resolveMaxTokens(cliRaw: string | undefined, model: string | undefined, fallback: number): number {
+  return resolveMaxTokensDetail(cliRaw, model, fallback).value
+}
+
+/**
+ * F9：CLI 正整数旗标（缺省回落 fallback；非法值抛错，调用方转启动报错 + exit 1）。
+ * 与 `resolveMaxTokens` 的 CLI 分支同判据（`Number.isInteger` 且 > 0）。
+ */
+export function parsePositiveIntFlag(flag: string, raw: string | undefined, fallback: number): number {
+  if (raw === undefined) return fallback
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n <= 0) throw new Error(`${flag} 必须是正整数（本次 ${JSON.stringify(raw)}）`)
+  return n
+}
+
+/**
+ * F9：CLI 有限数旗标（缺省回落 fallback；NaN / Infinity / 空串抛错）。
+ * 不做区间约束（如温度 0–2）——端点各自的范围由端点自己判定，这里只杜绝
+ * 「NaN 静默落成 JSON null」这一类不可解释产物。
+ */
+export function parseFiniteNumberFlag(flag: string, raw: string | undefined, fallback: number): number {
+  if (raw === undefined) return fallback
+  const n = Number(raw)
+  if (raw.trim() === "" || !Number.isFinite(n)) throw new Error(`${flag} 必须是有限数（本次 ${JSON.stringify(raw)}）`)
+  return n
 }
 
 /** 多轮对话消息（harness agent 循环用；assistant 轮内容为模型原始输出） */
@@ -47,6 +164,11 @@ export interface LlmCallOptions {
   user?: string
   /** 多轮对话：存在时直接作为 messages 发出，system/user 被忽略 */
   messages?: HarnessChatMessage[]
+  /** Do not retry, reconnect a broken stream, or follow redirects. */
+  singleRequest?: boolean
+  timeoutMs?: number
+  /** Counts each transport dispatch, including failed requests and reconnects. */
+  onRequest?: () => void
   model?: string
   /** 推理模型结构化输出需要大 maxTokens（findings §3），默认 32768 */
   maxTokens?: number
@@ -62,11 +184,18 @@ export interface LlmCallOptions {
    */
   thinking?: boolean
   /**
+   * 思考强度档（OpenAI 兼容 reasoning_effort，如 low/high/max；端点忽略未知参数时
+   * 静默无效——实验侧需以 usage.reasoning_tokens 分布佐证生效）。thinking===false 时不发。
+   */
+  reasoningEffort?: string
+  /**
    * SSE 流式接收。长推理 + 大 maxTokens（如 131072）的非流式请求会被网关
    * HTTP/2 300s 流超时掐断（"stream timeout after 300000"）；流式下 token 持续
    * 回流，无空闲超时。采样参数不变，仅传输层差异。
    */
   stream?: boolean
+  /** Local response policy for visible-submission experiments; not a provider request option. */
+  visibleContentOnly?: boolean
 }
 
 export interface LlmCallResult {
@@ -75,16 +204,30 @@ export interface LlmCallResult {
   reasoningContent?: string
   model: string
   usage?: Record<string, unknown>
+  /**
+   * H7（2026-09-19）：API 的 `finish_reason`（`stop` / `length` / `tool_calls` …）。
+   * 端点未给该字段时缺省。**这是「截断 vs 格式错误」的唯一区分依据**：旧实现把它
+   * 丢在错误串里，审计时无法判定 d0-cf 第 4 轮是流被掐还是模型少写一个花括号。
+   */
+  finishReason?: string
+  /**
+   * 供应商的**显式拒答**标记（OpenAI 兼容端点的 `message.refusal` / SSE `delta.refusal`）。
+   * 与 finish_reason 分开记录：不少端点在拒答时仍给 `finish_reason: "stop"`，甚至带一段
+   * 解释性正文，只看 finish_reason / content 是否为空会把拒答误分类成空响应或格式错误。
+   * 缺省（端点不给该字段）= 无拒答信号，不伪造成空串。
+   */
+  refusal?: string
 }
 
-/** 读取 SSE 流式响应，累积 content / reasoning_content（网关在末块给 usage 时一并捕获） */
-export async function readSseStream(resp: Response): Promise<{ content: string; reasoningContent: string; finishReason?: string; usage?: Record<string, unknown> }> {
-  if (!resp.body) throw new Error("流式响应无 body")
+/** 读取 SSE 流式响应，累积 content / reasoning_content / refusal（网关在末块给 usage 时一并捕获） */
+export async function readSseStream(resp: Response, visibleContentOnly = false): Promise<{ content: string; reasoningContent: string; finishReason?: string; refusal?: string; usage?: Record<string, unknown> }> {
+  if (!resp.body) throw new Error("streaming response has no body")
   const reader = resp.body.getReader()
   const decoder = new TextDecoder()
   let buf = ""
   let content = ""
   let reasoning = ""
+  let refusal = ""
   let finishReason: string | undefined
   let usage: Record<string, unknown> | undefined
   for (;;) {
@@ -100,23 +243,28 @@ export async function readSseStream(resp: Response): Promise<{ content: string; 
       if (payload === "[DONE]") continue
       try {
         const chunk = JSON.parse(payload) as {
-          choices?: Array<{ delta?: { content?: string; reasoning_content?: string; reasoning?: string }; finish_reason?: string }>
+          choices?: Array<{ delta?: { content?: string; reasoning_content?: string; reasoning?: string; refusal?: string }; finish_reason?: string }>
           usage?: Record<string, unknown>
         }
         const ch = chunk.choices?.[0]
         if (ch?.delta?.content) content += ch.delta.content
         // 推理字段名不统一：智谱官方/edgefn 走 reasoning_content，OpenRouter 走 reasoning
         // （GLM-5.3 系列实测），两者都收，避免推理流丢失导致烧穿 maxTokens 时误判空内容
-        if (ch?.delta?.reasoning_content) reasoning += ch.delta.reasoning_content
-        else if (ch?.delta?.reasoning) reasoning += ch.delta.reasoning
-        if (ch?.finish_reason) finishReason = ch.finish_reason
+        if (!visibleContentOnly) {
+          if (ch?.delta?.reasoning_content) reasoning += ch.delta.reasoning_content
+          else if (ch?.delta?.reasoning) reasoning += ch.delta.reasoning
+        }
+        // 拒答标记独立于 content：部分端点拒答时 content 为空但 delta.refusal 带原因
+        if (typeof ch?.delta?.refusal === "string") refusal += ch.delta.refusal
+        // finish_reason 只认非空字符串：null / "" 一律保持未知，不落成字面上的 "null" 桶
+        if (typeof ch?.finish_reason === "string" && ch.finish_reason !== "") finishReason = ch.finish_reason
         if (chunk.usage) usage = chunk.usage
       } catch {
         // 半行/心跳等非 JSON 负载，忽略
       }
     }
   }
-  return { content, reasoningContent: reasoning, finishReason, usage }
+  return { content, reasoningContent: reasoning, finishReason, ...(refusal !== "" ? { refusal } : {}), usage }
 }
 
 export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResult> {
@@ -125,32 +273,43 @@ export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResul
   const baseUrl = (process.env.OPENAI_BASE_URL ?? "").replace(/\/+$/, "")
   const model = opts.model ?? process.env.OPENAI_MODEL ?? ""
   if (!apiKey || !baseUrl || !model) {
-    throw new Error("需要 OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL（环境变量或 packages/gi-agent/.env）")
+    throw new Error("OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL required (environment variables or packages/gi-agent/.env)")
   }
 
   if (!opts.messages && (opts.system === undefined || opts.user === undefined)) {
-    throw new Error("chatCompletion 需要 messages 或 system+user")
+    throw new Error("chatCompletion requires either messages or system+user")
   }
+  // Xiaomi MiMo OpenAI 兼容端点（api.xiaomimimo.com/v1）：输出上限参数名为
+  // max_completion_tokens（同 qwen 系），思考开关为 thinking.type=enabled/disabled
+  // （2026-09-22 实测 /chat/completions 接受；enable_thinking 形态不发）
+  const isMimo = model.toLowerCase().includes("mimo")
   const body = JSON.stringify({
     model,
     messages: opts.messages ?? [
       { role: "system", content: opts.system ?? "" },
       { role: "user", content: opts.user ?? "" },
     ],
-    // 输出上限参数名按供应商分叉：qwen 系（DashScope/Aliyun maas 兼容端点）只认
-    // max_completion_tokens，max_tokens 被忽略（长推理会被平台默认值截断）；
-    // GLM/DeepSeek 系认 max_tokens。
-    ...(model.toLowerCase().includes("qwen")
-      ? { max_completion_tokens: opts.maxTokens ?? 32768 }
-      : { max_tokens: opts.maxTokens ?? 32768 }),
+    // 输出上限参数名按供应商分叉：qwen 系（DashScope/Aliyun maas 兼容端点）与 mimo 系
+    // （Xiaomi MiMo）只认 max_completion_tokens，max_tokens 被忽略（长推理会被平台默认值截断）；
+    // GLM/DeepSeek 系认 max_tokens。数值优先级：opts.maxTokens > env（resolveMaxTokens 同链）。
+    ...(model.toLowerCase().includes("qwen") || isMimo
+      ? { max_completion_tokens: opts.maxTokens ?? envMaxTokens(model) ?? 32768 }
+      : { max_tokens: opts.maxTokens ?? envMaxTokens(model) ?? 32768 }),
     temperature: opts.temperature ?? 0.2,
     ...(opts.seed !== undefined ? { seed: opts.seed } : {}),
     // thinking=false/undefined → 显式关（MiniMax 等不关会烧穿预算）；thinking=true → 显式开
-    // （Zhipu 默认开、显式 true 等价；DashScope qwen 系非流式默认关，必须显式 true 才有推理）
-    ...(opts.thinking === false || opts.thinking === undefined
-      ? { enable_thinking: false }
-      : { enable_thinking: true }),
-    ...(opts.stream ? { stream: true } : {}),
+    // （Zhipu 默认开、显式 true 等价；DashScope qwen 系非流式默认关，必须显式 true 才有推理）；
+    // mimo 系走 thinking.type=enabled/disabled（同义不同形）
+    ...(isMimo
+      ? { thinking: { type: opts.thinking === true ? "enabled" : "disabled" } }
+      : opts.thinking === false || opts.thinking === undefined
+        ? { enable_thinking: false }
+        : { enable_thinking: true }),
+    // 思考强度档：仅在推理开启时发（与 enable_thinking:false 同发语义矛盾；mimo 端点不发）
+    ...(opts.reasoningEffort !== undefined && opts.thinking === true && !isMimo
+      ? { reasoning_effort: opts.reasoningEffort }
+      : {}),
+    ...(opts.stream ? { stream: true, stream_options: { include_usage: true } } : {}),
   })
 
   // 推理模型 + 大 prompt 响应慢：默认 20 分钟超时（LLM_TIMEOUT_MS 可覆盖，GLM 长推理建议 3600000）；网络错误 / 429 / 5xx 退避重试
@@ -159,6 +318,7 @@ export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResul
   let lastErr: unknown = null
   for (let attempt = 0; attempt < 8; attempt++) {
     try {
+      opts.onRequest?.()
       resp = await fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
         headers: {
@@ -167,7 +327,8 @@ export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResul
           ...(opts.stream ? { "Accept": "text/event-stream" } : {}),
         },
         body,
-        signal: AbortSignal.timeout(Number(process.env.LLM_TIMEOUT_MS) || 1_200_000),
+        ...(opts.singleRequest ? { redirect: "error" as const } : {}),
+        signal: AbortSignal.timeout(opts.timeoutMs ?? (Number(process.env.LLM_TIMEOUT_MS) || 1_200_000)),
       })
       if (resp.ok || (resp.status !== 429 && resp.status < 500)) break
       lastErr = new Error(`LLM API ${resp.status}: ${(await resp.text()).slice(0, 300)}`)
@@ -175,6 +336,7 @@ export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResul
     } catch (e) {
       lastErr = e
     }
+    if (opts.singleRequest) break
     const backoffMs = Math.min(15_000 * 2 ** attempt, 240_000)
     console.warn(`LLM 调用失败（第 ${attempt + 1} 次），${backoffMs / 1000}s 后重试: ${String(lastErr).slice(0, 200)}`)
     await new Promise((r) => setTimeout(r, backoffMs))
@@ -187,21 +349,26 @@ export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResul
   }
   if (opts.stream) {
     // 流式读取也可能中途被网关掐断（NGHTTP2_INTERNAL_ERROR）：同样退避重试
+    let emptyResult: LlmCallResult | null = null
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
-        const { content, reasoningContent, finishReason, usage } = await readSseStream(resp)
-        if (!content && !reasoningContent) {
-          throw new Error(`LLM 流式返回空内容（finish_reason=${finishReason ?? "?"}）——推理模型可能烧穿了 maxTokens`)
+        const { content, reasoningContent, finishReason, refusal, usage } = await readSseStream(resp, opts.visibleContentOnly)
+        const result: LlmCallResult = { content, reasoningContent, model, usage, ...(finishReason !== undefined ? { finishReason } : {}), ...(refusal !== undefined ? { refusal } : {}) }
+        // 拒答也算「有响应」：只带 refusal 的流不该被当成空响应反复重连 5 次
+        if (!opts.visibleContentOnly && !content && !reasoningContent && !refusal) {
+          emptyResult = result
+          throw new Error(`LLM stream returned empty content (finish_reason=${finishReason ?? "unknown"}) — response completeness is unknown`)
         }
-        return { content, reasoningContent, model, usage }
+        return result
       } catch (e) {
         lastErr = e
-        if (attempt >= 4) break
+        if (opts.singleRequest || attempt >= 4) break
         // 重新发起同一请求（流已损坏，必须重连）
         const backoffMs = 15_000 * 2 ** attempt
         console.warn(`LLM 流式读取失败（第 ${attempt + 1} 次），${backoffMs / 1000}s 后重试: ${String(e).slice(0, 200)}`)
         await new Promise((r) => setTimeout(r, backoffMs))
-        resp = await fetch(`${baseUrl}/chat/completions`, {
+        opts.onRequest?.()
+      resp = await fetch(`${baseUrl}/chat/completions`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -209,51 +376,199 @@ export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResul
             "Accept": "text/event-stream",
           },
           body,
-          signal: AbortSignal.timeout(Number(process.env.LLM_TIMEOUT_MS) || 1_200_000),
+          signal: AbortSignal.timeout(opts.timeoutMs ?? (Number(process.env.LLM_TIMEOUT_MS) || 1_200_000)),
         })
         if (!resp.ok) {
           throw new Error(`LLM API ${resp.status}: ${(await resp.text()).slice(0, 300)}`)
         }
       }
     }
+    if (emptyResult) return emptyResult
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr))
   }
   const data = await resp.json() as {
-    choices?: Array<{ message?: { content?: string; reasoning_content?: string; reasoning?: string }; finish_reason?: string }>
+    choices?: Array<{ message?: { content?: string; reasoning_content?: string; reasoning?: string; refusal?: string | null }; finish_reason?: string | null }>
     usage?: Record<string, unknown>
   }
   const choice = data.choices?.[0]
   const content = choice?.message?.content ?? ""
   // 同流式：reasoning_content / reasoning 字段名双兼容（OpenRouter 用 reasoning）
-  const reasoningContent = choice?.message?.reasoning_content ?? choice?.message?.reasoning ?? ""
-  if (!content && !reasoningContent) {
-    throw new Error(
-      `LLM 返回空内容（finish_reason=${choice?.finish_reason ?? "?"}，usage=${JSON.stringify(data.usage ?? {})}）——推理模型可能烧穿了 maxTokens`,
-    )
-  }
-  return { content, reasoningContent, model, usage: data.usage }
+  const reasoningContent = opts.visibleContentOnly ? "" : (choice?.message?.reasoning_content ?? choice?.message?.reasoning ?? "")
+  // 拒答标记：只认非空字符串（端点可能给 null）
+  const refusal = typeof choice?.message?.refusal === "string" && choice.message.refusal.trim() !== "" ? choice.message.refusal : undefined
+  // finish_reason 只认非空字符串：null / "" 保持未知，不落成字面上的 "null" 桶
+  const finishReason = typeof choice?.finish_reason === "string" && choice.finish_reason !== "" ? choice.finish_reason : undefined
+  // 空响应也交给 agent-loop 分类；finish_reason / usage 缺省保持未知，不伪造成 stop 或 0。
+  return { content, reasoningContent, model, usage: data.usage, ...(finishReason !== undefined ? { finishReason } : {}), ...(refusal !== undefined ? { refusal } : {}) }
 }
 
-/** 从 LLM 输出中提取 JSON：优先最后一个 ```json 代码块（推理通道里前面的可能是草稿），否则首尾花括号区间 */
-export function extractJson(text: string): unknown {
+/**
+ * 从 LLM 输出中提取 JSON：优先最后一个 ```json 代码块（推理通道里前面的可能是草稿），
+ * 否则首尾花括号区间。两条通道的"平衡扫描"失败后都会走 H7 的**截断抢救**
+ * （`completeTruncatedJson`）；抢救仍失败才抛原错误。
+ *
+ * `truncationRepair: "bare-final-only"`（reflect 的 --patch 命令通道）：**只**接受
+ * 「完整原文 + 缺失的 `}`」这一种修复，且解析结果必须是 `{"action":"final",...}`。
+ * 其它命令、尾部散文、未闭合数组/字符串、多余闭括号一律不救（抛原错误）。
+ */
+export interface ExtractJsonOptions {
+  truncationRepair?: "generic" | "bare-final-only"
+}
+
+export function extractJson(text: string, options?: ExtractJsonOptions): unknown {
+  const mode = options?.truncationRepair ?? "generic"
   const fenced = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)]
   if (fenced.length > 0) {
     const candidate = fenced[fenced.length - 1][1].trim()
     try {
       return JSON.parse(candidate)
     } catch {
-      // 代码块内可能也带尾部杂质，落到下方平衡扫描
-      return parseFirstBalancedJson(candidate)
+      // 代码块内可能也带尾部杂质，落到下方平衡扫描（含截断抢救）
+      return parseFirstBalancedJsonOrRepair(candidate, mode)
     }
   }
   const start = text.indexOf("{")
-  if (start < 0) throw new Error("输出中未找到 JSON 对象")
+  if (start < 0) throw new Error("no JSON object found in the output")
   try {
     return JSON.parse(text.slice(start, text.lastIndexOf("}") + 1))
   } catch {
     // 尾部杂质（如流式末块重复字符）或对象后还有文本：取首个括号平衡的完整 JSON 值
-    return parseFirstBalancedJson(text.slice(start))
+    return parseFirstBalancedJsonOrRepair(text.slice(start), mode)
   }
+}
+
+/**
+ * 平衡扫描 + **截断抢救**（H7，2026-09-19）：先按原口径取首个括号平衡对象；失败时尝试
+ * 「补齐缺失的闭合符」再解析一次（`completeTruncatedJson`）。
+ *
+ * 抢救保持**保守**：只在闭合符缺失/字符串未闭合这类"截断"形态下补齐；结构异常
+ * （多余闭括号、`{`/`[` 交错误配）直接放弃。失败时抛**原始**错误对象 ⇒ 错误文案与
+ * 判据不变（`no brace-balanced JSON object found in the output` 仍是不可解析产物的结论），
+ * 既有调用方（agent-loop 的 protocol error 路径 + `salvageCommand`）行为不受影响。
+ */
+function parseFirstBalancedJsonOrRepair(text: string, mode: ExtractJsonOptions["truncationRepair"] = "generic"): unknown {
+  let balancedError: unknown
+  try {
+    return parseFirstBalancedJson(text)
+  } catch (e) {
+    balancedError = e
+  }
+  if (mode === "bare-final-only") {
+    const repaired = repairBareFinalCommand(text)
+    if (repaired !== null) return repaired
+    throw balancedError
+  }
+  const completed = completeTruncatedJson(text)
+  if (completed !== null) {
+    try {
+      return JSON.parse(completed)
+    } catch {
+      // 补齐后仍不可解析（截断点落在键名/字面量中间等）→ 走原错误
+    }
+  }
+  throw balancedError
+}
+
+/**
+ * 截断 JSON 的**括号配平补齐**（H7）：扫描 text，若在 EOF 处仍有未闭合的 `{` / `[`
+ * （或未闭合的字符串字面量），返回「原样 + 缺失闭合符」的候选文本；否则返回 null。
+ *
+ * 判据（从严，宁不救不误救）：
+ * - 闭括号多于开括号、或 `{`/`[` 与闭括号交错误配 ⇒ null（不是截断，是坏结构）；
+ * - 本就平衡且不在字符串内 ⇒ null（不是截断，原平衡扫描已覆盖）；
+ * - 未闭合字符串：先丢掉末尾悬挂的反斜杠（否则补的引号会被转义掉）再补 `"`；
+ * - 只**追加**闭合符，不裁剪内容。两条候选：① 直接追加；② 先去掉末尾悬空逗号/空白
+ *   再追加（覆盖 `{"a":1,` 与 `{"a":[1,` 这两种截断）。
+ *
+ * 安全性：候选必须能被 `JSON.parse` 解析才返回 ⇒ 不可能凭空造出一个"看似合理"的对象。
+ * 导出仅为回归测试（llm.test.ts 用合成截断串逐形态断言）。
+ */
+export function completeTruncatedJson(text: string): string | null {
+  const stack: string[] = []
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (ch === "\\") escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') inString = true
+    else if (ch === "{") stack.push("}")
+    else if (ch === "[") stack.push("]")
+    else if (ch === "}" || ch === "]") {
+      if (stack.length === 0 || stack[stack.length - 1] !== ch) return null
+      stack.pop()
+    }
+  }
+  if (stack.length === 0 && !inString) return null
+  let head = text
+  if (inString) {
+    if (escaped) head = head.slice(0, -1)
+    head += '"'
+  }
+  const closers = [...stack].reverse().join("")
+  const candidates = [`${head}${closers}`, `${head.replace(/[,\s]+$/, "")}${closers}`]
+  for (const candidate of candidates) {
+    try {
+      JSON.parse(candidate)
+      return candidate
+    } catch {
+      // 试下一条候选
+    }
+  }
+  return null
+}
+
+/**
+ * 受限的 **bare final 截断修复**（P1-7 复核）。
+ *
+ * 只处理「完整原文后缺少必要数量的 `}`」这一种形态：
+ * - 扫描结束仍在字符串内 / 有 `[` 未闭合 / 闭括号多出或交错误配 ⇒ null；
+ * - 本就平衡 ⇒ null（不是截断）；
+ * - 只**追加**缺失的 `}`，不删除尾部字符、不去逗号、不补引号；
+ * - 补齐后必须能 `JSON.parse`，且是普通对象且 `action === "final"`；否则 null。
+ *
+ * 因此非 final 对象、尾部散文、数组/字符串畸形、多余 `}` 都不会被这条修复救回。
+ * 导出供回归测试与 agent-loop 的 patch 命令通道复用。
+ */
+export function repairBareFinalCommand(text: string): Record<string, unknown> | null {
+  const stack: string[] = []
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (ch === "\\") escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') inString = true
+    else if (ch === "{") stack.push("}")
+    else if (ch === "[") stack.push("]")
+    else if (ch === "}" || ch === "]") {
+      if (stack.length === 0 || stack[stack.length - 1] !== ch) return null
+      stack.pop()
+    }
+  }
+  if (inString || stack.length === 0 || stack.some((closer) => closer !== "}")) return null
+  // 复核收紧：只允许在「结构值已完整」的位置补 `}`——最后一个非空白字符必须是 `}` 或 `]`。
+  // 数字/字符串/逗号/冒号处截断（如末尾 `"confidence":0`）一律不补，否则会把半截字面量
+  // 补成一个"看似合法"的对象。真实形态（24 条 verdict 以 `]` 收尾、只缺外层 `}`）仍可修。
+  const lastNonWhitespace = text.replace(/\s+$/, "").slice(-1)
+  if (lastNonWhitespace !== "}" && lastNonWhitespace !== "]") return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text + "}".repeat(stack.length))
+  } catch {
+    return null
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null
+  const record = parsed as Record<string, unknown>
+  return record.action === "final" ? record : null
 }
 
 /** 扫描首个括号平衡的完整 JSON 对象（正确跳过字符串字面量与转义） */
@@ -276,5 +591,5 @@ function parseFirstBalancedJson(text: string): unknown {
       if (depth === 0) return JSON.parse(text.slice(0, i + 1))
     }
   }
-  throw new Error("输出中未找到括号平衡的 JSON 对象")
+  throw new Error("no brace-balanced JSON object found in the output")
 }

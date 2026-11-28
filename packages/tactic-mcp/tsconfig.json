@@ -6,7 +6,16 @@
     ],
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "customConditions": ["bun"],
+    "customConditions": ["development"],
+
+    // node 内置模块（node:path / node:fs 等）的类型来源。
+    "types": ["node"],
+
+    // 测试沿用仓内约定写 `from "bun:test"`（runner 实为 vitest：根 vitest.config.ts
+    // 的 alias 把它指到 `vitest`），这里补同一条映射给 TypeScript。
+    "paths": {
+      "bun:test": ["../../node_modules/vitest"]
+    },
 
     "useDefineForClassFields": true,
     "esModuleInterop": true,

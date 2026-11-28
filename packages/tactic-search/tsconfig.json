@@ -2,10 +2,13 @@
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ESNext"],
-    "types": ["node", "bun"],
+    "types": ["node"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "customConditions": ["bun"],
+    "customConditions": ["development"],
+    /* 测试写 `from "bun:test"` 但实际跑在 vitest 上（仓内已禁 bun），
+       与根 vitest.config.ts 的 alias 同一条映射 */
+    "paths": { "bun:test": ["../../node_modules/vitest"] },
     "useDefineForClassFields": true,
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
@@ -15,5 +18,9 @@
     "skipLibCheck": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "deploy/**/*.ts", "search-deck.ts"]
+  "include": ["src/**/*.ts", "test/**/*.ts", "search-deck.ts"],
+  /* deploy/ 是 bun 运行时的云端挖掘流水线（#!/usr/bin/env bun + Bun.serve + Web Worker，
+     见 deploy/README.md）。仓内已禁用 bun、也没有安装 @types/bun，这些文件无法通过
+     tsc，此处不纳入类型检查；要恢复它们得先恢复 bun 运行时。 */
+  "exclude": ["deploy/**"]
 }

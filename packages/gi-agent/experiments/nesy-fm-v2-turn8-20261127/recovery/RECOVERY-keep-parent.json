@@ -1,0 +1,35 @@
+{
+  "schema": "recovery-keep-parent/1",
+  "approvedAt": "2026-11-27T20:10:00.000Z",
+  "approvedBy": "user",
+  "sourceRound": 0,
+  "rounds": [1, 2],
+  "units": [
+    {
+      "model": "minimax-m3.1-flash",
+      "envLabel": "v4.0",
+      "deckIndex": 0,
+      "reason": "r1 reflect failed at turns 10, 12 and the approved cap 16; retain the valid r0 portfolio instead of accepting turncap salvage"
+    },
+    {
+      "model": "minimax-m3.1-flash",
+      "envLabel": "v4.0",
+      "deckIndex": 1,
+      "reason": "r1 reflect failed at turns 10, 12 and the approved cap 16; retain the valid r0 portfolio instead of accepting turncap salvage"
+    },
+    {
+      "model": "minimax-m3.1-flash",
+      "envLabel": "v4.0",
+      "deckIndex": 2,
+      "reason": "r1 reflect failed at turns 10, 12 and the approved cap 16; retain the valid r0 portfolio instead of accepting turncap salvage"
+    },
+    {
+      "model": "minimax-m3.1-flash",
+      "envLabel": "v4.0",
+      "deckIndex": 3,
+      "reason": "r1 reflect failed at turns 10, 12 and the approved cap 16; retain the valid r0 portfolio instead of accepting turncap salvage"
+    }
+  ],
+  "configSha256Before": "79dec67e5b6d05153cff5a600ba2bd2756c5cc1d92a4db4f8fa3ed74fed7bce0",
+  "note": "Approved non-blocking fallback after the 16-turn cap failed for all four MiniMax r1 units. Reuse each unit's valid r0 portfolio for r1 and r2 with independent SHA-256 audit artifacts. Never mark normal reflect done: the r1 normal reflect pass count remains 16/20. Do not modify the other 16 completed units, turn6 originals, seed pools, E_r isolation or the frozen tournament config."
+}

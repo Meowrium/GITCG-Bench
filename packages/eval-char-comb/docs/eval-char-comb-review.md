@@ -14,7 +14,7 @@
 
 **当前设计能部分捕捉**：`canDualOutputInOneRound: false`、高 `minDiceForFullRotation` 等字段会标出问题。**但评分权重方向反了**——`burstSyncScore` 高不应加分，应减分或作为需模拟验证的标记。
 
-**建议**：重新定义 `burstAlignment` 的语义，改为"爆发周期交错度"（stagger），高分 = 周期互补而非对齐。
+**建议**：重新定义 `burstAlignment` 的含义，改为"爆发周期交错度"（stagger），高分 = 周期互补而非对齐。
 
 ## 2. 同一技能在不同回合的收益差异问题
 

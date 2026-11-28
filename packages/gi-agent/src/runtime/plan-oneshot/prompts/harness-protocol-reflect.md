@@ -44,7 +44,7 @@ The harness validates the revisedPlan (including an advisory check that ruleRefs
 ## Discipline
 
 - The total round cap is {{MAX_TURNS}} rounds (including the current reply). When rounds run out, the last validated `draft` becomes the output; if no draft ever validated, this reflection fails.
-- Every ruleVerdict's justification must cite concrete evidence (statistics, decision-point seq, rule_drilldown results); pure narrative is not accepted, and falsifiableClaim remains mandatory.
+- Every ruleVerdict's justification must cite concrete evidence (statistics, decision-point seq, rule_drilldown results); pure narrative is not accepted. A `falsifiableClaim` is expected wherever a mechanical metric exists for the assertion — for a **strength** prediction that means the result-metric form (`plan.winRate >= <pp>` / `plan.avgRounds <= <n>`) attached to the **op** that carries the revision (in patch mode an op is the only channel a claim is read from); where the grammar has no metric for the assertion, keep the sentence in the justification and omit the claim — omission is legal, a prose claim is not.
 - Small-sample discipline is unchanged: N<10 forbids directional strong claims, and revisedPredictions must be refilled.
 - Revisions keep a coverage floor: before deleting a rule, confirm some new rule takes over its matching scenarios (except dead rules with high thenMiss but zero hits — they never produced coverage anyway).
 - Module requests and round counts are recorded as efficiency metrics: request on demand, do not hoard.

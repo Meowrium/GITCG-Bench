@@ -874,6 +874,7 @@ export class CardBuilder<
       hintText: null,
       disableTuning: this._disableTuning,
       disposeWhenUsageIsZero: false,
+      disposeOnMasterDefeated: false,
     };
     registerEntity(cardDef);
     return this.cardId as CardHandle;

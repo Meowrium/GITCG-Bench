@@ -266,6 +266,10 @@ async function handleRoute(
       const body: any = await readJsonBody(req);
       const newGamePhase = body.snapshot?.gamePhase ?? "not_started";
       const newRound = body.snapshot?.round ?? 0;
+      // action effects 在 mcpState 里是「累积到被读取为止」：客户端每次 sync 只带
+      // 自上次 sync 以来新 drain 出来的段（可能为空），读取端点负责清空。这里必须
+      // 追加而不是覆盖，否则 1.2s 一次的周期 sync 会在客户端读取前把它们冲掉。
+      const incomingEffects = body.snapshot?.actionEffects;
 
       // Detect game restart: clear idempotency cache so the AI can
       // repeat the same action (e.g. same opening character) across games.
@@ -288,6 +292,10 @@ async function handleRoute(
         state: body.snapshot?.state ?? null,
         screen: body.snapshot?.screen ?? null,
         deckInfo: body.snapshot?.deckInfo ?? null,
+        actionEffects: [
+          ...getActionEffects(who),
+          ...(Array.isArray(incomingEffects) ? incomingEffects : []),
+        ],
         gameOver: body.snapshot?.gameOver === true,
         winner: body.snapshot?.winner === 0 || body.snapshot?.winner === 1
           ? body.snapshot.winner

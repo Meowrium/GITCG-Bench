@@ -13,7 +13,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-import type { GameData, GameState, PlayerIO } from "@gi-tcg/core";
+import type { GameData, GameSeedDerivation, GameState, PlayerIO } from "@gi-tcg/core";
 import {
   ActionValidity,
   PbDiceType,
@@ -87,6 +87,18 @@ export interface PolicyPlayerIOOptions {
   planPhases?: PlanPhase[] | null;
   /** ── V2 Framework: Enable risk model, lethal chain, dice bucketing */
   v2Enabled?: boolean;
+  /**
+   * 本局种子派生清单。给出时按本侧注入策略随机源：
+   * `policySeed = derivedSeeds.policy[side]`、`searchSeed = derivedSeeds.search`。
+   * 策略需实现 `setPolicySeed` / `setSearchSeed`（`BaselinePolicy` / `MctsPolicy`
+   * 及继承类）；未实现的策略忽略，保持旧行为。缺省不传 = 不注入（旧 API 仍可
+   * 非确定，显式 seed 才进入可复现契约）。
+   */
+  seedDerivation?: GameSeedDerivation;
+  /** 显式策略采样种子；优先于 `seedDerivation` 派生的 policy 种子。 */
+  policySeed?: number;
+  /** 显式 MCTS 选择种子；优先于 `seedDerivation` 派生的 search 种子。 */
+  searchSeed?: number;
 }
 
 const DEFAULT_SEARCH_OPTIONS: Required<PolicyPlayerSearchOptions> = {
@@ -176,6 +188,18 @@ export class PolicyPlayerIO implements PlayerIO {
     this.v2Enabled = options.v2Enabled ?? false;
     if (options.planPhases && options.planPhases.length > 0) {
       this.planStateMachine = new StrategicPlanStateMachine(options.planPhases)
+    }
+    // 确定性策略随机源：显式 seed 优先，其次按本侧从派生清单取。
+    // 没实现 setter 的旧策略静默跳过，默认行为（Math.random）不变。
+    const policySeed = options.policySeed
+      ?? options.seedDerivation?.seeds.policy[options.side]
+    if (policySeed !== undefined) {
+      applyPolicySeed(this.policy, policySeed)
+    }
+    const searchSeed = options.searchSeed
+      ?? options.seedDerivation?.seeds.search
+    if (searchSeed !== undefined) {
+      applySearchSeed(this.policy, searchSeed)
     }
   }
 
@@ -1006,4 +1030,25 @@ function rpcActionToCandidate(
   }
 
   return candidate as PolicyCandidateAction
+}
+
+// ── Seeded policy injection (duck-typed, backward compatible) ──────────────
+//
+// Policies are passed in by callers, so PolicyPlayerIO cannot construct them
+// with a seed. The seeding contract is an optional method on the policy; old
+// policies without it keep their legacy `Math.random` behavior.
+
+type SeedablePolicy = {
+  setPolicySeed?: (seed: number) => void
+  setSearchSeed?: (seed: number) => void
+}
+
+function applyPolicySeed(policy: PolicyLike, seed: number): void {
+  const target = policy as PolicyLike & SeedablePolicy
+  target.setPolicySeed?.(seed)
+}
+
+function applySearchSeed(policy: PolicyLike, seed: number): void {
+  const target = policy as PolicyLike & SeedablePolicy
+  target.setSearchSeed?.(seed)
 }

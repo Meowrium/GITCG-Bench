@@ -15,7 +15,8 @@
 
 /**
  * portfolio — 两层决策树（General + Single portfolio）的 manifest schema、
- * 装载与校验（D5/G8 定稿，见 TEMP-two-layer-general-single-gap-analysis.md §5）。
+ * 装载与校验（D5/G8 定稿；G8 五条见 loadPortfolioWithValidation 的注释，现行口径见
+ * docs/records/implemented/feature/2026-10-26-two-layer-symmetric-portfolio-repair.md）。
  *
  * - General = 一套应对所有对手的公共决策树（声明 unknown_deck）；
  * - Single = 每个对手卡组一棵专属树（声明 known_deck 且与 manifest 绑定一致），
@@ -32,13 +33,16 @@
  */
 
 import { createHash } from "node:crypto"
-import { readFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { readFile, realpath } from "node:fs/promises"
+import { dirname, isAbsolute, join, relative, sep, win32 } from "node:path"
 import type { DeckConfig, Version } from "@gi-tcg/core"
 import getData from "@gi-tcg/data"
 import { DEFAULT_ASSETS_MANAGER } from "@gi-tcg/assets-manager"
 import type { GamePlanV1 } from "./game-plan-v1.js"
-import { normalizePlanNumericFields, stableStringify, validateGamePlan } from "./validate.js"
+import { simpleWhenConditions } from "./game-plan-v1.js"
+import { normalizePlanNumericFields, stableStringify, validateGamePlan, type PlanValidationResult } from "./validate.js"
+import { parseInsertBeforeAnchor } from "./rule-chain.js"
+import { lintPlan } from "./fields-lint.js"
 import { parseGameVersion } from "./version.js"
 
 // ── manifest schema（D5） ───────────────────────────────────────────────
@@ -119,14 +123,84 @@ export function routeSingle(portfolio: ResolvedPortfolio, opponentDeckCode: stri
 
 // ── 装载与校验（G8） ─────────────────────────────────────────────────────
 
+/** Trusted caller inputs, independent of what a candidate claims. */
+export interface StrictPortfolioContext {
+  gameVersion: string
+  deckCode: string
+}
+
+/** Frozen t3 contract: V1 + pinned v4.0.0; own runtime deck for explicit play/discard
+ * references (even an otherwise valid generated card is outside this experiment).
+ * Validate the raw candidate, not a normalized or auto-repaired copy. No games or asset fetches. */
+export function validateStrictPlan(raw: unknown, context: StrictPortfolioContext): PlanValidationResult {
+  const reject = (path: string, message: string): PlanValidationResult => ({
+    ok: false, issues: [{ path, message, repairable: false }], warnings: [],
+  })
+  if (context?.gameVersion !== "v4.0.0") return reject("context.gameVersion", "strict validation requires the v4.0.0 runtime")
+  if (typeof context.deckCode !== "string" || !context.deckCode.trim()) return reject("context.deckCode", "expected own runtime deck code")
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return reject("plan", "expected a JSON object")
+  const plan = raw as GamePlanV1
+  if (plan.version !== "GamePlanV1") return reject("version", "strict validation requires GamePlanV1")
+  if (plan.context?.deckCode !== context.deckCode) return reject("context.deckCode", "candidate does not match the runtime deck")
+  if (plan.context.gameVersion !== context.gameVersion) {
+    return reject("context.gameVersion", `plan must declare runtime version ${context.gameVersion}`)
+  }
+  let deck: DeckConfig
+  let opponentDeck: DeckConfig | undefined
+  try {
+    deck = DEFAULT_ASSETS_MANAGER.decode(context.deckCode)
+  } catch {
+    return reject("context.deckCode", "invalid runtime deck code")
+  }
+  const opp = plan.context.opponent
+  if (opp?.kind === "mirror") opponentDeck = deck
+  if (opp?.kind === "known_deck") {
+    try {
+      opponentDeck = DEFAULT_ASSETS_MANAGER.decode(opp.deckCode)
+    } catch {
+      return reject("context.opponent.deckCode", "invalid opponent deck code")
+    }
+  }
+  const data = getData(context.gameVersion)
+  const result = validateGamePlan(plan, { deck, opponentDeck, data }, { strictRaw: true })
+  if (result.ok) {
+    for (const { path, message } of lintPlan(plan, { deck, cardKindOf: id => data.entities.get(id)?.type })) {
+      result.warnings.push({ path, message, repairable: false })
+    }
+  }
+  return result
+}
+
+/** A reflected manifest may only reference files under its own directory, including through links. */
+async function strictPlanPath(dir: string, ref: string, field: string): Promise<string> {
+  if (win32.parse(ref).root || isAbsolute(ref) || ref.split(/[\\/]/).includes("..")) throw new Error(`${field}: expected a relative path within the portfolio`)
+  let target: string
+  try {
+    target = await realpath(join(dir, ref))
+  } catch {
+    throw new Error(`${field}: plan file not found`)
+  }
+  const rel = relative(await realpath(dir), target)
+  if (!rel || isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) throw new Error(`${field}: plan file outside portfolio directory`)
+  return target
+}
+
 /** 单计划装载：数值规范化 + decode + 完整校验（与 batch-runner.loadPlanWithValidation 同口径），不合法则抛错。
  * 计划声明 context.gameVersion 时用该版本数据做存在性校验（V1 版本钉扎）。 */
-async function loadPlanChecked(planPath: string, what: string): Promise<GamePlanV1> {
+async function loadPlanChecked(planPath: string, what: string, strict?: { context: StrictPortfolioContext; warnings: string[] }): Promise<GamePlanV1> {
   let plan: GamePlanV1
   try {
-    plan = normalizePlanNumericFields(JSON.parse(await readFile(planPath, "utf-8")) as GamePlanV1)
+    const raw = JSON.parse(await readFile(planPath, "utf-8")) as GamePlanV1
+    plan = strict ? raw : normalizePlanNumericFields(raw)
   } catch (e) {
+    if (strict) throw new Error(`${what}: plan file missing or invalid JSON`)
     throw new Error(`portfolio：${what} 的计划文件缺失或不可解析：${planPath}（${e instanceof Error ? e.message : String(e)}）`)
+  }
+  if (strict) {
+    const { issues, warnings } = validateStrictPlan(plan, strict.context)
+    for (const i of warnings) strict.warnings.push(`${what}.${i.path}: ${i.message}`)
+    if (issues.length) throw new Error(issues.map(i => `${what}.${i.path}: ${i.message}`).join("\n"))
+    return plan
   }
   const deck = DEFAULT_ASSETS_MANAGER.decode(plan.context.deckCode) as DeckConfig
   const opp = plan.context.opponent
@@ -155,7 +229,8 @@ function collectOppHandRefs(plan: GamePlanV1): string[] {
   const hits: string[] = []
   const scan = (rules: GamePlanV1["rules"], where: string): void => {
     rules?.forEach((r, i) => {
-      for (const c of r.when ?? []) {
+      // F4：anyOf 组整组跳过（越层 lint 只扫顶层原子条件；组内成员不逐条判定）
+      for (const c of simpleWhenConditions(r.when)) {
         if (OPP_HAND_FIELD_RE.test(c.field)) hits.push(`${where}[${i}].when 引用 ${c.field}`)
       }
     })
@@ -176,9 +251,10 @@ function collectOppHandRefs(plan: GamePlanV1): string[] {
  */
 export async function loadPortfolioWithValidation(
   path: string,
-  opts?: { force?: boolean },
+  opts?: { force?: boolean; strict?: StrictPortfolioContext },
 ): Promise<{ portfolio: ResolvedPortfolio; warnings: string[] }> {
   const warnings: string[] = []
+  const strict = opts?.strict && { context: opts.strict, warnings }
   let raw: PlanPortfolioV1
   try {
     raw = JSON.parse(await readFile(path, "utf-8")) as PlanPortfolioV1
@@ -194,10 +270,25 @@ export async function loadPortfolioWithValidation(
   if (!Array.isArray(raw.singles)) {
     throw new Error(`portfolio ${path}：singles 必须是数组`)
   }
+  const checkManifestKeys = (object: object, prefix: string, allowed: readonly string[]) => {
+    for (const key of Object.keys(object)) if (!allowed.includes(key)) throw new Error(`${prefix}${key}: unknown manifest key`)
+  }
+  if (strict) checkManifestKeys(raw, "", ["version", "generalPlan", "singles", "lineage"])
+  if (strict && raw.lineage !== undefined) {
+    if (!raw.lineage || typeof raw.lineage !== "object" || Array.isArray(raw.lineage) || typeof raw.lineage.generalId !== "string") {
+      throw new Error("lineage.generalId: expected a lineage object with a generalId string")
+    }
+    checkManifestKeys(raw.lineage, "lineage.", ["generalId", "singles"])
+    const ids = raw.lineage.singles
+    if (ids !== undefined && (!ids || typeof ids !== "object" || Array.isArray(ids) || Object.values(ids).some(id => typeof id !== "string"))) {
+      throw new Error("lineage.singles: expected a map of labels to plan id strings")
+    }
+  }
   const dir = dirname(path)
 
   // ④ label 规范检查（在装载计划前完成，错误信息不依赖计划内容）
   const seenLabels = new Set<string>()
+  const strictOpponentCodes = new Set<string>()
   const entries: Array<{ label: string; opponentDeckCode: string; planRef: string }> = []
   raw.singles.forEach((s, i) => {
     if (!s || typeof s !== "object") {
@@ -208,6 +299,12 @@ export async function loadPortfolioWithValidation(
     }
     if (typeof s.planRef !== "string" || s.planRef.length === 0) {
       throw new Error(`portfolio ${path}：singles[${i}].planRef 必填（相对 manifest 的路径）`)
+    }
+    if (strict) {
+      checkManifestKeys(s, `singles[${i}].`, ["opponentDeckCode", "label", "planRef"])
+      if (s.label !== undefined && typeof s.label !== "string") throw new Error(`singles[${i}].label: expected a string`)
+      if (strictOpponentCodes.has(s.opponentDeckCode)) throw new Error(`singles[${i}].opponentDeckCode: duplicate routing key`)
+      strictOpponentCodes.add(s.opponentDeckCode)
     }
     const label = s.label ?? s.opponentDeckCode
     if (label.length === 0 || label.includes(":")) {
@@ -220,7 +317,31 @@ export async function loadPortfolioWithValidation(
     entries.push({ label, opponentDeckCode: s.opponentDeckCode, planRef: s.planRef })
   })
 
-  const general = await loadPlanChecked(join(dir, raw.generalPlan), "general")
+  // A single repair request needs paths for every bad layer. Keep the validated objects
+  // themselves (never reread a file between validation and resolving the portfolio).
+  const checked = new Map<string, GamePlanV1>()
+  if (strict) {
+    const errors: string[] = []
+    const layers = [
+      { name: "general", field: "generalPlan", ref: raw.generalPlan, opponentCode: null },
+      ...entries.map((e, i) => ({ name: `singles[${i}]`, field: `singles[${i}].planRef`, ref: e.planRef, opponentCode: e.opponentDeckCode })),
+    ]
+    for (const layer of layers) {
+      try {
+        const plan = await loadPlanChecked(await strictPlanPath(dir, layer.ref, layer.field), layer.name, strict)
+        const opponent = plan.context.opponent
+        if (layer.opponentCode === null && opponent.kind !== "unknown_deck") errors.push("general.context.opponent.kind: expected unknown_deck")
+        if (layer.opponentCode !== null && (opponent.kind !== "known_deck" || opponent.deckCode !== layer.opponentCode)) {
+          errors.push(`${layer.name}.context.opponent: expected known_deck matching manifest opponentDeckCode`)
+        }
+        checked.set(layer.name, plan)
+      } catch (e) {
+        errors.push(e instanceof Error ? e.message : `${layer.name}: validation failed`)
+      }
+    }
+    if (errors.length) throw new Error(errors.join("\n"))
+  }
+  const general = checked.get("general") ?? await loadPlanChecked(join(dir, raw.generalPlan), "general")
   // ② general 必须 unknown_deck
   if (general.context.opponent.kind !== "unknown_deck") {
     throw new Error(
@@ -234,8 +355,9 @@ export async function loadPortfolioWithValidation(
   }
 
   const singles: ResolvedSingle[] = []
-  for (const e of entries) {
-    const plan = await loadPlanChecked(join(dir, e.planRef), `single "${e.label}"`)
+  for (const [index, e] of entries.entries()) {
+    const layer = `singles[${index}]`
+    const plan = checked.get(layer) ?? await loadPlanChecked(join(dir, e.planRef), `single "${e.label}"`)
     const opp = plan.context.opponent
     // ① single 绑定一致性
     if (opp.kind !== "known_deck" || opp.deckCode !== e.opponentDeckCode) {
@@ -289,8 +411,41 @@ export async function loadPortfolioWithValidation(
     warnings.push(`${message}；--force 放行，实际版本按 batch config.gameVersion ?? CURRENT_VERSION 决定`)
   }
 
+  // 检查 Single 层的 insertBefore 锚点在 General 中是否存在精确匹配（仅 warning，运行时按 >= P 优雅回退）
+  for (const s of singles) {
+    const singleRules = [
+      ...(s.plan.rules ?? []),
+      ...(s.plan.phases ?? []).flatMap((p) => p.rules ?? []),
+    ]
+    for (const rule of singleRules) {
+      if (rule.insertBefore === undefined) continue
+      const anchor = parseInsertBeforeAnchor(rule.insertBefore)
+      if (!anchor) continue
+      const generalIntents = (general as unknown as { intents?: Array<{ id?: unknown; intentId?: unknown; rules?: Array<{ priority?: unknown }> }> }).intents
+      const exists = anchor.scope === "global"
+        ? (general.rules ?? []).some((g) => g.priority === anchor.priority)
+        : anchor.scope === "phase"
+          ? (general.phases ?? []).some((p) => p.phaseId === anchor.phaseId && (p.rules ?? []).some((g) => g.priority === anchor.priority))
+          : Array.isArray(generalIntents) && generalIntents.some((intent) => {
+              const id = typeof intent.id === "string" ? intent.id : typeof intent.intentId === "string" ? intent.intentId : null
+              return id === anchor.intentId && Array.isArray(intent.rules) && intent.rules.some((g) => g.priority === anchor.priority)
+            })
+      if (!exists) {
+        warnings.push(
+          `single "${s.label}" rule priority ${rule.priority}：insertBefore "${rule.insertBefore}" 在 general 中无精确匹配（运行时将按同链 >= ${anchor.priority} 顺位插入或跳过未激活阶段/意图）`,
+        )
+      }
+    }
+  }
+
   return {
     portfolio: { manifest: raw, general, generalId, singles, portfolioId, commonGameVersion },
     warnings,
   }
+}
+
+/** Tournament preflight. Reloads all layers on every call; rejects on hard errors only. */
+export async function validateStrictPortfolio(path: string, context: StrictPortfolioContext) {
+  if (!context) throw new Error("context: strict validation requires runtime gameVersion and deckCode")
+  return loadPortfolioWithValidation(path, { strict: context })
 }

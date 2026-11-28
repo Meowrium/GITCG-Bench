@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>七圣召唤 · 赛前决策树可视化</title>
+    <link rel="stylesheet" href="./viewer.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">GITCG</span>
+        <span class="brand-title">赛前决策树可视化</span>
+        <span class="brand-sub">GamePlanV1 · 各模型 × 各卡组 × 各代</span>
+      </div>
+
+      <div class="controls">
+        <label class="ctl">
+          <span>数据集</span>
+          <select id="ctl-dataset"></select>
+        </label>
+
+        <label class="ctl">
+          <span>模型</span>
+          <select id="ctl-model"></select>
+        </label>
+
+        <label class="ctl">
+          <span>卡组</span>
+          <select id="ctl-unit"></select>
+        </label>
+
+        <label class="ctl">
+          <span>层</span>
+          <select id="ctl-layer"></select>
+        </label>
+
+        <label class="ctl">
+          <span>代</span>
+          <select id="ctl-gen"></select>
+        </label>
+
+        <label class="ctl">
+          <span>对比基准</span>
+          <select id="ctl-diff"></select>
+        </label>
+
+        <label class="ctl">
+          <span>并排对比</span>
+          <select id="ctl-compare"></select>
+        </label>
+      </div>
+
+      <div class="toolbar">
+        <div class="seg" role="tablist" aria-label="视图">
+          <button class="seg-btn is-on" data-view="tree" role="tab">决策树</button>
+          <button class="seg-btn" data-view="timeline" role="tab">代际时间线</button>
+          <button class="seg-btn" data-view="overview" role="tab">总览表</button>
+        </div>
+        <label class="chk"><input type="checkbox" id="opt-rawids" /> 显示原始 id</label>
+        <label class="chk"><input type="checkbox" id="opt-reasons" checked /> 显示理由</label>
+        <label class="chk"><input type="checkbox" id="opt-diff" checked /> 标注代际变化</label>
+        <label class="chk"><input type="checkbox" id="opt-onlychanges" /> 只看变动</label>
+        <label class="chk"><input type="checkbox" id="opt-hits" checked /> 规则命中次数</label>
+        <button class="btn" id="btn-expand">全部展开</button>
+        <button class="btn" id="btn-collapse">全部收起</button>
+        <button class="btn" id="btn-print">打印</button>
+      </div>
+
+      <div class="searchbar">
+        <input id="ctl-search" type="search" placeholder="过滤规则：字段 / 卡名 / 理由 / priority（如 斩杀、dice.cryo、仙跳墙）" />
+        <div class="filters" id="ctl-actionfilter"></div>
+      </div>
+    </header>
+
+    <div class="layout">
+      <aside class="sidebar" id="sidebar">
+        <div class="sidebar-head">
+          <span>导航</span>
+          <button class="btn btn-mini" id="btn-sidebar-toggle" title="折叠/展开侧栏">⇤</button>
+        </div>
+        <div class="sidebar-body" id="nav-tree"></div>
+        <div class="legend" id="legend"></div>
+      </aside>
+
+      <main class="main" id="main">
+        <div class="loading" id="loading">加载中…</div>
+      </main>
+    </div>
+
+    <script type="module" src="./viewer.js"></script>
+  </body>
+</html>

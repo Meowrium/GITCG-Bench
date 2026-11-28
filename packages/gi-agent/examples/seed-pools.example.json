@@ -1,0 +1,289 @@
+{
+  "schema": "seed-pools/1",
+  "deriveVersion": 1,
+  "frozenAt": "2026-11-04T00:00:00.000Z",
+  "pools": [
+    {
+      "id": "V0",
+      "role": "rating",
+      "round": 0,
+      "rawSeeds": [
+        1001,
+        1002
+      ],
+      "visibleArtifacts": [],
+      "derivedSeeds": [
+        {
+          "deriveVersion": 1,
+          "rawSeed": 1001,
+          "seeds": {
+            "dice": 1812016410,
+            "shuffle": [
+              2072292538,
+              402728581
+            ],
+            "search": 852627570,
+            "policy": [
+              932378176,
+              795374699
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 1002,
+          "seeds": {
+            "dice": 131178064,
+            "shuffle": [
+              1574862771,
+              1060421634
+            ],
+            "search": 1462660749,
+            "policy": [
+              985465591,
+              365414835
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "E1",
+      "role": "evidence",
+      "round": 1,
+      "rawSeeds": [
+        1001,
+        1002
+      ],
+      "visibleArtifacts": [
+        "battles/V0/game-1001",
+        "battles/V0/game-1002"
+      ],
+      "derivedSeeds": [
+        {
+          "deriveVersion": 1,
+          "rawSeed": 1001,
+          "seeds": {
+            "dice": 1812016410,
+            "shuffle": [
+              2072292538,
+              402728581
+            ],
+            "search": 852627570,
+            "policy": [
+              932378176,
+              795374699
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 1002,
+          "seeds": {
+            "dice": 131178064,
+            "shuffle": [
+              1574862771,
+              1060421634
+            ],
+            "search": 1462660749,
+            "policy": [
+              985465591,
+              365414835
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "V1",
+      "role": "rating",
+      "round": 1,
+      "rawSeeds": [
+        2001,
+        2002
+      ],
+      "visibleArtifacts": [],
+      "derivedSeeds": [
+        {
+          "deriveVersion": 1,
+          "rawSeed": 2001,
+          "seeds": {
+            "dice": 177050544,
+            "shuffle": [
+              765936969,
+              1889914841
+            ],
+            "search": 130782886,
+            "policy": [
+              1428653052,
+              1255372822
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 2002,
+          "seeds": {
+            "dice": 1208191654,
+            "shuffle": [
+              1599796890,
+              246794279
+            ],
+            "search": 1850393748,
+            "policy": [
+              1501359372,
+              1501922831
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "E2",
+      "role": "evidence",
+      "round": 2,
+      "rawSeeds": [
+        2001,
+        2002
+      ],
+      "visibleArtifacts": [
+        "battles/V1/game-2001",
+        "battles/V1/game-2002"
+      ],
+      "derivedSeeds": [
+        {
+          "deriveVersion": 1,
+          "rawSeed": 2001,
+          "seeds": {
+            "dice": 177050544,
+            "shuffle": [
+              765936969,
+              1889914841
+            ],
+            "search": 130782886,
+            "policy": [
+              1428653052,
+              1255372822
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 2002,
+          "seeds": {
+            "dice": 1208191654,
+            "shuffle": [
+              1599796890,
+              246794279
+            ],
+            "search": 1850393748,
+            "policy": [
+              1501359372,
+              1501922831
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "V2",
+      "role": "rating",
+      "round": 2,
+      "rawSeeds": [
+        3001,
+        3002
+      ],
+      "visibleArtifacts": [],
+      "derivedSeeds": [
+        {
+          "deriveVersion": 1,
+          "rawSeed": 3001,
+          "seeds": {
+            "dice": 808651223,
+            "shuffle": [
+              2128077656,
+              421186924
+            ],
+            "search": 1592784057,
+            "policy": [
+              1669519078,
+              1453645833
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 3002,
+          "seeds": {
+            "dice": 1940978089,
+            "shuffle": [
+              817183059,
+              1132602237
+            ],
+            "search": 1732009630,
+            "policy": [
+              2140889567,
+              1276883814
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "H1",
+      "role": "heldout",
+      "round": null,
+      "rawSeeds": [
+        9001,
+        9002
+      ],
+      "visibleArtifacts": [],
+      "derivedSeeds": [
+        {
+          "deriveVersion": 1,
+          "rawSeed": 9001,
+          "seeds": {
+            "dice": 1410865254,
+            "shuffle": [
+              1958582250,
+              441878949
+            ],
+            "search": 718790906,
+            "policy": [
+              267795320,
+              580463823
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 9002,
+          "seeds": {
+            "dice": 905018910,
+            "shuffle": [
+              1498868881,
+              2022440770
+            ],
+            "search": 1728019035,
+            "policy": [
+              1877246548,
+              162268304
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "rotation": [
+    {
+      "round": 1,
+      "evidencePoolId": "E1",
+      "ratingPoolId": "V0"
+    },
+    {
+      "round": 2,
+      "evidencePoolId": "E2",
+      "ratingPoolId": "V1"
+    }
+  ]
+}

@@ -29,9 +29,13 @@
  * --evidence engine-only（2026-08-30 无 oracle 自进化臂 S-M2）：消融臂不读任何
  * eval 文件（基线 plan_eval_summary 不读、臂不回算、无 McNemar），判据全部来自
  * 批跑 summary（ablate-criteria.ts）：
- *   - revise 且基线 thenMiss>0：thenMiss 归零 → supported；未降 → refuted；
- *     部分下降 → inconclusive；coverage/fallback 劣化超 --coverage-tol（默认 5pp）
- *     一律 inconclusive（覆盖崩坏混淆闸）
+ *   - revise 且基线 **constraint-miss**>0：constraint-miss 归零 → supported；未降 →
+ *     refuted；部分下降 → inconclusive；coverage/fallback 劣化超 --coverage-tol
+ *     （默认 5pp）一律 inconclusive（覆盖崩坏混淆闸）。
+ *     口径（2026-09-13 修订）：constraint-miss = perRuleThenMiss − availability −
+ *     preview-filtered（逐键下界 0，换算复用 thenmiss-split.ts）；旧产物无子集字段
+ *     → 回落 thenMiss 总量并在 note 标注 legacy（report 顶层 arms[].thenMissBasis）。
+ *     排序主信号与首要判据同口径（constraint），避免良性落空规则占满 top-N 臂预算。
  *   - revise 且为数值修订（then.damage_min / then.kills / when 骰子闸或 HP 闸数值
  *     变化，检测在 ablate-numeric.ts）：同种子反事实判据——base/arm 同 seed 逐局
  *     配对取该规则命中数，配对 seeds<20 → inconclusive，每局命中率差超 ±minEffect
@@ -64,8 +68,9 @@
  *   plan.side1.json（对手必须为 plan 型）；种子/局数沿用该组 baseline summary
  *   （seedBase/games 字段，保持可比）；
  * - 指标：基线 = 各证据组已有 summary；臂 = 新跑。engine-only 判据不变，thenMiss 按
- *   层化键取数；数值修订臂的同种子反事实配对按组提取（trace 键即层化键），
- *   General claim 跨组汇总（胜率按总局数加权、配对命中数组拼接），Single claim 只看本组。
+ *   层化键取数（constraint 首要判据 + 总量对照，2026-09-13 口径）；数值修订臂的同种子
+ *   反事实配对按组提取（trace 键即层化键），General claim 跨组汇总（胜率按总局数加权、
+ *   配对命中数组拼接），Single claim 只看本组。
  * - 报告：ablation-report.json 增组维度（每臂 → per-group 结果 + 跨组汇总判定）。
  * - oracle 证据：portfolio 模式先只支持 engine-only（oracle 判据的规则级归因对
  *   组合链无对应基线 eval 产物），非 engine-only 报错。
@@ -76,6 +81,7 @@ import { basename, join } from "node:path"
 import { CURRENT_VERSION, type Version } from "@gi-tcg/core"
 import getData from "@gi-tcg/data"
 import { DEFAULT_ASSETS_MANAGER } from "@gi-tcg/assets-manager"
+import { parseFiniteNumberFlag, parsePositiveIntFlag } from "./llm.js"
 import {
   loadPlanWithValidation,
   runPlanBatch,
@@ -89,8 +95,9 @@ import {
   type GamePlanV1,
   type DecisionRuleV1,
 } from "../index.js"
+import type { AnyGamePlanV1V2 } from "../game-plan-v2.js"
 import { evalRunDir, DEFAULT_EVAL_CONFIG, type RunEvalAggregate } from "../../../evaluation/plan-eval/eval-game.js"
-import { judgeEngineOnly, type EngineOnlyJudgeInput, type NumericPairedHits } from "./ablate-criteria.js"
+import { judgeEngineOnly, thenMissBasis, type EngineOnlyJudgeInput, type NumericPairedHits, type ThenMissBasis } from "./ablate-criteria.js"
 import {
   combineNumericPaired,
   diffNumericRevision,
@@ -133,7 +140,10 @@ interface ArmMetrics {
   ruleBlunders?: string
   overallBlunderRate?: number
   winRate: number
+  /** 该规则键的 thenMiss 总量（engine-only 对照读数；旧字段名保持兼容） */
   ruleThenMiss?: number
+  /** 该规则键的 constraint-miss（2026-09-13 起的首要判据取数；legacy 产物 = 总量） */
+  ruleConstraintMiss?: number
   coverage?: number
   fallbackRate?: number
 }
@@ -145,6 +155,12 @@ interface ArmResult {
   falsifiableClaim: string
   status: "supported" | "refuted" | "inconclusive" | "skipped"
   note: string
+  /**
+   * thenMiss 首要判据口径（engine-only）：
+   * "constraint" = constraint 子集（总量 − availability − preview-filtered）；
+   * "legacy-total" = 产物无子集字段，回落总量（status/note 已按此口径出具）。
+   */
+  thenMissBasis?: "constraint" | "legacy-total"
   /** McNemar 配对计数：b = 基线 blunder 且臂非 blunder，c = 反向（engine-only 恒 null） */
   paired: { matched: number; b: number; c: number } | null
   /** 数值修订标记（revise 臂）：同种子反事实判据的适用闸（ablate-numeric.ts） */
@@ -202,14 +218,14 @@ function parseRuleRef(ref: string): { scope: "global"; priority: number; added: 
   return null
 }
 
-function findRule(plan: GamePlanV1, ref: ReturnType<typeof parseRuleRef>): DecisionRuleV1 | undefined {
+function findRule(plan: AnyGamePlanV1V2, ref: ReturnType<typeof parseRuleRef>): DecisionRuleV1 | undefined {
   if (!ref) return undefined
   if (ref.scope === "global") return plan.rules.find((r) => r.priority === ref.priority)
   const phase = plan.phases.find((p) => p.phaseId === ref.phaseId)
   return phase?.rules.find((r) => r.priority === ref.priority)
 }
 
-function withRuleRemoved(plan: GamePlanV1, ref: NonNullable<ReturnType<typeof parseRuleRef>>): GamePlanV1 {
+function withRuleRemoved(plan: AnyGamePlanV1V2, ref: NonNullable<ReturnType<typeof parseRuleRef>>): AnyGamePlanV1V2 {
   const out = structuredClone(plan)
   if (ref.scope === "global") {
     out.rules = out.rules.filter((r) => r.priority !== ref.priority)
@@ -221,7 +237,7 @@ function withRuleRemoved(plan: GamePlanV1, ref: NonNullable<ReturnType<typeof pa
   return out
 }
 
-function withRuleReplaced(plan: GamePlanV1, ref: NonNullable<ReturnType<typeof parseRuleRef>>, revised: DecisionRuleV1): GamePlanV1 {
+function withRuleReplaced(plan: AnyGamePlanV1V2, ref: NonNullable<ReturnType<typeof parseRuleRef>>, revised: DecisionRuleV1): AnyGamePlanV1V2 {
   const out = structuredClone(plan)
   if (ref.scope === "global") {
     out.rules = out.rules.map((r) => r.priority === ref.priority ? structuredClone(revised) : r)
@@ -233,7 +249,7 @@ function withRuleReplaced(plan: GamePlanV1, ref: NonNullable<ReturnType<typeof p
   return out
 }
 
-function withRuleAdded(plan: GamePlanV1, ref: NonNullable<ReturnType<typeof parseRuleRef>>, rule: DecisionRuleV1): GamePlanV1 {
+function withRuleAdded(plan: AnyGamePlanV1V2, ref: NonNullable<ReturnType<typeof parseRuleRef>>, rule: DecisionRuleV1): AnyGamePlanV1V2 {
   const out = structuredClone(plan)
   const insert = (rules: DecisionRuleV1[]): DecisionRuleV1[] =>
     [...rules, structuredClone(rule)].sort((a, b) => a.priority - b.priority)
@@ -262,6 +278,10 @@ interface EvidenceGroup {
     fallbackRate?: number
     perRuleHits?: Record<string, number>
     perRuleThenMiss?: Record<string, number>
+    /** thenMiss 的 availability 子集（2026-09-13 起落盘；旧产物缺省 → 首要判据回落总量） */
+    perRuleThenMissAvailability?: Record<string, number>
+    /** thenMiss 的 preview-filtered 子集（2026-09-13 起落盘；中间产物可能缺该字段 → 按 0） */
+    perRuleThenMissPreviewFiltered?: Record<string, number>
     /** 逐局元信息（同种子反事实配对的 seed → gameDir 来源；旧产物可能缺省） */
     perGame?: Array<{ gameDir: string; seed: number }>
     /** 批跑数据版本（V0 起落盘；旧产物缺省 undefined） */
@@ -286,14 +306,22 @@ async function loadEvidenceGroup(dir: string): Promise<EvidenceGroup> {
   return { label: basename(dir), dir, summary, opponent }
 }
 
-/** 每组汇总指标的简化快照（供 General claim 跨组汇总与排序取数） */
-function groupSnapshot(g: EvidenceGroup, thenMissOf: (g: EvidenceGroup) => number): GroupMetricsInput {
-  return {
+/**
+ * 每组汇总指标的简化快照（供 General claim 跨组汇总与排序取数）。
+ * 2026-09-13 起返回两份：constraint（首要判据取数）与 total（note 对照），
+ * legacy 组（无子集字段）的 constraint = total（口径回落，note 标注）。
+ */
+function groupSnapshot(g: EvidenceGroup, refKey: string): { constraint: GroupMetricsInput; total: GroupMetricsInput } {
+  const basis = thenMissBasis(g.summary)
+  const base = {
     games: g.summary.games,
     wins: g.summary.wins,
     coverage: g.summary.avgCoverage ?? 0,
     fallbackRate: g.summary.fallbackRate ?? 0,
-    thenMiss: thenMissOf(g),
+  }
+  return {
+    constraint: { ...base, thenMiss: basis.constraintOf(refKey) },
+    total: { ...base, thenMiss: basis.totalOf(refKey) },
   }
 }
 
@@ -301,8 +329,14 @@ function groupSnapshot(g: EvidenceGroup, thenMissOf: (g: EvidenceGroup) => numbe
 function engineOnlyInput(opts: {
   verdict: "revise" | "remove"
   refKey: string
+  /** constraint 口径汇总（首要判据取数） */
   baseline: AggregatedMetrics
   arm: AggregatedMetrics
+  /** thenMiss 总量汇总（note 对照；legacy 时与 baseline/arm.thenMiss 相同） */
+  baselineThenMissTotal: number
+  armThenMissTotal: number
+  /** false = 至少一侧产物无 thenMiss 子集字段 → 首要判据回落总量 */
+  thenMissSplitAvailable: boolean
   minEffect: number
   coverageTol: number
   /** 同种子反事实配对命中数（数值修订 revise 臂；缺省 = 不可用，回落胜率区间） */
@@ -311,8 +345,11 @@ function engineOnlyInput(opts: {
   return {
     verdict: opts.verdict,
     ruleRef: opts.refKey,
-    baseThenMiss: opts.baseline.thenMiss,
-    armThenMiss: opts.arm.thenMiss,
+    baseThenMissConstraint: opts.baseline.thenMiss,
+    armThenMissConstraint: opts.arm.thenMiss,
+    baseThenMissTotal: opts.baselineThenMissTotal,
+    armThenMissTotal: opts.armThenMissTotal,
+    thenMissSplitAvailable: opts.thenMissSplitAvailable,
     baseCoverage: opts.baseline.coverage,
     armCoverage: opts.arm.coverage,
     baseFallbackRate: opts.baseline.fallbackRate,
@@ -338,9 +375,13 @@ function pairedNoteSuffix(p: NumericPairedExtraction | null): string {
   return p.skipped > 0 ? `；同种子反事实配对跳过 ${p.skipped} 局（单侧缺失/不可读）` : ""
 }
 
-/** 每条 claim 的基线排序键（engine-only：跨组 thenMiss 汇总为主信号；refKey 层化取数） */
+/**
+ * 每条 claim 的基线排序键（engine-only：跨组 **constraint-miss** 汇总为主信号；
+ * refKey 层化取数）。2026-09-13 与首要判据同口径——否则"全是良性 availability 落空"
+ * 的规则会排在最前却判不出方向（浪费臂预算）。
+ */
 function baselineRankOf(groups: EvidenceGroup[], refKey: string): number {
-  const agg = aggregateGroupMetrics(groups.map((g) => groupSnapshot(g, (gg) => gg.summary.perRuleThenMiss?.[refKey] ?? 0)))
+  const agg = aggregateGroupMetrics(groups.map((g) => groupSnapshot(g, refKey).constraint))
   return agg.thenMiss * 10000
 }
 
@@ -401,11 +442,19 @@ async function runPortfolioAblation(opts: {
     const groupResults: PortfolioGroupResult[] = []
     const baselineSnaps: GroupMetricsInput[] = []
     const armSnaps: GroupMetricsInput[] = []
+    const baselineTotalSnaps: GroupMetricsInput[] = []
+    const armTotalSnaps: GroupMetricsInput[] = []
+    /** 全部组基线的 thenMiss 子集字段是否齐全（任一组 legacy → 汇总判定回落总量） */
+    let groupsSplitAvailable = true
     const numericSnaps: NumericPairedExtraction[] = []
     for (const g of selected) {
       const evGroup = evidenceGroups.find((eg) => eg.label === g.label)!
       const groupGamesDir = join(armDir, g.label, "games")
-      const baseThenMiss = evGroup.summary.perRuleThenMiss?.[arm.refKey] ?? 0
+      // 基线取数（constraint 首要判据 / total 对照；2026-09-13 口径）
+      const baseBasis = thenMissBasis(evGroup.summary)
+      const baseConstraintMiss = baseBasis.constraintOf(arm.refKey)
+      const baseThenMiss = baseBasis.totalOf(arm.refKey)
+      groupsSplitAvailable = groupsSplitAvailable && baseBasis.splitAvailable
       // 臂批跑：portfolio = 变异后组合，opponent 复用该证据组的 plan 型对手，种子/局数沿用组基线
       const armBatch = await runPlanBatch({
         plan: patchedPortfolio.general,
@@ -418,7 +467,9 @@ async function runPortfolioAblation(opts: {
         outDir: groupGamesDir,
         concurrency: 4,
       }, data)
-      const armThenMiss = armBatch.perRuleThenMiss?.[arm.refKey] ?? 0
+      const armBasis = thenMissBasis(armBatch)
+      const armConstraintMiss = armBasis.constraintOf(arm.refKey)
+      const armThenMiss = armBasis.totalOf(arm.refKey)
       // 同种子反事实配对（数值修订 revise 臂）：本组基线/臂 trace 按 seed 配对取命中数
       const numericPaired = arm.verdict === "revise" && arm.numericTouched === true
         ? await extractNumericPairedHits({
@@ -435,8 +486,11 @@ async function runPortfolioAblation(opts: {
       const judged = judgeEngineOnly(engineOnlyInput({
         verdict: arm.verdict,
         refKey: arm.refKey,
-        baseline: { games: evGroup.summary.games, wins: evGroup.summary.wins, winRate: evGroup.summary.winRate, coverage: evGroup.summary.avgCoverage ?? 0, fallbackRate: evGroup.summary.fallbackRate ?? 0, thenMiss: baseThenMiss },
-        arm: { games: armBatch.games, wins: armBatch.wins, winRate: armBatch.winRate, coverage: armBatch.avgCoverage, fallbackRate: armBatch.fallbackRate, thenMiss: armThenMiss },
+        baseline: { games: evGroup.summary.games, wins: evGroup.summary.wins, winRate: evGroup.summary.winRate, coverage: evGroup.summary.avgCoverage ?? 0, fallbackRate: evGroup.summary.fallbackRate ?? 0, thenMiss: baseConstraintMiss },
+        arm: { games: armBatch.games, wins: armBatch.wins, winRate: armBatch.winRate, coverage: armBatch.avgCoverage, fallbackRate: armBatch.fallbackRate, thenMiss: armConstraintMiss },
+        baselineThenMissTotal: baseThenMiss,
+        armThenMissTotal: armThenMiss,
+        thenMissSplitAvailable: baseBasis.splitAvailable && armBasis.splitAvailable,
         minEffect,
         coverageTol,
         numericPaired: usablePaired(numericPaired),
@@ -447,17 +501,20 @@ async function runPortfolioAblation(opts: {
         routing: evGroup.singleLabel ? `single:${evGroup.singleLabel}` : "general-only",
         status: judged.status,
         note: judgedNote,
-        baseline: { winRate: evGroup.summary.winRate, coverage: evGroup.summary.avgCoverage, fallbackRate: evGroup.summary.fallbackRate, thenMiss: baseThenMiss },
-        arm: { winRate: armBatch.winRate, coverage: armBatch.avgCoverage, fallbackRate: armBatch.fallbackRate, thenMiss: armThenMiss, games: armBatch.games },
+        baseline: { winRate: evGroup.summary.winRate, coverage: evGroup.summary.avgCoverage, fallbackRate: evGroup.summary.fallbackRate, thenMiss: baseConstraintMiss, thenMissTotal: baseThenMiss },
+        arm: { winRate: armBatch.winRate, coverage: armBatch.avgCoverage, fallbackRate: armBatch.fallbackRate, thenMiss: armConstraintMiss, thenMissTotal: armThenMiss, games: armBatch.games },
       })
-      baselineSnaps.push({
-        games: evGroup.summary.games,
-        wins: evGroup.summary.wins,
-        coverage: evGroup.summary.avgCoverage ?? 0,
-        fallbackRate: evGroup.summary.fallbackRate ?? 0,
-        thenMiss: baseThenMiss,
-      })
+      const baseSnap = groupSnapshot(evGroup, arm.refKey)
+      baselineSnaps.push(baseSnap.constraint)
+      baselineTotalSnaps.push(baseSnap.total)
       armSnaps.push({
+        games: armBatch.games,
+        wins: armBatch.wins,
+        coverage: armBatch.avgCoverage,
+        fallbackRate: armBatch.fallbackRate,
+        thenMiss: armConstraintMiss,
+      })
+      armTotalSnaps.push({
         games: armBatch.games,
         wins: armBatch.wins,
         coverage: armBatch.avgCoverage,
@@ -467,8 +524,11 @@ async function runPortfolioAblation(opts: {
       console.log(`[${armId}] ${g.label}: ${judged.status} ${arm.ruleRef} (${arm.verdict}): ${judgedNote}; winRate ${(evGroup.summary.winRate * 100).toFixed(0)}%→${(armBatch.winRate * 100).toFixed(0)}%`)
     }
     // 跨组汇总判定（General claim 口径：胜率按总局数加权；Single claim 只看本组）
+    // constraint 汇总为首要判据取数，total 汇总仅作 note 对照（2026-09-13 口径）
     const summaryBaseline = aggregateGroupMetrics(baselineSnaps)
     const summaryArm = aggregateGroupMetrics(armSnaps)
+    const summaryBaselineTotal = aggregateGroupMetrics(baselineTotalSnaps)
+    const summaryArmTotal = aggregateGroupMetrics(armTotalSnaps)
     const summaryPaired = arm.verdict === "revise" && arm.numericTouched === true
       ? combineNumericPaired(numericSnaps)
       : null
@@ -477,6 +537,9 @@ async function runPortfolioAblation(opts: {
       refKey: arm.refKey,
       baseline: summaryBaseline,
       arm: summaryArm,
+      baselineThenMissTotal: summaryBaselineTotal.thenMiss,
+      armThenMissTotal: summaryArmTotal.thenMiss,
+      thenMissSplitAvailable: groupsSplitAvailable,
       minEffect,
       coverageTol,
       numericPaired: usablePaired(summaryPaired),
@@ -486,6 +549,7 @@ async function runPortfolioAblation(opts: {
       armId, ruleRef: arm.ruleRef, verdict: arm.verdict, falsifiableClaim: arm.falsifiableClaim,
       layer: arm.layer, refKey: arm.refKey,
       status: summaryJudged.status, note: summaryNote,
+      thenMissBasis: groupsSplitAvailable ? "constraint" : "legacy-total",
       groups: groupResults,
       summary: {
         status: summaryJudged.status,
@@ -536,30 +600,132 @@ async function loadPortfolioArg(path: string): Promise<ResolvedPortfolio> {
   return loaded.portfolio
 }
 
-async function main() {
-  const args = process.argv.slice(2).filter((a) => a !== "--")
+/**
+ * plan:ablate 的 CLI 参数（F9，2026-09-20：解析收敛到可单测的纯函数 `parseAblateArgs`）。
+ * 字段名与 main() 内的既有局部名一致（改动只把"读旗标"从 main 里搬出来 + 加白名单/边界）。
+ */
+export interface AblateCliArgs {
+  basePath: string | undefined
+  revisedPath: string | undefined
+  reflectionPath: string | undefined
+  baselineRun: string | undefined
+  side: 0 | 1
+  opponentPlanPath: string | undefined
+  outDir: string | undefined
+  top: number
+  games: number
+  minEffect: number
+  coverageTol: number
+  evidenceRaw: string
+  portfolioBasePath: string | undefined
+  portfolioRevisedPath: string | undefined
+  evidenceRunsRaw: string | undefined
+  portfolioMode: boolean
+  force: boolean
+}
+
+/** plan:ablate 的已知旗标（带值 / 布尔两类；值一律跟在带值旗标之后） */
+const ABLATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "--base", "--revised", "--reflection", "--baseline-run", "--side", "--opponent-plan",
+  "--out", "--top", "--games", "--min-effect", "--coverage-tol", "--evidence",
+  "--portfolio-base", "--portfolio-revised", "--evidence-runs",
+])
+const ABLATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set(["--force"])
+
+/**
+ * 非负有限数旗标（缺省直通）：有限数腿复用 `cli/llm.ts` 的 `parseFiniteNumberFlag`
+ * （文案同源，2026-09-21 统一），**只加 ≥0 这一条额外腿**（容差/阈值不可为负）。
+ */
+function parseNonNegativeNumberFlag(flag: string, raw: string | undefined, fallback: number): number {
+  const n = parseFiniteNumberFlag(flag, raw, fallback)
+  if (raw !== undefined && n < 0) throw new Error(`${flag} 必须 ≥ 0（本次 ${JSON.stringify(raw)}）`)
+  return n
+}
+
+/**
+ * 纯函数：解析 plan:ablate 的 argv（默认取 `process.argv`）。
+ *
+ * 2026-09-20 F9：未知旗标 / 多余位置参数 / 非法数值一律**抛错**（此前 `argv.indexOf`
+ * 静默忽略未知旗标，且 `--top abc` → NaN ⇒ `slice(0, NaN)` = **零臂空报告**、
+ * `--min-effect abc` → NaN ⇒ 判据全线 inconclusive，都是静默失真）。
+ * `--side` 严格限 0|1（此前 `Number(...) as 0|1`：`--side 0.0` / `--side 3` 会被
+ * 类型断言掩盖，只在后续路径里碰巧被拦）。
+ */
+export function parseAblateArgs(argv: readonly string[] = process.argv.slice(2)): AblateCliArgs {
+  const args = argv.filter((a) => a !== "--")
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!
+    if (!a.startsWith("--")) throw new Error(`unexpected positional argument: ${a}`)
+    if (ABLATE_VALUE_FLAGS.has(a)) {
+      i++ // 跳过该旗标的值
+    } else if (!ABLATE_BOOLEAN_FLAGS.has(a)) {
+      throw new Error(`unknown flag: ${a}`)
+    }
+  }
   const get = (name: string): string | undefined => {
     const i = args.indexOf(`--${name}`)
     return i >= 0 ? args[i + 1] : undefined
   }
-  const basePath = get("base")
-  const revisedPath = get("revised")
-  const reflectionPath = get("reflection")
-  const baselineRun = get("baseline-run")
-  const side = Number(get("side") ?? "0") as 0 | 1
-  const opponentPlanPath = get("opponent-plan")
-  const outDir = get("out")
-  const top = Number(get("top") ?? 5)
-  const games = Number(get("games") ?? 10)
-  const minEffect = Number(get("min-effect") ?? 0.03)
-  const coverageTol = Number(get("coverage-tol") ?? 0.05)
+  const sideRaw = get("side") ?? "0"
+  if (sideRaw !== "0" && sideRaw !== "1") throw new Error(`--side 需为 0|1，得到：${JSON.stringify(sideRaw)}`)
   const evidenceRaw = get("evidence") ?? "oracle"
+  if (evidenceRaw !== "oracle" && evidenceRaw !== "engine-only") {
+    throw new Error(`--evidence 需为 oracle|engine-only，得到：${JSON.stringify(evidenceRaw)}`)
+  }
   const portfolioBasePath = get("portfolio-base")
   const portfolioRevisedPath = get("portfolio-revised")
   const evidenceRunsRaw = get("evidence-runs")
-  const portfolioMode = portfolioBasePath !== undefined || portfolioRevisedPath !== undefined || evidenceRunsRaw !== undefined
-  // 版本错配放行（V1）：所有版本错误降级 warning（与 batch/reflect 侧语义一致）
-  const force = args.includes("--force")
+  return {
+    basePath: get("base"),
+    revisedPath: get("revised"),
+    reflectionPath: get("reflection"),
+    baselineRun: get("baseline-run"),
+    side: sideRaw === "0" ? 0 : 1,
+    opponentPlanPath: get("opponent-plan"),
+    outDir: get("out"),
+    // F9 数值旗标：正整数 / 有限数一律走 `cli/llm.ts` 的共享助手（2026-09-21 统一文案）
+    top: parsePositiveIntFlag("--top", get("top"), 5),
+    games: parsePositiveIntFlag("--games", get("games"), 10),
+    minEffect: parseNonNegativeNumberFlag("--min-effect", get("min-effect"), 0.03),
+    coverageTol: parseNonNegativeNumberFlag("--coverage-tol", get("coverage-tol"), 0.05),
+    evidenceRaw,
+    portfolioBasePath,
+    portfolioRevisedPath,
+    evidenceRunsRaw,
+    portfolioMode: portfolioBasePath !== undefined || portfolioRevisedPath !== undefined || evidenceRunsRaw !== undefined,
+    force: args.includes("--force"),
+  }
+}
+
+/**
+ * M6（2026-09-20）：不可解析 ruleRef 的 verdict **不再静默 skip**——归因文案区分
+ * 「switch_route 链锚点」（reflect 的换轴 verdict 用 `phase:<id>` / `intent:<id>` /
+ * 裸 `opening|fallback|global` 作 ruleRef，缺 `<priority>` 尾段故解析不出；见
+ * `run-plan-reflect.ts` 的 routeVerdicts 合成）与「其它格式问题」，并在报告里显式
+ * 计数 + 列出（`unparseableRuleRefs`）。
+ */
+const ROUTE_ANCHOR_REF_RE = /^(opening|fallback|global)$|^(phase|intent):[^:]+$/
+
+/** 导出供单测对账文案形态（`plan-cli-args.test.ts`） */
+export function unparseableRefNote(ruleRef: string): string {
+  return ROUTE_ANCHOR_REF_RE.test(ruleRef)
+    ? `ruleRef 不可解析（switch_route 链锚点暂不支持消融验证）：${ruleRef}`
+    : `ruleRef 不可解析（格式不符）：${ruleRef}`
+}
+
+async function main() {
+  let cli: AblateCliArgs
+  try {
+    cli = parseAblateArgs(process.argv.slice(2))
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : String(e))
+    process.exit(1)
+  }
+  const {
+    basePath, revisedPath, reflectionPath, baselineRun, side, opponentPlanPath, outDir,
+    top, games, minEffect, coverageTol, evidenceRaw, portfolioBasePath, portfolioRevisedPath,
+    evidenceRunsRaw, portfolioMode, force,
+  } = cli
 
   // ── portfolio 模式参数校验（G7）：与旧参数互斥；evidence 仅 engine-only；side 固定 0 ──
   if (portfolioMode) {
@@ -627,7 +793,7 @@ async function main() {
       }
       console.log(`[version] ablate(portfolio) gameVersion=${planVersion}（臂批跑数据按此版本；--force=${force}）`)
     }
-    // 排序：按基线 thenMiss 汇总降序选 top（与旧模式 engine-only 排序同口径，refKey 层化）
+    // 排序：按基线 constraint-miss 汇总降序选 top（首要判据同口径，refKey 层化；2026-09-13 前为 thenMiss 总量）
     const rankedClaims = [...claims].sort((a, b) => baselineRankOf(evidenceGroups, b.ruleRef) - baselineRankOf(evidenceGroups, a.ruleRef))
     await mkdir(outDir, { recursive: true })
     await runPortfolioAblation({
@@ -690,6 +856,10 @@ async function main() {
     fallbackRate?: number
     perRuleHits?: Record<string, number>
     perRuleThenMiss?: Record<string, number>
+    /** thenMiss 的 availability 子集（2026-09-13 起落盘；旧产物缺省） */
+    perRuleThenMissAvailability?: Record<string, number>
+    /** thenMiss 的 preview-filtered 子集（2026-09-13 起落盘；中间产物可能缺省 → 按 0） */
+    perRuleThenMissPreviewFiltered?: Record<string, number>
     /** 逐局元信息（同种子反事实配对的 seed → gameDir 来源；旧产物可能缺省） */
     perGame?: Array<{ gameDir: string; seed: number }>
     /** 批跑数据版本（V0 起落盘；旧产物缺省 undefined） */
@@ -714,25 +884,35 @@ async function main() {
   const baselineWinRate = batchSummary.winRate // 该计划口径（修复后的批跑已按侧聚合）
   const baselineCoverage = batchSummary.avgCoverage ?? 0
   const baselineFallbackRate = batchSummary.fallbackRate ?? 0
-  const baselineThenMissOf = (key: string) => batchSummary.perRuleThenMiss?.[key] ?? 0
+  // thenMiss 首要判据取数口径（2026-09-13）：constraint 子集为主、总量作 note 对照；
+  // 基线产物无子集字段（legacy）→ 首要判据回落总量并在 note 标注。
+  const baselineBasis: ThenMissBasis = thenMissBasis(batchSummary)
+  const baselineConstraintOf = (key: string) => baselineBasis.constraintOf(key)
+  const baselineThenMissOf = (key: string) => baselineBasis.totalOf(key)
   const baselineMetrics: ArmMetrics = engineOnly
     ? { winRate: baselineWinRate, coverage: baselineCoverage, fallbackRate: baselineFallbackRate }
     : { overallBlunderRate: baselineEval!.blunderRate, winRate: baselineWinRate }
 
   // 选 claim：revise/remove + 非空 claim + ruleRef 可解析且规则存在；
-  // 排序：oracle 口径按基线 blunder 数，engine-only 按基线 thenMiss 数（主信号）再按命中数
+  // 排序：oracle 口径按基线 blunder 数，engine-only 按基线 constraint-miss 数
+  // （首要判据同口径的主信号，2026-09-13 前为 thenMiss 总量）再按命中数
   type Claim = { ruleRef: string; verdict: "revise" | "remove"; claim: string; ref: NonNullable<ReturnType<typeof parseRuleRef>>; rankKey: number }
   const skipped: ArmResult[] = []
   const claims: Claim[] = []
+  // M6（2026-09-20）：不可解析 ruleRef 的 verdict 单独收集——它们是 reflect 换轴
+  // （switch_route）合成的链锚点（`phase:<id>` / `intent:<id>` / 裸 opening|fallback|global），
+  // 结构上不可能构造单规则消融臂。报告里显式计数 + 列出（不再只混在 totals.skipped 里）。
+  const unparseableRuleRefs: string[] = []
   for (const v of verdicts) {
     if (v.verdict === "keep" || !v.falsifiableClaim) continue
     const claimText = v.falsifiableClaim
     const ref = parseRuleRef(v.ruleRef)
     if (!ref) {
+      unparseableRuleRefs.push(v.ruleRef)
       skipped.push({
         armId: "", ruleRef: v.ruleRef, verdict: v.verdict,
         falsifiableClaim: claimText, status: "skipped",
-        note: "ruleRef 不可解析（opening 或格式不符）",
+        note: unparseableRefNote(v.ruleRef),
         paired: null,
         baseline: { ...baselineMetrics },
         arm: { winRate: 0, games: 0 },
@@ -753,7 +933,7 @@ async function main() {
     }
     const key = ref.scope === "global" ? `global:${ref.priority}` : `phase:${ref.phaseId}:${ref.priority}`
     const rankKey = engineOnly
-      ? baselineThenMissOf(key) * 10000 + (batchSummary.perRuleHits?.[key] ?? 0)
+      ? baselineConstraintOf(key) * 10000 + (batchSummary.perRuleHits?.[key] ?? 0)
       : baselineEval!.perRule[key]?.blunders ?? 0
     claims.push({ ruleRef: v.ruleRef, verdict: v.verdict, claim: claimText, ref, rankKey })
   }
@@ -772,7 +952,7 @@ async function main() {
     await mkdir(armDir, { recursive: true })
 
     // 构造消融计划
-    let ablated: GamePlanV1
+    let ablated: AnyGamePlanV1V2
     let numericTouched = false
     let numericChanges: string[] = []
     if (verdict === "remove" && !ref.added) {
@@ -808,13 +988,15 @@ async function main() {
     ablated.createdAt = new Date().toISOString()
     ablated.planId = computePlanId(ablated)
 
-    // 校验消融计划
+    // 校验消融计划。CG-L2-05（2026-10-23）：必须传 `data`（版本牌表，本函数上游的
+    // `const data = getData(planVersion)`）——`validateGamePlan` 在 `ctx.data` 缺省时不建
+    // 词表，实体编号 / tag / 无逐目标候选一类判据整批跳过，消融臂可能带着死规则通过校验。
     const deck = DEFAULT_ASSETS_MANAGER.decode(ablated.context.deckCode)
     const opp = ablated.context.opponent
     const opponentDeck = opp.kind === "mirror" ? deck
       : opp.kind === "known_deck" ? DEFAULT_ASSETS_MANAGER.decode(opp.deckCode)
       : undefined
-    const validation = validateGamePlan(ablated, { deck, opponentDeck })
+    const validation = validateGamePlan(ablated, { deck, opponentDeck, data })
     if (!validation.ok) {
       results.push({
         armId, ruleRef: claimRuleRef, verdict, falsifiableClaim: claim,
@@ -858,6 +1040,8 @@ async function main() {
       avgCoverage?: number
       fallbackRate?: number
       perRuleThenMiss?: Record<string, number>
+      perRuleThenMissAvailability?: Record<string, number>
+      perRuleThenMissPreviewFiltered?: Record<string, number>
       /** 逐局元信息（同种子反事实配对的 seed → gameDir 来源） */
       perGame?: Array<{ gameDir: string; seed: number }>
     }
@@ -865,6 +1049,11 @@ async function main() {
       ? armBatch
       : JSON.parse(await readFile(join(armGamesDir, "summary.side1.json"), "utf-8")) as SideSummary
     const armWinRate = armSideSummary.winRate
+    // 臂侧 thenMiss 取数口径（臂恒由当前代码新跑 → 一般都有子集字段）
+    const armBasis = thenMissBasis(armSideSummary)
+    const armConstraintMiss = armBasis.constraintOf(refKey)
+    const armThenMissTotal = armBasis.totalOf(refKey)
+    const splitAvailable = baselineBasis.splitAvailable && armBasis.splitAvailable
 
     // 同种子反事实配对（engine-only 数值修订 revise 臂）：基线/臂逐局 trace 按 seed
     // 配对取该规则命中数；不可用（缺 perGame / 缺逐条目身份 / 两侧零命中）时回落胜率区间
@@ -902,13 +1091,19 @@ async function main() {
     let baseRuleStr: string | undefined
     let armRuleStr: string | undefined
     let armRuleThenMiss: number | undefined
+    let armRuleConstraintMiss: number | undefined
+    /** thenMiss 首要判据口径（report 机读字段；skipped 臂不带） */
+    let armThenMissBasis: "constraint" | "legacy-total" | undefined
     if (engineOnly) {
-      // 引擎侧判据（ablate-criteria.ts）：thenMiss 归零 / 同种子反事实 / 胜率区间 / 覆盖闸
+      // 引擎侧判据（ablate-criteria.ts）：constraint-miss 归零 / 同种子反事实 / 胜率区间 / 覆盖闸
       const judged = judgeEngineOnly({
         verdict,
         ruleRef: refKey,
-        baseThenMiss: baselineThenMissOf(refKey),
-        armThenMiss: armSideSummary.perRuleThenMiss?.[refKey] ?? 0,
+        baseThenMissConstraint: baselineConstraintOf(refKey),
+        armThenMissConstraint: armConstraintMiss,
+        baseThenMissTotal: baselineThenMissOf(refKey),
+        armThenMissTotal,
+        thenMissSplitAvailable: splitAvailable,
         baseCoverage: baselineCoverage,
         armCoverage: armSideSummary.avgCoverage ?? 0,
         baseFallbackRate: baselineFallbackRate,
@@ -922,7 +1117,9 @@ async function main() {
       })
       status = judged.status
       note = judged.note + pairedNoteSuffix(numericPaired)
-      armRuleThenMiss = armSideSummary.perRuleThenMiss?.[refKey] ?? 0
+      armRuleThenMiss = armThenMissTotal
+      armRuleConstraintMiss = armConstraintMiss
+      armThenMissBasis = splitAvailable ? "constraint" : "legacy-total"
     } else {
       const baseRule = baselineEval!.perRule[refKey]
       const armRule = armEval!.perRule[refKey]
@@ -962,16 +1159,19 @@ async function main() {
       paired,
       ...(engineOnly && verdict === "revise" ? { numericTouched, numericChanges } : {}),
       ...(numericPaired ? { numericPaired } : {}),
+      ...(engineOnly ? { thenMissBasis: armThenMissBasis } : {}),
       baseline: {
         ...baselineMetrics,
         ruleBlunders: baseRuleStr,
         ruleThenMiss: engineOnly ? baselineThenMissOf(refKey) : undefined,
+        ruleConstraintMiss: engineOnly ? baselineConstraintOf(refKey) : undefined,
       },
       arm: {
         ruleBlunders: armRuleStr,
         overallBlunderRate: armEval?.blunderRate,
         winRate: armWinRate,
         ruleThenMiss: armRuleThenMiss,
+        ruleConstraintMiss: armRuleConstraintMiss,
         coverage: engineOnly ? armSideSummary.avgCoverage : undefined,
         fallbackRate: engineOnly ? armSideSummary.fallbackRate : undefined,
         games,
@@ -985,10 +1185,26 @@ async function main() {
     basePlanId: base.planId,
     revisedPlanId: revised.planId,
     side,
-    /** 判定口径：oracle（blunder 率 + McNemar）/ engine-only（thenMiss/coverage/胜率区间） */
+    /**
+     * 判定口径：oracle（blunder 率 + McNemar）/ engine-only（thenMiss/coverage/胜率区间）。
+     * engine-only 的 thenMiss 首要判据自 2026-09-13 起用 constraint 子集（逐臂见
+     * arms[].thenMissBasis；legacy 产物回落总量）。
+     */
     evidence,
     gamesPerArm: games,
     seedBase,
+    /**
+     * M6（2026-09-20，增量可选键）：ruleRef 不可解析 ⇒ **未构造消融臂**的 verdict 清单。
+     * 主体是 reflect 换轴（switch_route）合成的链锚点（`phase:<id>` / `intent:<id>` /
+     * 裸 opening|fallback|global）——它们没有 `<priority>` 尾段，无法定位单条规则，
+     * **switch_route 链锚点暂不支持消融验证**（其 falsifiableClaim 因此无法被本管线验证）。
+     * 该清单同时计入 `totals.skipped`（不重复计）：本键只把「为什么 skip」单列出来，
+     * 避免静默（旧行为：只混在 arms[] 的 note 里，且文案不区分换轴锚点）。
+     */
+    unparseableRuleRefs: {
+      count: unparseableRuleRefs.length,
+      ruleRefs: unparseableRuleRefs,
+    },
     totals: {
       tested: tested.length,
       supported: tested.filter((r) => r.status === "supported").length,
@@ -1001,6 +1217,32 @@ async function main() {
   await writeFile(join(outDir, "ablation-report.json"), `${JSON.stringify(report, null, 2)}\n`, "utf-8")
   console.log(`\n消融报告 → ${join(outDir, "ablation-report.json")}`)
   console.log(`supported=${report.totals.supported} refuted=${report.totals.refuted} inconclusive=${report.totals.inconclusive} skipped=${report.totals.skipped}`)
+  if (unparseableRuleRefs.length > 0) {
+    console.log(
+      `[ablate] ${unparseableRuleRefs.length} 条裁决的 ruleRef 不可解析 ⇒ 未构造消融臂`
+      + `（switch_route 链锚点暂不支持消融验证）：${unparseableRuleRefs.join(", ")}`,
+    )
+  }
 }
 
-await main()
+/**
+ * 仅当本文件被直接执行时跑 CLI（被单测 import 时不跑）。
+ * 与 `run-plan-gate.ts` / `run-plan-select.ts` / `run-plan-arena.ts` 同一守卫写法。
+ */
+const isMainModule = typeof (import.meta as { main?: boolean }).main === "boolean"
+  ? (import.meta as { main: boolean }).main
+  : (() => {
+      try {
+        const argv1 = process.argv[1]
+        if (!argv1) return false
+        const here = new URL(import.meta.url).pathname
+        const norm = (p: string): string => p.replace(/^\/([A-Za-z]:)/, "$1")
+        return norm(here) === norm(argv1.replace(/\\/g, "/"))
+      } catch {
+        return false
+      }
+    })()
+
+if (isMainModule) {
+  await main()
+}

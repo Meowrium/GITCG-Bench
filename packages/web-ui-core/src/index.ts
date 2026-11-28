@@ -34,9 +34,17 @@ export {
   type ClientOption,
   type Client,
   type ClientChessboardProps,
+  type PlayerInfo,
   type WebUiPlayerIO,
 } from "./client.tsx";
 export {
   AutoResizeText,
   type AutoResizeTextProps,
 } from "./components/AutoResizeText.tsx"
+// 语义历史（对局回放需要自行重建 HistoryData，见 @gi-tcg/standalone）
+export {
+  StateRecorder,
+  updateHistory,
+  type HistoryData,
+} from "./history/parser.ts";
+export type { HistoryBlock } from "./history/typings.ts";

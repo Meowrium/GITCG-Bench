@@ -90,7 +90,7 @@ async function main() {
     topCandidateNumericSlotCount: topSlots,
   })
 
-  console.log(`[StreamRanker] Ranker artifact: ${Object.keys(artifact.config.action_case_bias).length} action biases, ${Object.keys(artifact.config.candidate_tag_bias).length} tag biases, ${Object.keys(artifact.config.candidate_numeric_slot_weights).length} numeric weights`)
+  console.log(`[StreamRanker] Ranker artifact: ${Object.keys(artifact.config.action_case_bias ?? {}).length} action biases, ${Object.keys(artifact.config.candidate_tag_bias ?? {}).length} tag biases, ${Object.keys(artifact.config.candidate_numeric_slot_weights ?? {}).length} numeric weights`)
 
   // Write ranker artifact
   const rankerPath = join(outputDir, `${prefix}.ranker-artifact.json`)

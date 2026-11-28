@@ -7,7 +7,7 @@
 > v1 → v2 修正要点：
 > - 方案三：当前 `createNeuralLeafEvaluator` 调用 `predict()` 时 `actions = []`，已是 V-only 路径；无 `predictVOnly` 收益。
 > - 方案四：`better-sqlite3` / `bun:sqlite` 均为同步 API，`setImmediate` 异步包装不能将写入移出主线程。
-> - 方案五：以 `state.players` 对象引用作为 cache key 命中率为 0（`randomizeUnknowns` 每次产生新数组），不可行。
+> - 方案五：以 `state.players` 对象引用作为 cache key 匹配率为 0（`randomizeUnknowns` 每次产生新数组），不可行。
 > - 方案二：`GameState` 含 `@gi-tcg/data` 函数引用，无法 structured-clone；闭包（leaf / opponent）不能 `postMessage`。需 worker pool 内重新构造，工程量被严重低估。
 > - 方案一：`workerData` 路径需指向 `.ts`（仓库使用 `gnx` 运行）；每 worker 冷启 `getData()` 约 1–2s；`cfg.seed` 应**强制必填**以保证可复现性。
 
@@ -33,7 +33,7 @@
 | 2 | 确定性级线程并行 | 1.5–2×（含通信） | **高** | 高 | 可能 |
 | 3 | NN 推理批量化（prior + opponent） | ~3–5% | 中 | 低 | 否 |
 | 4 | 写入解耦（搬入 worker） | 2–3% | 低（依赖方案一） | 低 | 否 |
-| 5 | 状态观测缓存 | 接近 0（命中率为 0） | — | — | — |
+| 5 | 状态观测缓存 | 接近 0（匹配率为 0） | — | — | — |
 
 ---
 
@@ -64,7 +64,7 @@ packages/gi-agent/src/evaluation/benchmark/cli/run-benchmark-worker.ts
 **关键修正（vs v1）**：
 
 1. **`workerData` 模块路径**：worker 入口是 `.ts`，必须用与 `run-benchmark.ts:212` 一致的 `new URL("./run-ismcts-self-play-worker.ts", import.meta.url)` 模式，依赖 `gnx` 在 Bun/Node 下加载 TS。
-2. **`cfg.seed` 必填**：现有代码当 `cfg.seed` 缺省时 `ismcts.ts:200` 用 `Date.now()` 兜底；多 worker 同时启动可能撞 seed。CLI 仍可不传，但**未传时主进程必须用 `args.seed` 派生**，并在 shard 内进一步偏移：
+2. **`cfg.seed` 必填**：现有代码当 `cfg.seed` 未提供时 `ismcts.ts:200` 用 `Date.now()` 兜底；多 worker 同时启动可能撞 seed。CLI 仍可不传，但**未传时主进程必须用 `args.seed` 派生**，并在 shard 内进一步偏移：
 
    ```
    decisionSeed(workerId, gameId) = baseSeed
@@ -156,7 +156,7 @@ return (state, who) => {
 | `createNeuralLeafEvaluator`（已 V-only） | K × \|kept\| ≈ 16–64 次 | 状态独立 → 难以批合并 |
 | `createSameEvaluatorOpponent` (neural-leaf.ts:153) | K × \|kept\| × \|opp_actions\| | **可批量**（同一 rollout 内的多个 opponent 决策） |
 
-但 `runEngineActions` 是 `await`-驱动的串行调用，无法在引擎请求 RPC 前预判会出现多少个 opponent decision。即使用攒批策略（攒满 N 个再 flush），引擎被卡在等待状态，整体不变快。
+但 `runEngineActions` 是 `await` 串起来的串行调用，无法在引擎请求 RPC 前预判会出现多少个 opponent decision。即使用攒批策略（攒满 N 个再 flush），引擎被卡在等待状态，整体不变快。
 
 ### 实际可榨取的优化
 
@@ -195,13 +195,13 @@ return (state, who) => {
 
 ### v1 的致命错误
 
-1. `WeakMap<state.players, ...>` cache key：`randomizeUnknowns` (ismcts.ts:211) 每个 `k` 都返回**全新对象**，`state.players` 也是新数组——cache 命中率 **0%**。
+1. `WeakMap<state.players, ...>` cache key：`randomizeUnknowns` (ismcts.ts:211) 每个 `k` 都返回**全新对象**，`state.players` 也是新数组——cache 匹配率 **0%**。
 2. v1 §"实际成本" 把 "K × |kept| = 64 次 × 3ms = 192ms" 当作可缓存，但每次 `child.state` 都是不同 rollout 的产物，**无重复状态**。
 
 ### 可能的替代设计（仅作记录，未推荐）
 
 - 按 `notificationState` 的**内容哈希**（非引用）做 cache key。但哈希成本与 `StateExporter.export` 同量级，得不偿失。
-- 跨决策点的 `SideObservation` 局部缓存：跨决策状态变化大，命中率低。
+- 跨决策点的 `SideObservation` 局部缓存：跨决策状态变化大，匹配率低。
 
 **结论**：撤销此方案。
 
@@ -248,7 +248,7 @@ P2（高风险，先 profile）:
 | §方案三 318–319 行 | "1 + 64 + 64 ≈ 129 次 predict" 估算包含 leaf+opponent 的 advantage head | leaf path `actions=[]` 不跑 advantage head；实际 ~1 + 64 = 65 次中只有 1 次跑完整 head |
 | §方案三 实施方案 B | 提出 `predictVOnly` 快速路径 | 现状已等价 V-only，无收益 |
 | §方案四 实施方案 | `setImmediate(flush)` 异步包装 | SQLite 同步 API，wrapping 无效 |
-| §方案五 cache key | `WeakMap<state.players, ...>` | 引用每次都变，命中率 0% |
+| §方案五 cache key | `WeakMap<state.players, ...>` | 引用每次都变，匹配率 0% |
 | §方案二 风险表 | "structured clone 天然隔离" | `GameState` 含函数引用，结构化克隆直接抛错 |
 | §方案一 worker 示例 | `import availableParallelism` 漏写 / 模块路径用 `.js` | 需 `node:os` 导入；模块路径必须用 `new URL("./*.ts", import.meta.url)` |
 | §注意事项 §1 | "并行不影响 seed 推进顺序" | 仅在 `cfg.seed` 必填 + workerId 偏移时成立 |

@@ -27,8 +27,8 @@ interface Draft {
   plan: { planId: string; route: string }
 }
 
-function payload(archetype: string, route: string): string {
-  return JSON.stringify({ archetype, plan: { planId: `p-${route}`, route } })
+function payload(archetype: string, route: string, planId = `p-${route}`): string {
+  return JSON.stringify({ archetype, plan: { planId, route } })
 }
 
 /** 简化 check：解析 JSON + 要求 archetype / plan.route */
@@ -47,7 +47,13 @@ function checkDraft(raw: string, index: number): CandidateCheckResult<Draft> {
 
 function session(
   replies: string[],
-  opts: { count: number; repair?: number; seedBase?: number },
+  opts: {
+    count: number
+    repair?: number
+    seedBase?: number
+    /** 机制化差异判据（缺省 = 旧路径只比 identity） */
+    differentiation?: (prior: Draft, next: Draft) => { ok: boolean; issues: readonly string[] }
+  },
 ): { requests: CandidateChatRequest[]; logs: string[]; run: () => ReturnType<typeof runCandidateSession<Draft>> } {
   const requests: CandidateChatRequest[] = []
   const logs: string[] = []
@@ -66,6 +72,7 @@ function session(
       },
       check: (resp, ctx) => checkDraft(resp.content, ctx.index),
       identity: (c) => c.plan.planId,
+      ...(opts.differentiation === undefined ? {} : { differentiation: opts.differentiation }),
       log: (m) => logs.push(m),
     }),
   }
@@ -133,5 +140,51 @@ describe("runCandidateSession（单对话多轮）", () => {
     expect(outcome).toEqual({ ok: false, failedIndex: 0 })
     expect(s.requests).toHaveLength(1)
     expect(s.logs.some((l) => l.includes("candidate 0 起草失败"))).toBe(true)
+  })
+})
+
+// ── P1-5 机制化差异（假候选拒绝）─────────────────────────────────────────
+//
+// 判据由调用方注入（author 侧 = plan-diff 的 candidateMechanismDiffOf）。这里用一个
+// 最简的等价判据：只有 `route` 真正不同才算机制不同；`planId` 不同但 route 相同 = 假候选。
+
+const routeDifferentiation = (prior: Draft, next: Draft): { ok: boolean; issues: readonly string[] } =>
+  prior.plan.route === next.plan.route
+    ? { ok: false, issues: [`route: the candidate repeats the same route (${next.plan.route}); a new planId or a rewritten reason is not a different candidate`] }
+    : { ok: true, issues: [] }
+
+describe("runCandidateSession 机制化差异钩子（P1-5）", () => {
+  it("假候选（planId 变、route 不变）被拒并回注 issue，重出后收录", async () => {
+    const s = session(
+      [payload("aggro", "a"), payload("aggro", "a", "p-a-renamed"), payload("control", "b")],
+      { count: 2, repair: 1, differentiation: routeDifferentiation },
+    )
+    const outcome = await s.run()
+    expect(outcome.ok).toBe(true)
+    if (!outcome.ok) return
+    expect(outcome.candidates.map((c) => c.plan.route)).toEqual(["a", "b"])
+    expect(s.logs.some((l) => l.includes("mechanism differentiation failed vs candidate 0"))).toBe(true)
+    const retry = s.requests[2].messages[s.requests[2].messages.length - 1]
+    expect(retry.content).toContain("vs candidate 0:")
+    expect(retry.content).toContain("not a different candidate")
+  })
+
+  it("只改 reason/planId 的候选在 repair 预算内永远过不了 ⇒ 整格失败（不静默收录）", async () => {
+    const s = session(
+      [payload("aggro", "a"), payload("aggro", "a", "p-a-reason-1"), payload("aggro", "a", "p-a-reason-2")],
+      { count: 2, repair: 1, differentiation: routeDifferentiation },
+    )
+    const outcome = await s.run()
+    expect(outcome).toEqual({ ok: false, failedIndex: 1 })
+    expect(s.logs.some((l) => l.includes("candidate 1 起草失败"))).toBe(true)
+  })
+
+  it("缺省（不传 differentiation）⇒ 旧路径：只比 identity，机制未变也收录（逐字节兼容）", async () => {
+    const s = session([payload("aggro", "a"), payload("aggro", "a", "p-a-copy")], { count: 2, repair: 1 })
+    const outcome = await s.run()
+    expect(outcome.ok).toBe(true)
+    if (!outcome.ok) return
+    expect(outcome.candidates.map((c) => c.plan.planId)).toEqual(["p-a", "p-a-copy"])
+    expect(s.logs.some((l) => l.includes("mechanism differentiation"))).toBe(false)
   })
 })

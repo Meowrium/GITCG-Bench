@@ -48,6 +48,7 @@ export {
   type DeckCharacterFullInfo,
   type CharacterSkillData,
   type DeckCardInfo,
+  type DeckCardKind,
   type PlayCostData,
 } from "./deck-context"
 

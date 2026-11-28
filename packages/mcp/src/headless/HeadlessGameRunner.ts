@@ -151,24 +151,25 @@ function formatAiCommand(
         : [];
       const action = actions[chosenActionIndex];
       if (!action) return `Action #${chosenActionIndex + 1}`;
-      const actionType = action.action?.$case;
-      switch (actionType) {
+      const actionCase = action.action;
+      if (!actionCase) return `Action #${chosenActionIndex + 1}`;
+      switch (actionCase.$case) {
         case "useSkill": {
           const name =
-            getNameSync(action.action.value.skillDefinitionId) ??
-            `Skill${action.action.value.skillDefinitionId}`;
+            getNameSync("CHS", actionCase.value.skillDefinitionId) ??
+            `Skill${actionCase.value.skillDefinitionId}`;
           return `Use ${name}`;
         }
         case "playCard": {
           const name =
-            getNameSync(action.action.value.cardDefinitionId) ??
-            `Card${action.action.value.cardDefinitionId}`;
+            getNameSync("CHS", actionCase.value.cardDefinitionId) ??
+            `Card${actionCase.value.cardDefinitionId}`;
           return `Play ${name}`;
         }
         case "switchActive": {
           const name =
-            getNameSync(action.action.value.characterDefinitionId) ??
-            `Char${action.action.value.characterDefinitionId}`;
+            getNameSync("CHS", actionCase.value.characterDefinitionId) ??
+            `Char${actionCase.value.characterDefinitionId}`;
           return `Switch to ${name}`;
         }
         case "elementalTuning":
@@ -193,7 +194,7 @@ function formatAiCommand(
     }
     case "selectCard": {
       const defId = Number(record.selectedDefinitionId);
-      const name = getNameSync(defId) ?? `Card${defId}`;
+      const name = getNameSync("CHS", defId) ?? `Card${defId}`;
       return `Select ${name}`;
     }
     default:
@@ -251,8 +252,8 @@ export class HeadlessGameRunner {
     return {
       who,
       deck_code: deckCode,
-      characters: deck.characters.map((did) => ({ definition_id: did, name: getNameSync(did) ?? null })),
-      cards: [...cardCounter.entries()].map(([did, count]) => ({ definition_id: did, name: getNameSync(did) ?? null, count })),
+      characters: deck.characters.map((did) => ({ definition_id: did, name: getNameSync("CHS", did) ?? null })),
+      cards: [...cardCounter.entries()].map(([did, count]) => ({ definition_id: did, name: getNameSync("CHS", did) ?? null, count })),
       total_cards: deck.cards.length,
     };
   }
@@ -312,7 +313,7 @@ export class HeadlessGameRunner {
       state: stateForBridge,
       screen: screenForBridge,
       deckInfo: this.getDeckInfo(),
-      actionEffects: extraEffects ?? [],
+      actionEffects: [...(extraEffects ?? [])],
     };
   }
 

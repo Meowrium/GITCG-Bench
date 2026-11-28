@@ -4,6 +4,8 @@
     "lib": ["ESNext"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "types": ["node"],
+    "ignoreDeprecations": "6.0",
     "customConditions": ["development"],
     "useDefineForClassFields": true,
     "esModuleInterop": true,

@@ -18,29 +18,39 @@
  *
  * r0 多候选起草（plan:author --candidates N）把路线决策从"一次抽样的运气"变成
  * 显式选择：N 个候选独立起草、评审择一落地，落选候选进 `<out>.alternates.json`
- * 供反思期换轴。换轴粒度 = GamePlanV1 结构单元（决定稿 2026-09-08）：
+ * 供反思期换轴。换轴粒度 = GamePlan 结构单元（决定稿 2026-09-08）：
  * `opening`（整体）/ `fallback`（policy）/ `rules`（全局链整体）/ `phase:<phaseId>`
  * （整链：when + rules）——**不按 opening vs 斩杀轴的功能轴二分**。
+ * 2026-09-15 P1 增 `intent:<id>`（GamePlanV2，设计 §4.6）：整意图替换/追加，
+ * 语义同 `phase:<id>` 的 in-place-or-append。
  *
  * 语义：
  * - `opening` / `fallback` / `rules` → 用候选树的对应单元整体替换工作树；
  * - `phase:<id>` → 工作树已有该 phaseId 时原位替换（when + rules），否则**追加到
  *   phases 末尾**（保持候选树内部相位顺序的语义简单化：追加位置的运行时优先级
  *   由 phase 的 when 决定，phases 数组顺序只影响静态展示）；
+ * - `intent:<id>` → 工作树已有该意图 id 时**原位替换整意图**（rules/next/判定/
+ *   horizon/entry 全量），否则追加到 `intents` 末尾（意图顺序无语义，§3.2）；
+ *   工作树原本无 `intents` 键时新建数组（不自动升版，version 保持工作树原值——
+ *   升版只由 author/reflect 显式产出，§3.3）；
  * - 未列入 units 的部分一律保留工作树原值；输入不被修改（structuredClone）。
  *
  * 守卫（checkGraftUnits，纯函数）：unit 语法、单次 ≤2 个、本 run 累计 ≤2 个、
- * phaseId 必须存在于**候选树**、不得重复采纳（候选自身 adoptedUnits ∪ 本 run
- * 已嫁接集合）。调用方（reflect 的 switch_route）负责 run 级状态与 validate /
- * lint / 静态回放核验。
+ * phaseId / intentId 必须存在于**候选树**、不得重复采纳（候选自身 adoptedUnits ∪
+ * 本 run 已嫁接集合）。**intent 新增守卫（§4.6）**：嫁接后必须过 V2 结构校验——
+ * 传入 `opts.working` 时本函数会模拟嫁接并跑 `intentMeshIssues`（id 唯一 /
+ * entry_priority 唯一 / 同源边 priority 唯一 / **边闭合性**）；边闭合性只能在工作树
+ * ∪ 候选树的合体上判定，故调用方应传 working（run-plan-reflect 的 switch_route 已传）。
+ * 调用方（reflect 的 switch_route）负责 run 级状态与 validate / lint / 静态回放核验。
  */
 
 import type { GamePlanV1 } from "./game-plan-v1.js"
+import type { AnyGamePlanV1V2, PlanIntentV2 } from "./game-plan-v2.js"
 
 export const PLAN_ALTERNATES_VERSION = "PlanAlternatesV1"
 
-/** 换轴单元：GamePlanV1 结构单元 */
-export type GraftUnit = "opening" | "fallback" | "rules" | `phase:${string}`
+/** 换轴单元：GamePlan 结构单元（`intent:<id>` 为 GamePlanV2 增量，§4.6） */
+export type GraftUnit = "opening" | "fallback" | "rules" | `phase:${string}` | `intent:${string}`
 
 /** 落选/全部候选（`<out>.alternates.json` 的 candidates[]） */
 export interface AlternateCandidate {
@@ -97,7 +107,7 @@ export function planShapeSummary(plan: GamePlanV1): string {
   const active = plan.opening?.chooseActive?.[0]?.characterDefId
   const phases = plan.phases ?? []
   const phaseIds = phases.map((p) => p.phaseId).join("/")
-  return `opening 首发=${active ?? "?"}；phases=${phases.length}${phaseIds !== "" ? `（${phaseIds}）` : ""}；global rules=${plan.rules?.length ?? 0}；fallback=${plan.fallback?.policy ?? "?"}`
+  return `opening first=${active ?? "?"}; phases=${phases.length}${phaseIds !== "" ? ` (${phaseIds})` : ""}; global rules=${plan.rules?.length ?? 0}; fallback=${plan.fallback?.policy ?? "?"}`
 }
 
 /** 单元语法归一：非法返回 null（不做存在性判断——那是 checkGraftUnits 的事） */
@@ -105,8 +115,62 @@ export function normalizeGraftUnit(raw: unknown): GraftUnit | null {
   if (typeof raw !== "string") return null
   const unit = raw.trim()
   if (unit === "opening" || unit === "fallback" || unit === "rules") return unit
-  const m = /^phase:(.+)$/.exec(unit)
-  return m ? `phase:${m[1]}` : null
+  const phase = /^phase:(.+)$/.exec(unit)
+  if (phase) return `phase:${phase[1]}`
+  // intent:<id>（GamePlanV2，§4.6）：id 非空；`:` 由意图 id 校验 #1 排除
+  const intent = /^intent:(.+)$/.exec(unit)
+  return intent ? `intent:${intent[1]}` : null
+}
+
+/** 计划声明的意图网（V1 / 非数组 ⇒ 空数组） */
+function intentsOf(plan: AnyGamePlanV1V2): PlanIntentV2[] {
+  const intents = (plan as { intents?: unknown }).intents
+  return Array.isArray(intents) ? (intents as PlanIntentV2[]) : []
+}
+
+/**
+ * GamePlanV2 意图网的**结构校验**（纯函数，无 deck 依赖；§3.4 的 #1/#2/#3/#5）。
+ * 用于 graft 后的边闭合性核验（§4.6）：整体替换局部规则/意图可能引用到被替换掉
+ * 的意图 id ⇒ 必须重跑。返回人读 issue 列表（空 = 通过）。
+ * 不校验：#4（恒真入口互斥）/ #6–#11 等需要牌表或语义判断的项（那些仍走
+ * validateGamePlan 的完整路径）。
+ */
+export function intentMeshIssues(plan: AnyGamePlanV1V2): string[] {
+  const intents = intentsOf(plan)
+  if (intents.length === 0) return []
+  const issues: string[] = []
+  const ids = new Set<string>()
+  for (const [i, intent] of intents.entries()) {
+    if (typeof intent?.id !== "string" || intent.id.length === 0) {
+      issues.push(`intents[${i}].id must be a non-empty string`)
+      continue
+    }
+    if (ids.has(intent.id)) issues.push(`intents[${i}].id "${intent.id}" is duplicated`)
+    ids.add(intent.id)
+  }
+  const entryPriorities = new Map<number, string>()
+  for (const intent of intents) {
+    if (typeof intent?.entry_priority !== "number") continue
+    const prev = entryPriorities.get(intent.entry_priority)
+    if (prev !== undefined) {
+      issues.push(`entry_priority ${intent.entry_priority} is shared by "${prev}" and "${intent.id}" (arbitration must be a total order)`)
+    } else {
+      entryPriorities.set(intent.entry_priority, intent.id)
+    }
+  }
+  for (const intent of intents) {
+    const seen = new Set<number>()
+    for (const edge of intent.next ?? []) {
+      if (!ids.has(edge.to)) {
+        issues.push(`intent "${intent.id}" has an edge to "${edge.to}" which is not declared in intents (edge closure, §3.4 #2)`)
+      }
+      if (seen.has(edge.priority)) {
+        issues.push(`intent "${intent.id}" declares two edges with priority ${edge.priority} (must be unique per source, §3.4 #3)`)
+      }
+      seen.add(edge.priority)
+    }
+  }
+  return issues
 }
 
 export interface GraftGuardOptions {
@@ -116,6 +180,12 @@ export interface GraftGuardOptions {
   graftedThisRun?: ReadonlySet<string>
   /** 单次调用上限（默认 2）与本 run 累计上限（默认同值） */
   maxUnits?: number
+  /**
+   * 工作树（GamePlanV2 graft 的**边闭合性**核验必需）：提供时，若 units 含
+   * `intent:<id>`，本函数模拟嫁接并跑 `intentMeshIssues`（§4.6）。缺省 = 跳过
+   * 闭合性核验（旧调用点行为零变化，但意图嫁接的调用方**应**传它）。
+   */
+  working?: AnyGamePlanV1V2
 }
 
 /**
@@ -123,7 +193,7 @@ export interface GraftGuardOptions {
  * 不做跨 run 状态管理（graftedThisRun 由调用方传入）。
  */
 export function checkGraftUnits(
-  candidate: GamePlanV1,
+  candidate: AnyGamePlanV1V2,
   units: unknown,
   opts: GraftGuardOptions = {},
 ): { ok: true; units: GraftUnit[] } | { ok: false; errors: string[] } {
@@ -131,53 +201,77 @@ export function checkGraftUnits(
   const errors: string[] = []
   const list = Array.isArray(units) ? units : []
   if (!Array.isArray(units) || list.length === 0) {
-    return { ok: false, errors: ["units 必须是非空数组（可选 opening / fallback / rules / phase:<phaseId>，单次 ≤2 个）"] }
+    return { ok: false, errors: ["units must be a non-empty array (choose from opening / fallback / rules / phase:<phaseId> / intent:<intentId>; at most 2 per call)"] }
   }
   const normalized: GraftUnit[] = []
   const seen = new Set<string>()
   for (const raw of list) {
     const unit = normalizeGraftUnit(raw)
     if (unit === null) {
-      errors.push(`unit ${JSON.stringify(raw)} 非法（可选 opening / fallback / rules / phase:<phaseId>）`)
+      errors.push(`unit ${JSON.stringify(raw)} is invalid (choose from opening / fallback / rules / phase:<phaseId> / intent:<intentId>)`)
       continue
     }
     if (seen.has(unit)) {
-      errors.push(`unit "${unit}" 在本次调用中重复`)
+      errors.push(`unit "${unit}" is repeated in this call`)
       continue
     }
     seen.add(unit)
     normalized.push(unit)
   }
   if (normalized.length > maxUnits) {
-    errors.push(`单次最多嫁接 ${maxUnits} 个单元（本次 ${normalized.length} 个）`)
+    errors.push(`at most ${maxUnits} units can be grafted per call (got ${normalized.length})`)
   }
+  const candidateIntentIds = new Set(intentsOf(candidate).map((i) => i.id))
   for (const unit of normalized) {
     if (unit.startsWith("phase:") && !(candidate.phases ?? []).some((p) => p.phaseId === unit.slice("phase:".length))) {
-      errors.push(`unit "${unit}" 在候选树中不存在（phaseId 必须在候选树的 phases 中）`)
+      errors.push(`unit "${unit}" does not exist in the candidate tree (the phaseId must be among the candidate tree's phases)`)
+    }
+    if (unit.startsWith("intent:") && !candidateIntentIds.has(unit.slice("intent:".length))) {
+      errors.push(`unit "${unit}" does not exist in the candidate tree (the intentId must be among the candidate tree's intents, §4.6)`)
     }
     if (opts.adopted?.has(unit)) {
-      errors.push(`unit "${unit}" 已被该候选采纳（adoptedUnits），不能重复嫁接`)
+      errors.push(`unit "${unit}" was already adopted by this candidate (adoptedUnits) and cannot be grafted again`)
     }
     if (opts.graftedThisRun?.has(unit)) {
-      errors.push(`unit "${unit}" 本 run 已从其他候选嫁接，不能重复嫁接`)
+      errors.push(`unit "${unit}" was already grafted from another candidate in this run and cannot be grafted again`)
     }
   }
   if (opts.graftedThisRun !== undefined && normalized.length <= maxUnits && opts.graftedThisRun.size + normalized.length > maxUnits) {
-    errors.push(`本 run 已嫁接 ${opts.graftedThisRun.size} 个单元，本次 ${normalized.length} 个将超过本 run 上限 ${maxUnits}（防路线反复横跳）`)
+    errors.push(`this run has already grafted ${opts.graftedThisRun.size} units; ${normalized.length} more would exceed the per-run limit of ${maxUnits} (guards against flip-flopping between routes)`)
+  }
+  // 嫁接后 V2 结构校验（边闭合性；§4.6）。需要工作树才能判定"候选的边目标在合体后是否存在"。
+  if (errors.length === 0 && normalized.some((u) => u.startsWith("intent:")) && opts.working !== undefined) {
+    const grafted = applyRouteGraft(opts.working, candidate, normalized).plan
+    for (const issue of intentMeshIssues(grafted)) {
+      errors.push(`post-graft V2 check failed: ${issue}`)
+    }
   }
   return errors.length > 0 ? { ok: false, errors } : { ok: true, units: normalized }
+}
+
+/** applyRouteGraft 的可变视图（graft 可能新增 `intents` 键而不升版，§4.6） */
+interface MutablePlanView {
+  opening: GamePlanV1["opening"]
+  fallback: GamePlanV1["fallback"]
+  rules?: GamePlanV1["rules"]
+  phases?: GamePlanV1["phases"]
+  intents?: PlanIntentV2[]
 }
 
 /**
  * 单元级嫁接：工作树 = 基底，候选树 = 单元来源。返回新树（输入不被修改）。
  * 非法/候选树中缺失的单元被跳过（调用方应先过 checkGraftUnits；此处兜底）。
+ *
+ * 类型说明：返回 `T`（= 工作树类型）但意图嫁接可能给 V1 树注入 `intents` 键——
+ * 这是刻意的「不自动升版」口径（§3.3：升版会改 planId，破坏归档/portfolio 断言），
+ * 后置校验（`intentMeshIssues` / `validateGamePlan`）由调用方执行（§4.6）。
  */
-export function applyRouteGraft(
-  working: GamePlanV1,
-  candidate: GamePlanV1,
+export function applyRouteGraft<T extends AnyGamePlanV1V2>(
+  working: T,
+  candidate: AnyGamePlanV1V2,
   units: readonly unknown[],
-): { plan: GamePlanV1; applied: string[] } {
-  const out = structuredClone(working)
+): { plan: T; applied: string[] } {
+  const out = structuredClone(working) as unknown as MutablePlanView
   const applied: string[] = []
   const seen = new Set<string>()
   for (const raw of units) {
@@ -190,15 +284,23 @@ export function applyRouteGraft(
       out.fallback = structuredClone(candidate.fallback)
     } else if (unit === "rules") {
       out.rules = structuredClone(candidate.rules ?? [])
-    } else {
+    } else if (unit.startsWith("phase:")) {
       const phaseId = unit.slice("phase:".length)
       const source = (candidate.phases ?? []).find((p) => p.phaseId === phaseId)
       if (source === undefined) continue
       const idx = (out.phases ?? []).findIndex((p) => p.phaseId === phaseId)
-      if (idx >= 0) out.phases[idx] = structuredClone(source)
+      if (idx >= 0) out.phases![idx] = structuredClone(source)
       else out.phases = [...(out.phases ?? []), structuredClone(source)]
+    } else {
+      // intent:<id>（§4.6）：in-place-or-append，整意图替换（rules/next/判定/horizon/entry）
+      const intentId = unit.slice("intent:".length)
+      const source = intentsOf(candidate).find((i) => i.id === intentId)
+      if (source === undefined) continue
+      const idx = (out.intents ?? []).findIndex((i) => i.id === intentId)
+      if (idx >= 0) out.intents![idx] = structuredClone(source)
+      else out.intents = [...(out.intents ?? []), structuredClone(source)]
     }
     applied.push(unit)
   }
-  return { plan: out, applied }
+  return { plan: out as unknown as T, applied }
 }

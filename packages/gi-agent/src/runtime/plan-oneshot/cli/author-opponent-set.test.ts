@@ -57,22 +57,28 @@ describe("parseOpponentSetFile：三种格式 + 垃圾", () => {
 })
 
 describe("buildOpponentSetPromptSections：prompt 注入结构", () => {
-  it("含全部对手一节 + 稳健性纪律段落", () => {
+  const CJK = /[\u4e00-\u9fff]/
+
+  it("含全部对手一节 + 稳健性纪律段落（段标题英文，2026-09-13 英文化）", () => {
     const sections = buildOpponentSetPromptSections([CODE_A, CODE_B], (code) => `DETAIL:${code}`)
     expect(sections.length).toBe(4) // 标题 + 2 对手 + 纪律
-    expect(sections[0]).toContain("对手集合")
-    expect(sections[0]).toContain("2 个对手")
+    expect(sections[0]).toContain("# Opponent set")
+    expect(sections[0]).toContain("2 opponents")
+    expect(sections[1]).toContain(`## Opponent 1/2`)
     expect(sections[1]).toContain(CODE_A)
     expect(sections[1]).toContain("DETAIL:" + CODE_A)
+    expect(sections[2]).toContain(`## Opponent 2/2`)
     expect(sections[2]).toContain(CODE_B)
     expect(sections[2]).toContain("DETAIL:" + CODE_B)
     expect(sections[3]).toBe(GENERAL_ROBUSTNESS_DISCIPLINE)
+    // prompt 英文纪律：注入段（标题 + 纪律）无中文
+    for (const s of sections) expect(s).not.toMatch(CJK)
   })
 
   it("稳健性纪律：明牌先验可用、不得引用单对手 defId、声明 unknown_deck", () => {
-    expect(GENERAL_ROBUSTNESS_DISCIPLINE).toContain("稳健")
+    expect(GENERAL_ROBUSTNESS_DISCIPLINE).toContain("# Robustness discipline")
     expect(GENERAL_ROBUSTNESS_DISCIPLINE).toContain("unknown_deck")
-    expect(GENERAL_ROBUSTNESS_DISCIPLINE).toContain("不得引用仅单个对手特有的 defId")
-    expect(GENERAL_ROBUSTNESS_DISCIPLINE).toContain("明牌先验")
+    expect(GENERAL_ROBUSTNESS_DISCIPLINE).toContain("do not reference defIds / deck-list details that belong to a single opponent")
+    expect(GENERAL_ROBUSTNESS_DISCIPLINE).toContain("open-information priors")
   })
 })

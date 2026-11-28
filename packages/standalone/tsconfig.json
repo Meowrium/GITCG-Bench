@@ -19,8 +19,19 @@
     "strict": true,
     // "noUnusedLocals": true,
     // "noUnusedParameters": true,
-    "noFallthroughCasesInSwitch": true
+    "noFallthroughCasesInSwitch": true,
+
+    /*
+     * 本包同时包含浏览器代码和 node 侧的 vite 插件（src/*Plugin.ts），且应用代码
+     * 直接依赖 @gi-tcg/mcp —— 那是 node 侧包。workspace 包解析到源码
+     * （customConditions，与 mcp / gi-agent / tactic-mcp 一致）后必须能看见 node
+     * 全局，因此这里的 types 同时含 node。不要再拆 references / tsconfig.node.json：
+     * 被引用的 composite 工程从未构建，会让 `tsc --noEmit` 直接以 TS6305 失败。
+     */
+    "types": ["node"],
+    "customConditions": ["development"],
+    /* 测试跑在 vitest 上，别名与根 vitest.config.ts 一致，勿引入 bun */
+    "paths": { "bun:test": ["../../node_modules/vitest"] }
   },
-  "include": ["src"],
-  "references": [{ "path": "./tsconfig.node.json" }]
+  "include": ["src", "vite.config.ts"]
 }

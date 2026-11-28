@@ -23,6 +23,7 @@ import { describe, expect, it } from "vitest"
 import { Game, CURRENT_VERSION, type GameState, type DeckConfig } from "@gi-tcg/core"
 import getData from "@gi-tcg/data"
 import { DEFAULT_ASSETS_MANAGER } from "../../../../assets-manager/src/index"
+import { createSeededInitialState } from "../../sandbox/seeded-game.js"
 import { ActionValidity } from "@gi-tcg/typings"
 import {
   getCachedLegalActions,
@@ -36,11 +37,11 @@ async function reachFirstActionState(seed: number): Promise<GameState | null> {
   const data = getData(CURRENT_VERSION)
   const deck0 = DEFAULT_ASSETS_MANAGER.decode(DECK0) as DeckConfig
   const deck1 = DEFAULT_ASSETS_MANAGER.decode(DECK1) as DeckConfig
-  const initial = Game.createInitialState({
+  const initial = createSeededInitialState({
     data,
-    decks: [deck0, deck1],
-    shuffleSeed: seed,
-  } as never)
+    decks: [deck0, deck1] as [DeckConfig, DeckConfig],
+    rawSeed: seed,
+  }).initialState
   const game = new Game(initial)
   let captured: GameState | null = null
   game.players[0].io = stubIo()

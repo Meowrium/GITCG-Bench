@@ -269,6 +269,8 @@ export async function runIterativePipeline(
   if (await fileExists(stateFilePath)) {
     state = await readJsonFile<PipelineState>(stateFilePath)
     state.config = config
+    // 旧版本 state 文件可能没有后加入的字段，补齐以免下游拿到 undefined
+    state.currentBestQValuePath ??= null
     console.log(`Resuming pipeline from iteration ${state.iterations.length}`)
   } else {
     state = {
@@ -276,6 +278,7 @@ export async function runIterativePipeline(
       currentBestIteration: null,
       currentBestRankerPath: null,
       currentBestValuePath: null,
+      currentBestQValuePath: null,
       iterations: [],
       startedAt: new Date().toISOString(),
       lastUpdatedAt: new Date().toISOString(),

@@ -11,7 +11,7 @@
 完整链路是：
 
 - `get_turn_digest_v1`：生成候选动作摘要（不让 LLM 直接给 `action_index`）
-- `submit_decision_fragment_v1`：LLM 提交语义意图/约束
+- `submit_decision_fragment_v1`：LLM 提交按含义描述的意图/约束
 - `get_execution_feedback_v1`：读取本地执行反馈
 
 说明：
@@ -26,7 +26,7 @@
 
 分工如下：
 
-- LLM 负责：提供 `intent`、`must_do`、`avoid`、`preference_order`、`resource_policy`、`fallback_rule` 等语义约束。
+- LLM 负责：提供 `intent`、`must_do`、`avoid`、`preference_order`、`resource_policy`、`fallback_rule` 等按含义给出的约束。
 - executor（本地 resolver）负责：
   - 根据 digest 候选集打分（策略匹配、收益、风险、资源惩罚）。
   - 选择候选并形成执行顺序（含 fallback）。
@@ -68,26 +68,26 @@
 
 1. 生成
 - 通过 `create_decision_shard_v1` 或 `create_decision_shard_v2` 创建。
-- 落盘到：`runtime-plans/{session_id}_shard_{ts}.json`。
+- 写入文件：`runtime-plans/{session_id}_shard_{ts}.json`。
 
 2. 激活（进入一个 pending RPC 决策点）
 - 调用 `get_turn_digest_v1` 生成当下候选动作摘要。
-- 落盘到：`runtime-plans/{session_id}_digest_{ts}.json`。
+- 写入文件：`runtime-plans/{session_id}_digest_{ts}.json`。
 - 同时写入内存态 `fragmentedStateBySession[session_id]`。
 
 3. 执行
-- 调用 `submit_decision_fragment_v1` 提交语义片段。
-- 落盘 fragment：`runtime-plans/{session_id}_fragment_{ts}.json`。
+- 调用 `submit_decision_fragment_v1` 提交描述意图的片段。
+- 写入文件 fragment：`runtime-plans/{session_id}_fragment_{ts}.json`。
 - executor 本地选动作并执行。
 
 4. 反馈
 - 执行后生成 `ExecutionFeedbackV1`。
-- 落盘到：`runtime-plans/{session_id}_feedback_{ts}.json`。
+- 写入文件：`runtime-plans/{session_id}_feedback_{ts}.json`。
 - 同时写入 `lastFeedbackBySession[session_id]`。
 
 5. 评估
 - 调用 `critic_evaluate_v1` 生成 `CriticResultV1`。
-- 落盘到：`runtime-plans/{session_id}_critic_{ts}.json`。
+- 写入文件：`runtime-plans/{session_id}_critic_{ts}.json`。
 - 若 `should_replan=true`，进入重规划分支。
 
 6. 结束或滚动
@@ -98,4 +98,4 @@
 
 ## 一句话总结
 
-默认架构是“LLM 给语义，executor 选并执行动作，critic 决定是否微重规划”，`submit_decision_fragment_v1` 是默认模式下的唯一动作决策入口。
+默认架构是“LLM 给意图，executor 选并执行动作，critic 决定是否微重规划”，`submit_decision_fragment_v1` 是默认模式下的唯一动作决策入口。

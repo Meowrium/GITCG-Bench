@@ -181,3 +181,75 @@ describe("enumerateSchedule chainGap", () => {
     expect(specs).toHaveLength(40)
   })
 })
+
+// ── 同模型同代跨卡组（selfCross，单模型锦标赛）────────────────────────────
+
+describe("enumerateSchedule selfCross", () => {
+  it("selfCross=false（默认/显式）与无 schedule 逐元素一致", () => {
+    expect(enumerateSchedule(inputOf({ schedule: { selfCross: false } })).map(line)).toEqual(EXPECTED_DEFAULT)
+  })
+
+  it("单模型 D=3：每代追加 X@r vs X@r 的 6 个有序非镜像格（r0 即有批）", () => {
+    const specs = enumerateSchedule({
+      models: ["ds"],
+      envs: [{ label: ENV, deckCount: 3 }],
+      rounds: 1,
+      schedule: { selfCross: true },
+    })
+    expect(specs.map(line)).toEqual([
+      // 现行维度（单模型 → 无同代矩阵；r1 链批 3 格对，在代升序里先出）
+      `r1|${ENV}|ds@r1|ds@r0|0-vs-0|chain`,
+      `r1|${ENV}|ds@r1|ds@r0|0-vs-1|chain`,
+      `r1|${ENV}|ds@r1|ds@r0|0-vs-2|chain`,
+      `r1|${ENV}|ds@r1|ds@r0|1-vs-0|chain`,
+      `r1|${ENV}|ds@r1|ds@r0|1-vs-1|chain`,
+      `r1|${ENV}|ds@r1|ds@r0|1-vs-2|chain`,
+      `r1|${ENV}|ds@r1|ds@r0|2-vs-0|chain`,
+      `r1|${ENV}|ds@r1|ds@r0|2-vs-1|chain`,
+      `r1|${ENV}|ds@r1|ds@r0|2-vs-2|chain`,
+      // 追加维度 selfCross（按代升序追加在现行维度之后）
+      `r0|${ENV}|ds@r0|ds@r0|0-vs-1|matrix`,
+      `r0|${ENV}|ds@r0|ds@r0|0-vs-2|matrix`,
+      `r0|${ENV}|ds@r0|ds@r0|1-vs-0|matrix`,
+      `r0|${ENV}|ds@r0|ds@r0|1-vs-2|matrix`,
+      `r0|${ENV}|ds@r0|ds@r0|2-vs-0|matrix`,
+      `r0|${ENV}|ds@r0|ds@r0|2-vs-1|matrix`,
+      `r1|${ENV}|ds@r1|ds@r1|0-vs-1|matrix`,
+      `r1|${ENV}|ds@r1|ds@r1|0-vs-2|matrix`,
+      `r1|${ENV}|ds@r1|ds@r1|1-vs-0|matrix`,
+      `r1|${ENV}|ds@r1|ds@r1|1-vs-2|matrix`,
+      `r1|${ENV}|ds@r1|ds@r1|2-vs-0|matrix`,
+      `r1|${ENV}|ds@r1|ds@r1|2-vs-1|matrix`,
+    ])
+    // 同代同模型（planRound === oppRound === round）、非链批、无镜像格（di≠dj）
+    const self = specs.filter((s) => !s.isChain && s.planRound === s.oppRound)
+    expect(self).toHaveLength(12)
+    expect(self.every((s) => s.planModel === s.oppModel && s.di !== s.dj && s.round === s.planRound)).toBe(true)
+  })
+
+  it("多模型 + selfCross：默认赛程原样保留为前缀，selfCross 批追加在后", () => {
+    const specs = enumerateSchedule(inputOf({ schedule: { selfCross: true } }))
+    expect(specs.map(line).slice(0, EXPECTED_DEFAULT.length)).toEqual(EXPECTED_DEFAULT)
+    const added = specs.slice(EXPECTED_DEFAULT.length)
+    // M=2 模型 × D=2（2 个有序非镜像格）× r0..r1 = 8
+    expect(added).toHaveLength(8)
+    expect(added.map(line)).toEqual([
+      `r0|${ENV}|A@r0|A@r0|0-vs-1|matrix`,
+      `r0|${ENV}|A@r0|A@r0|1-vs-0|matrix`,
+      `r0|${ENV}|B@r0|B@r0|0-vs-1|matrix`,
+      `r0|${ENV}|B@r0|B@r0|1-vs-0|matrix`,
+      `r1|${ENV}|A@r1|A@r1|0-vs-1|matrix`,
+      `r1|${ENV}|A@r1|A@r1|1-vs-0|matrix`,
+      `r1|${ENV}|B@r1|B@r1|0-vs-1|matrix`,
+      `r1|${ENV}|B@r1|B@r1|1-vs-0|matrix`,
+    ])
+  })
+
+  it("roundFilter 只枚举该代的 selfCross 批", () => {
+    const r0 = enumerateSchedule({ models: ["ds"], envs: [{ label: ENV, deckCount: 2 }], rounds: 2, roundFilter: 0, schedule: { selfCross: true } })
+    expect(r0.map(line)).toEqual([
+      `r0|${ENV}|ds@r0|ds@r0|0-vs-1|matrix`,
+      `r0|${ENV}|ds@r0|ds@r0|1-vs-0|matrix`,
+    ])
+  })
+})

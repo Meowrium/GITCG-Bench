@@ -21,6 +21,7 @@ import { predictValueSample } from "./evaluate.js"
 import {
   type GbdtValueArtifact,
   type GbdtQValueArtifact,
+  type GbrlValueArtifact,
   type MlpValueArtifact,
   type MoEValueArtifact,
   predictGbdtValue,
@@ -37,6 +38,7 @@ export type AnyValueArtifact =
   | LinearValueArtifact
   | GbdtValueArtifact
   | GbdtQValueArtifact
+  | GbrlValueArtifact
   | MlpValueArtifact
   | MoEValueArtifact
 
@@ -44,6 +46,8 @@ export type AnyValueArtifact =
  * 统一价值预测：根据 artifact_type 分派到对应推理实现。
  * 注：GbdtQValueArtifact 使用与 GbdtValueArtifact 相同的推理路径，
  * 区别在于 feature_slots 中需含有 action.* 字段（Q-value 调用时已合并）。
+ * GbrlValueArtifact 同样复用 GBDT 路径；其原生产物不内联 trees，
+ * 此时退化为 clamp01(bias)（实树推理在 gi-agent 侧加载 trees JSON）。
  */
 export function predictValue(
   artifact: AnyValueArtifact,
@@ -52,7 +56,7 @@ export function predictValue(
   switch (artifact.artifact_type) {
     case "linear_value_baseline.v1":
       return predictValueSample(artifact, sample)
-    case "gbrl_value.v1":  // GBRL artifact without trees — treat as GBDT
+    case "gbrl_value.v1": // GBRL artifact without inline trees — treat as GBDT
     case "gbdt_value.v1":
     case "gbdt_q_value.v1":
       return predictGbdtValue(artifact, flattenSampleToRecord(sample))

@@ -14,7 +14,7 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 type PendingMethod = "action" | "chooseActive" | "rerollDice" | "switchHands" | "selectCard";
-type Who = 0 | 1;
+export type Who = 0 | 1;
 
 export interface McpBridgeSnapshot {
   aiPlayerWho: Who;

@@ -814,7 +814,7 @@ d = (setupSpeed, tempoPush, longGameValue, defensiveStability,
      talentReliance, equipmentReliance, summonReliance, dependencyRisk)
 ```
 
-交叉特征的语义：
+交叉特征的含义：
 - $\mathbf{d}_{\text{self}}.\text{tempoPush} \times \mathbf{t}.\text{isSetup}$：快攻卡组惩罚 setup 动作
 - $\mathbf{d}_{\text{self}}.\text{reactionReliance} \times \mathbf{t}.\text{triggersReaction}$：反应队奖励反应触发
 - $(\mathbf{d}_{\text{self}}.\text{longGameValue} - \mathbf{d}_{\text{opp}}.\text{longGameValue}) \times \mathbf{t}.\text{isSetup}$：长期价值优势时奖励 setup

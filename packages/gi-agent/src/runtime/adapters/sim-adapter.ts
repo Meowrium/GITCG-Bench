@@ -60,6 +60,34 @@ export class SimAdapter {
       throw new Error(`Invalid action index: ${actionIndex}`);
     }
 
+    // Bug 3 fix (index-space mismatch): callers hand us `actions` from
+    // `sim.legalActions()` = the *VALID-only* subset of the engine slate,
+    // but the engine indexes `chosenActionIndex` into the *full* slate it
+    // builds at the action RPC (see core/src/game.ts:730-737:
+    // `actions = await this.availableActions()`, which still carries
+    // NO_DICE / NO_ENERGY entries). Indexing the valid subset directly into
+    // that full slate picks a *different* action whenever an invalid entry
+    // precedes it — silently executing the wrong move, or tripping
+    // GiTcgIoError and recording a bogus loss.
+    //
+    // Map back to the engine-side position. The cache is keyed by `state`
+    // (the slate the caller enumerated), so `full` holds the very same
+    // object references the caller's array does — including for callers
+    // that already pass a full slate, whose index maps to itself.
+    const { full } = await getCachedLegalActionsWithMeta(state);
+    const fullIndex = full.indexOf(actionInfo);
+    if (fullIndex < 0) {
+      // Invariant: `full` and the caller's `actions` describe the same
+      // `state`, so every entry of the latter must appear in the former.
+      // Reaching here means `actions` is stale or comes from another slate
+      // — fail fast instead of submitting an arbitrary index to the engine.
+      throw new Error(
+        `SimAdapter.step: action #${actionIndex} (${actionInfo.type}) ` +
+          `not found in the engine slate for the given state ` +
+          `(slate may be stale; full slate has ${full.length} entries, caller passed ${actions.length}).`,
+      );
+    }
+
     const collectedMutations: ExposedMutation[] = [];
     let finalState = state;
     let actionSubmitted = false;
@@ -87,7 +115,8 @@ export class SimAdapter {
             if (!actionSubmitted && playerWho === who) {
               actionSubmitted = true;
               return rpcResp("action", {
-                chosenActionIndex: actionIndex,
+                // Engine-side (full-slate) index, not the caller-side one.
+                chosenActionIndex: fullIndex,
                 usedDice: selectedDice,
               });
             }

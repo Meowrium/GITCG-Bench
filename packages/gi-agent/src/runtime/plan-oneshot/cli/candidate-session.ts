@@ -22,10 +22,14 @@
  * `{"archetype": ..., "plan": GamePlanV1}`；校验不通过时在同一对话内以 user 跟进
  * 消息回注 issue 列表修复（每候选 `--repair` 预算）。
  *
- * 多样性机检：新候选身份（`identity`；author 侧取 planId——内容哈希，同 planId 即
- * 同内容，等价于「与已收录候选逐字节相同」）与已收录候选相同 → 视为可修复失败
- * （回注 must-differ 文案），计入 repair 预算。任一候选预算耗尽 → 整格失败
- * （返回 failedIndex，全有全无语义不变）。
+ * 多样性机检（两层，均可回注修复、均计入 repair 预算）：
+ * 1. 身份（`identity`；author 侧取 planId——内容哈希，同 planId 即同内容）与已收录候选
+ *    相同 ⇒ 判重复；
+ * 2. **机制化差异**（`differentiation`，P1-5）：新候选必须与**每一个**已收录候选都满足
+ *    调用方给的判据（author 侧 = `plan-diff` 的 `candidateMechanismDiffOf`：opening ≥1 条
+ *    + 规则/时序 ≥1 条实质差异，且落在声明的机制轴上）。只改 reason/planId 的稿在这里
+ *    被拒——"planId 不同"不再等于"另一个候选"。缺省不传 ⇒ 旧路径（只比 identity）。
+ * 任一候选预算耗尽 → 整格失败（返回 failedIndex，全有全无语义不变）。
  *
  * seed 公式不变：第 k 候选第 a 次尝试 = `seedBase + k*100 + a`（复现性锚点）。
  * 本模块零 I/O、零 LLM 依赖：chat 由调用方注入（便于离线单测）。
@@ -72,6 +76,11 @@ export interface CandidateSessionOptions<T> {
   check: (resp: CandidateChatResponse, ctx: CandidateCheckContext<T>) => CandidateCheckResult<T> | Promise<CandidateCheckResult<T>>
   /** 候选身份（同身份即视为重复候选） */
   identity: (candidate: T) => string
+  /**
+   * 机制化差异判据（P1-5，可选；缺省 = 旧路径只比 identity）：
+   * 新候选与**每个**已收录候选都要过判据；`ok=false` 时 `issues` 逐条回注（算一次修复）。
+   */
+  differentiation?: (prior: T, next: T) => { ok: boolean; issues: readonly string[] }
   log: (message: string) => void
 }
 
@@ -96,7 +105,7 @@ function repairInstruction(issues: readonly string[]): string {
  * messages 累积：system + 完整输入 + 逐轮 user 指令 + 逐轮 assistant 原文。
  */
 export async function runCandidateSession<T>(opts: CandidateSessionOptions<T>): Promise<CandidateSessionOutcome<T>> {
-  const { count, system, baseUser, repair, seedBase, chat, check, identity, log } = opts
+  const { count, system, baseUser, repair, seedBase, chat, check, identity, differentiation, log } = opts
   const messages: HarnessChatMessage[] = [
     { role: "system", content: system },
     { role: "user", content: `${baseUser}\n\n${draftInstruction(1, count, 0, 0)}` },
@@ -121,10 +130,26 @@ export async function runCandidateSession<T>(opts: CandidateSessionOptions<T>): 
         continue
       }
       const id = identity(outcome.candidate)
-      if (candidates.some((c) => identity(c) === id)) {
+      const priorWithSameId = candidates.findIndex((c) => identity(c) === id)
+      if (priorWithSameId >= 0) {
         log(`[candidate ${index}] attempt ${attempt}: duplicate of a previous candidate (${id})`)
         lastIssues = [DUPLICATE_ISSUE]
         continue
+      }
+      if (differentiation !== undefined) {
+        const failed: string[] = []
+        let firstFailure: number | null = null
+        for (let prior = 0; prior < candidates.length; prior++) {
+          const verdict = differentiation(candidates[prior]!, outcome.candidate)
+          if (verdict.ok) continue
+          if (firstFailure === null) firstFailure = prior
+          failed.push(...verdict.issues.map((issue) => `vs candidate ${prior}: ${issue}`))
+        }
+        if (failed.length > 0) {
+          log(`[candidate ${index}] attempt ${attempt}: mechanism differentiation failed vs candidate ${String(firstFailure)} (${failed.length} issue(s))`)
+          lastIssues = failed
+          continue
+        }
       }
       accepted = outcome.candidate
       break

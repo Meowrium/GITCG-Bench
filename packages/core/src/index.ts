@@ -24,6 +24,25 @@ export {
   mergeGameConfigWithDefault,
 } from "./game";
 export { setAsyncContext } from "./async_context";
+export {
+  RANDOM_SEED_MIN,
+  RANDOM_SEED_MAX,
+  RANDOM_SEED_DERIVE_VERSION,
+  SEED_DOMAINS,
+  type SeedDomain,
+  type DerivedRandomSeeds,
+  type GameSeedDerivation,
+  type DerivedSeedCollision,
+  randomSeed,
+  isLegalRandomSeed,
+  nextRandom,
+  mix32,
+  deriveSeed,
+  deriveGameSeeds,
+  resolveUniqueSeed,
+  derivedSeedEntries,
+  findDerivedSeedCollisions,
+} from "./random";
 export { type Player, type PlayerConfig } from "./player";
 export {
   type GameStateLogEntry,
@@ -32,10 +51,19 @@ export {
   serializeGameStateLog,
   deserializeGameStateLog,
 } from "./log";
+export {
+  type CustomLogSerializer,
+  registerLogSerializer,
+  unregisterLogSerializer,
+  clearLogSerializers,
+} from "./serialization";
 export type * from "./base/state";
 export { StateSymbol, getVersionBehavior } from "./base/state";
 export { type Mutation } from "./base/mutation";
-export { type CommonSkillType } from "./base/skill";
+export {
+  type CommonSkillType,
+  registerEventArgLogSerializers,
+} from "./base/skill";
 export {
   type Version,
   type VersionInfo,
@@ -50,6 +78,7 @@ export {
   type PlayerIO,
   type CancellablePlayerIO,
   exposeState,
+  exposeMutation,
   exposeCharacter,
   exposeEntity,
   exposeAttachment,

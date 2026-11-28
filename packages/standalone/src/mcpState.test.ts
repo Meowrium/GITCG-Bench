@@ -53,6 +53,8 @@ describe("mcpState", () => {
       screen: {},
       deckInfo: null,
       actionEffects: [],
+      gameOver: false,
+      winner: null,
     })
     expect(getMcpBridgeStatus(0).snapshot.gameOver).toBe(false)
 

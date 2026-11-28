@@ -136,15 +136,37 @@ export function groupActions(
  *
  * Returns the kept indices (subset of `0..actions.length-1`), preserving a
  * deterministic order (family priority, then descending prior).
+ *
+ * 同分裁决（v2，研究口径）：`tieBreakKeys` 给出每个候选的规范键（`actionKey`）时，
+ * 所有会受引擎返回顺序影响的同分裁决改按键的**字节序**升序决定——族代表选取与
+ * "按先验放宽"两个阶段都不再依赖数组下标。旧调用点不传该参数 ⇒ 退化为原来的
+ * 下标顺序（只保证行为不变，不满足研究口径）。
+ *
+ * `compareKeys` 是键比较的注入点（t3）：键的规范序定义只有一份（在
+ * `evaluation/search-behavior/action-identity` 的 `compareUtf8`），而本文件属于
+ * `mcts/`——该目录不得静态依赖 `evaluation/search-behavior`（否则形成模块环），
+ * 因此比较函数由调用方注入。缺省实现是 ASCII 字典序，**只对十六进制 actionKey
+ * 与 UTF-8 字节序等价**；`ismcts.ts` 一律注入端口里的真实现。
  */
 export function progressiveWidth(
   groups: ActionGroupKey[],
   prior: number[],
   alpha: number,
   simulations: number,
+  tieBreakKeys?: readonly string[],
+  compareKeys: (a: string, b: string) => number = (a, b) => (a < b ? -1 : a > b ? 1 : 0),
 ): number[] {
   const n = groups.length
   if (n === 0) return []
+  // 规范同分裁决：键升序优先；无键时退回引擎下标序（旧行为）。
+  const isPreferred = (a: number, b: number): boolean => {
+    if (tieBreakKeys && tieBreakKeys[a] !== undefined && tieBreakKeys[b] !== undefined) {
+      const cmp = compareKeys(tieBreakKeys[a], tieBreakKeys[b])
+      if (cmp !== 0) return cmp < 0
+      return a < b
+    }
+    return a < b
+  }
   const budget = Math.max(
     countPresentFamilies(groups),
     Math.min(n, Math.ceil(Math.pow(Math.max(1, simulations), Math.max(0.1, Math.min(1, alpha))))),
@@ -156,11 +178,9 @@ export function progressiveWidth(
   // Step 1: best representative per present family (in priority order).
   for (const fam of FAMILY_PRIORITY) {
     let bestIdx = -1
-    let bestPrior = -Infinity
     for (let i = 0; i < n; i++) {
       if (used[i] || groups[i] !== fam) continue
-      if (prior[i] > bestPrior) {
-        bestPrior = prior[i]
+      if (bestIdx < 0 || prior[i] > prior[bestIdx] || (prior[i] === prior[bestIdx] && isPreferred(i, bestIdx))) {
         bestIdx = i
       }
     }
@@ -173,7 +193,7 @@ export function progressiveWidth(
   // Step 2: widen by descending prior until budget reached.
   const remaining = []
   for (let i = 0; i < n; i++) if (!used[i]) remaining.push(i)
-  remaining.sort((a, b) => prior[b] - prior[a])
+  remaining.sort((a, b) => (prior[b] - prior[a]) || (isPreferred(a, b) ? -1 : 1))
   for (const i of remaining) {
     if (kept.length >= budget) break
     kept.push(i)

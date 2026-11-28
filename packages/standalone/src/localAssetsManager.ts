@@ -1,79 +1,60 @@
+// Copyright (C) 2024-2025 Guyutongxue
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as
+// published by the Free Software Foundation, either version 3 of the
+// License, or (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
 import { AssetsManager, type GetImageOptions } from "@gi-tcg/assets-manager";
 
 const LOCAL_CARD_IMAGES_BASE = "/card_images";
 
 /**
- * AssetsManager that tries local card_images first, falling back to remote API.
- * The vite dev server middleware serves /card_images/{id} from local directories.
+ * AssetsManager that serves card images **only** from the local
+ * `packages/card_images` directory, via the Vite middleware mounted at
+ * `/card_images/:id` (see `cardImagesPlugin.ts`).
  *
- * When the remote API is unhealthy (returning errors), we skip API calls entirely
- * and return local URLs so the browser gets a quick 404 → fallback renders immediately
- * instead of waiting for a slow API timeout.
+ * The remote image API is never contacted: it is an external service that may be
+ * slow or down, and a dead upstream used to leave every card face in the UI
+ * waiting ~17s and then falling back anyway. Here a missing image fails fast, so
+ * `Image` renders its local fallback immediately instead of looking like it is
+ * still loading.
  */
 export class LocalAssetsManager extends AssetsManager {
-  private checkedIds = new Map<number, boolean>();
+  /** Ids already confirmed to exist locally. */
+  private readonly availableIds = new Set<number>();
+  /** Ids already confirmed to be absent locally (negative cache). */
+  private readonly missingIds = new Set<number>();
 
-  /** Timestamp of last API health check failure; 0 = unknown/healthy. */
-  private lastApiFailure = 0;
-
-  /** Seconds to wait before retrying API after a failure. */
-  private readonly API_COOLDOWN_MS = 30_000;
-
-  private isApiLikelyDown(): boolean {
-    return this.lastApiFailure > 0 && (Date.now() - this.lastApiFailure) < this.API_COOLDOWN_MS;
-  }
-
-  private markApiFailure(): void {
-    this.lastApiFailure = Date.now();
-  }
-
-  getImageUrlSync(id: number, options: GetImageOptions = {}): string {
-    if (id === 0) return super.getImageUrlSync(id, options);
-    const known = this.checkedIds.get(id);
-    if (known === false) return super.getImageUrlSync(id, options);
+  getImageUrlSync(id: number, _options: GetImageOptions = {}): string {
     return `${LOCAL_CARD_IMAGES_BASE}/${id}`;
   }
 
   async getImageUrl(
     id: number,
-    options: GetImageOptions = {},
+    _options: GetImageOptions = {},
   ): Promise<string> {
-    if (id === 0) return super.getImageUrl(id, options);
-
-    const known = this.checkedIds.get(id);
-    if (known === true) return `${LOCAL_CARD_IMAGES_BASE}/${id}`;
-
-    // If API has been failing recently, skip straight to local URL
-    // (which will 404 quickly → Image component renders fallback immediately)
-    if (known === false && this.isApiLikelyDown()) {
-      return `${LOCAL_CARD_IMAGES_BASE}/${id}`;
+    const url = `${LOCAL_CARD_IMAGES_BASE}/${id}`;
+    // Image with imageId 0 never renders an <img>; skip the probe.
+    if (id === 0 || this.availableIds.has(id)) return url;
+    if (this.missingIds.has(id)) {
+      throw new Error(`card image ${id} is missing from packages/card_images`);
     }
-
-    // Try local cache first
-    try {
-      const resp = await fetch(`${LOCAL_CARD_IMAGES_BASE}/${id}`);
-      if (resp.ok) {
-        this.checkedIds.set(id, true);
-        return `${LOCAL_CARD_IMAGES_BASE}/${id}`;
-      }
-    } catch {
-      // ignore — fall through
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      this.missingIds.add(id);
+      throw new Error(`card image ${id} is missing from packages/card_images`);
     }
-
-    // Local cache miss — try remote API
-    if (!this.isApiLikelyDown()) {
-      try {
-        const url = await super.getImageUrl(id, options);
-        // API succeeded — mark as healthy, cache the result
-        this.lastApiFailure = 0;
-        return url;
-      } catch {
-        this.markApiFailure();
-      }
-    }
-
-    // API is down or failed — return local URL so fallback renders
-    return `${LOCAL_CARD_IMAGES_BASE}/${id}`;
+    this.availableIds.add(id);
+    return url;
   }
 }
 

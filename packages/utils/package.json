@@ -5,7 +5,7 @@
   "type": "module",
   "types": "./dist/index.d.ts",
   "repository": {
-    "url": "https://github.com/piovium/genius-invokation",
+    "url": "https://github.com/Meowrium/GITCG-Bench",
     "directory": "packages/utils"
   },
   "exports": {

@@ -18,3 +18,4 @@ import "virtual:uno.css";
 import "./style.css";
 
 export { GameStateEditor, type GameStateEditorProps } from "./components/GameStateEditor";
+export { configureAssetsManager } from "./state/assets";

@@ -784,6 +784,11 @@ export class FragmentResolver {
       return [actionCase, ...tags, ...notes].join(" ");
     };
 
+    // Accumulated debug notes for this resolution. Declared before the
+    // short-circuit blocks (anchor / opening-plan-lock) so they can append
+    // their fall-through notes; scoring appends its own summary further down.
+    const debugNotes: string[] = [];
+
     // ── Anchor candidate: LLM directly specifies a candidate_id ──
     // When set, skip ALL scoring and use the anchored candidate directly,
     // provided it exists and passes the avoid filter.
@@ -1078,7 +1083,7 @@ export class FragmentResolver {
         item.score.futurePotential;
     }
 
-    const debugNotes = [
+    debugNotes.push(
         `[resolver] digest_summary=${JSON.stringify({
           digest_ref: digest.digest_ref,
           pending_method: digest.pending_method,
@@ -1110,7 +1115,7 @@ export class FragmentResolver {
           total_score: item.score.total,
         })),
       )}`,
-    ];
+    );
     debugNotes.unshift(...combatWindowSelection.debugNotes);
 
     // ── Empty candidates → immediate fallback ─────────────────

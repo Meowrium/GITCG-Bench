@@ -19,9 +19,9 @@
 - **引擎受害者**：`packages/gi-agent/src/sandbox/runner.ts` 的 `SandboxRunner`（直接 `Game.createInitialState` 对打，秒级/局）。
 - **卡组编解码与卡池**：`packages/assets-manager/src/sharing.ts`（`staticDecode`/`staticEncode`）；全卡定义 `@gi-tcg/data`（`packages/data/src/end.ts` registry）；真实环境卡组池 `packages/benchmark/gold-match/deck-list.json`（RAISE 的名义分布 S0）。
 
-### 缺口（本方案要建的）
+### 未实现项（本方案要建的）
 
-1. **知识闭环为零**：`LLMDeckKnowledge` schema 只存在于 deck-analysis DESIGN.md（:727-845），`data/llm-knowledge/` 无生产者；`strategy_store`（写 `runtime-plans/<sessionId>_strategy.json`，`StandaloneMcpToolHandler.ts:522-615`）与 sandbox-generator（写 `<sandboxDir>/strategy.json`）是**局内锚点**，无跨局记忆语义。
+1. **知识闭环为零**：`LLMDeckKnowledge` schema 只存在于 deck-analysis DESIGN.md（:727-845），`data/llm-knowledge/` 无生产者；`strategy_store`（写 `runtime-plans/<sessionId>_strategy.json`，`StandaloneMcpToolHandler.ts:522-615`）与 sandbox-generator（写 `<sandboxDir>/strategy.json`）是**局内锚点**，无跨局记忆的含义。
 2. **无赛后反思环节**：llm-agent 打完即终，`iterationLog` / `refinedKnowledge` 无生产者。
 3. **先后手交替未实现**：`run-batch-llm.ts` 的 `BatchMatchup`（:68-81）无 `alternateFirstPlayer`（DESIGN §八 P0）。
 4. **两套注入链路并存**：opencode 原生 agent 模式（`.opencode/agents/gi-tcg-p0.md`，Task 委托 + strategy_store）与 harness 模式（llm-agent 进程内注入）。**决议：实验一律走 harness 链路**——批量自动化与"被测侧冻结"验收（DESIGN §八 P1）只在 harness 链路可控；opencode 原生模式不参与实验。
@@ -124,7 +124,7 @@ interface IterationEntry {
 ```
 
 - **存储**：`data/battle-benchmark/{runId}/knowledge/round{i}.json`（DESIGN §7.3 已定）；`knowledgeRef = deckCode + version`。
-- **注入**：llm-agent 加 `--knowledge-file` 参数，开局把 knowledge 渲染进 system prompt（复用 `tryLoadSandboxStrategy` 的渲染机制，`llm-agent.ts:526-527`）。实验模式下**禁用 `strategy_store` 与 sandbox**（`StandaloneToolRegistry.ts:33-40` 已有按模式隐藏工具的先例，加 `knowledge` 模式）——LLM 局内不读写记忆工具，记忆通道唯一化自然成立，记忆擦除对照 = 不注入。工具面裁剪也可用 llm-agent `--hidden-tools` 实现（LLM 侧不可见 + guard 层拒绝执行，见 DESIGN §八「实验性工具隐藏」）。
+- **注入**：llm-agent 加 `--knowledge-file` 参数，开局把 knowledge 渲染进 system prompt（复用 `tryLoadSandboxStrategy` 的渲染机制，`llm-agent.ts:526-527`）。实验模式下**禁用 `strategy_store` 与 sandbox**（`StandaloneToolRegistry.ts:33-40` 已有按模式隐藏工具的先例，加 `knowledge` 模式）——LLM 局内不读写记忆工具，记忆通道唯一化自然成立，记忆擦除对照 = 不注入。精简工具面也可用 llm-agent `--hidden-tools` 实现（LLM 侧不可见 + guard 层拒绝执行，见 DESIGN §八「实验性工具隐藏」）。
 - **长度上限**：单节 ≤800 字符、总量 ≤3000 字符（**含 Meta Insight**，v0.2 已决；初值写入 config；超出由反思器压缩——压缩本身是机制的一部分，可被消融）。
 - Meta Insight 存 `knowledge/meta/round{i}.json`，与 knowledge 本体分离存储——**仅为记忆擦除时一并清除的便利**；其长度**计入**上述总量上限（v0.2 已决），反思器压缩时须为 Meta Insight 留预算。
 
@@ -142,7 +142,7 @@ interface IterationEntry {
 
 新进程 `packages/benchmark/battle-benchmark/src/evolve/meta-reflect.ts`，每 N=2 轮 NE 后触发一次。
 
-- **输入（只读历史）**：最近若干轮的 BattleRecord 摘要 + iterationLog 全量 + 违规率曲线（审计器有则给，无则缺省）+ 校准误差。历史不可变、永不改写（MeEvo 的表观遗传原则，与 §7.1 append-only 一致）。
+- **输入（只读历史）**：最近若干轮的 BattleRecord 摘要 + iterationLog 全量 + 违规率曲线（审计器有则给，无则用默认值）+ 校准误差。历史不可变、永不改写（MeEvo 的表观遗传原则，与 §7.1 append-only 一致）。
 - **输出 Meta Insight（三段式）**：① 收敛诊断（过早收敛 / 稳步 / 振荡 / 停滞）；② 局限分析（反复无效的策略）；③ 路径建议（下轮用哪个算子、动哪个分节、重点反思什么）。
 - **消费方式**：作为下一轮 M3 的输入（指导反思策略），不直接改写 knowledge。
 - **对照**：无元反思臂 = 跳过本模块、NE 照常（DESIGN §13.4）；v0.2 起该臂同时是**元认知贡献实验**的对照臂（§四 阶段 2）。
@@ -179,13 +179,13 @@ interface IterationEntry {
 - `distance.ts`：归一化 L1（角色集合距离 + 卡计数向量距离，权重写入 config）；ρ 初值 = S0 内 pairwise 距离中位数。
 - `search.ts`：内层 EA（照 RAISE Algorithm 2：均匀交叉 pcross=0.5 + 高斯变异 + ε-ball 边界投影；Pin=8、Gin=4、每 τ 个 matchup 刷新一次）。
 - **受害者评估**：`SandboxRunner`（引擎 AI，秒级/局）每候选 n=20 局，对抗分数 = −WR（带 CI；噪声预算写入 config）。**零 LLM**。
-- **分层验证**：top-3 对抗 matchup → 被测 LLM 各打 20 局（harness 链路），WR 显著低于单元格基线才确认失败模式、加入训练 matchup 池。所有结论标注受害者身份（引擎偏科只用于粗筛排序，DESIGN §三 参考 AI 限制）。
-- **边界**：只驱动训练轮 matchup 选择；测量侧 holdout / 对手冻结不动。
+- **分层验证**：top-3 对抗 matchup → 被测 LLM 各打 20 局（harness 链路），WR 显著低于单元格参照值才确认失败模式、加入训练 matchup 池。所有结论标注受害者身份（引擎偏科只用于粗筛排序，DESIGN §三 参考 AI 限制）。
+- **边界**：只影响训练轮 matchup 选择；测量侧 holdout / 对手冻结不动。
 - **降级路径（先跑通）**：手工 5–10 个扰动卡组走"引擎粗筛 → LLM 验证"全流程，验证 eval 管线与噪声水平后再上基因化搜索。
 
 ### M7 审计器接口（不展开）
 
-三层决策审计器按 DESIGN §四/§八 P2 排期；本方案只约定：M3/M4 消费其 Tier 1 违规率作为反思输入（有则给，无则缺省），`auditFlags` 由组装器在 BattleRecord 中留位。
+三层决策审计器按 DESIGN §四/§八 P2 排期；本方案只约定：M3/M4 消费其 Tier 1 违规率作为反思输入（有则给，无则用默认值），`auditFlags` 由组装器在 BattleRecord 中留位。
 
 ---
 

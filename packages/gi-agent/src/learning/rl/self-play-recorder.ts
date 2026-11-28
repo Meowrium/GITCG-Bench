@@ -6,7 +6,7 @@
 // License, or (at your option) any later version.
 
 import type { GameState } from "@gi-tcg/core"
-import type { Notification, RpcRequest } from "@gi-tcg/typings"
+import { PbEntityArea, type Notification, type RpcRequest } from "@gi-tcg/typings"
 import type { PolicyDecision } from "../../runtime/policy/types.js"
 import {
   buildDecisionPointV1FromRpcRequest,
@@ -43,6 +43,16 @@ export interface SelfPlayRlRecorderOptions {
   cardPoolVersion?: string
   rulesetVersion?: string
   contractVersion?: string
+  /**
+   * 对手牌表（30 张 definition id，self-play 场景对 harness 已知）。
+   * 供 hidden_estimate 的 OpponentDeckProfile 使用（rl-implementation-spec §3.9）。
+   */
+  opponentDeckDefinitionIds?: number[]
+  /**
+   * hidden_estimate 估计模式，透传 ObservationExportOptionsV1.hiddenEstimateMode
+   * （"estimated" 缺省 / "placeholder" 旧行为控制臂）。
+   */
+  hiddenEstimateMode?: "placeholder" | "estimated"
 }
 
 export interface SelfPlayRlSelectionInput {
@@ -66,6 +76,7 @@ export class SelfPlayRlRecorder {
   private decisionCounter = 0
   private trackedRound = 0
   private actionCountInRound = 0
+  private readonly opponentRevealedDefinitionIds: number[] = []
   private readonly pending: PendingDecisionRecord[] = []
   private readonly observations: ObservationV1[] = []
   private readonly decisionPoints: DecisionPointV1[] = []
@@ -79,6 +90,44 @@ export class SelfPlayRlRecorder {
   notify(notification: Notification): void {
     if (notification.state) {
       this.latestVisibleState = notification.state as VisibleState
+    }
+    this.trackOpponentRevealedCards(notification.mutation ?? [])
+  }
+
+  /**
+   * 从 ExposedMutation 流跟踪「对手已公开揭示的卡牌」（§3.9 policy_public 口径）：
+   * - 对手从手牌 removeEntity 且 definitionId > 0（打出事件牌等——
+   *   调和/爆牌被引擎按 hidden 暴露，definitionId = 0，正确不计入）；
+   * - 对手从手牌 moveEntity 到场上（装备/支援，公开可见）。
+   */
+  private trackOpponentRevealedCards(
+    mutations: readonly NonNullable<Notification["mutation"]>[number][],
+  ): void {
+    const opponent = this.options.side === 0 ? 1 : 0
+    for (const m of mutations) {
+      const mut = m.mutation
+      if (!mut) continue
+      if (mut.$case === "removeEntity") {
+        const value = mut.value
+        if (
+          value.who === opponent &&
+          value.where === PbEntityArea.HAND &&
+          typeof value.entity?.definitionId === "number" &&
+          value.entity.definitionId > 0
+        ) {
+          this.opponentRevealedDefinitionIds.push(value.entity.definitionId)
+        }
+      } else if (mut.$case === "moveEntity") {
+        const value = mut.value
+        if (
+          value.fromWho === opponent &&
+          value.fromWhere === PbEntityArea.HAND &&
+          typeof value.entity?.definitionId === "number" &&
+          value.entity.definitionId > 0
+        ) {
+          this.opponentRevealedDefinitionIds.push(value.entity.definitionId)
+        }
+      }
     }
   }
 
@@ -108,6 +157,9 @@ export class SelfPlayRlRecorder {
       rulesetVersion: this.options.rulesetVersion,
       contractVersion: this.options.contractVersion,
       viewKind,
+      knownOpponentDeckDefinitionIds: this.options.opponentDeckDefinitionIds,
+      knownOpponentRevealedDefinitionIds: [...this.opponentRevealedDefinitionIds],
+      hiddenEstimateMode: this.options.hiddenEstimateMode,
     })
     const decisionPoint = buildDecisionPointV1FromRpcRequest(
       request,
@@ -213,6 +265,9 @@ export class SelfPlayRlRecorder {
       rulesetVersion: this.options.rulesetVersion,
       contractVersion: this.options.contractVersion,
       viewKind,
+      knownOpponentDeckDefinitionIds: this.options.opponentDeckDefinitionIds,
+      knownOpponentRevealedDefinitionIds: [...this.opponentRevealedDefinitionIds],
+      hiddenEstimateMode: this.options.hiddenEstimateMode,
     })
   }
 }

@@ -183,9 +183,9 @@ bun run examples/start-game.ts
       "command": "bun",
       "args": [
         "run",
-        "<repo-root>/packages/mcp/src/index.ts"
+        "packages/mcp/src/index.ts"
       ],
-      "cwd": "<repo-root>"
+      "cwd": "."
     }
   }
 }
@@ -218,10 +218,10 @@ Cherry Studio 使用不同的配置格式。在 Cherry Studio 的 MCP 设置中�
 **参数**:
 ```
 run
-<repo-root>/packages/mcp/cherry-studio-mcp.ts
+packages/mcp/cherry-studio-mcp.ts
 ```
 
-**工作目录**: `<repo-root>`
+**工作目录**: `.`（仓库根目录）
 
 **环境变量**: （留空）
 
@@ -239,9 +239,9 @@ Claude Code 使用与 Claude Desktop 相同的配置格式，但配置文件位�
       "command": "bun",
       "args": [
         "run",
-        "<repo-root>/packages/mcp/claude-code-mcp.ts"
+        "packages/mcp/claude-code-mcp.ts"
       ],
-      "cwd": "<repo-root>",
+      "cwd": ".",
       "env": {}
     }
   }

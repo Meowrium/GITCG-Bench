@@ -1,0 +1,14 @@
+{
+  "schema": "recovery-general-turns/1",
+  "approvedAt": "2026-11-27T04:30:00.000Z",
+  "approvedBy": "user",
+  "key": "author|mimo-v2.6-flash|v4.0|general|2",
+  "scope": "failed-unit-only",
+  "turns": 8,
+  "attempts": 3,
+  "seedPolicy": "same-attempt-seed-sequence",
+  "parentConfig": "experiments/nesy-fm-v2-turn8-20261127/main/tournament.json",
+  "parentConfigSha256": "79dec67e5b6d05153cff5a600ba2bd2756c5cc1d92a4db4f8fa3ed74fed7bce0",
+  "planPath": "output/nesy-fm-v2-turn8-main-r2-20261126/plans/mimo-v2.6-flash/v4.0/general.2.r0.json",
+  "note": "Supplemental recovery only: General 4 to 8 turns for the failed MiMo deck-2 unit. Main configuration and all completed units remain unchanged. This is not uniform-budget primary evidence."
+}

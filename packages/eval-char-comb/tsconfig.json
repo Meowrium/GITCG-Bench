@@ -2,9 +2,13 @@
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ESNext"],
+    "types": ["node"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "customConditions": ["bun"],
+    "customConditions": ["development"],
+    /* 测试写 `from "bun:test"` 但实际跑在 vitest 上（仓内已禁 bun），
+       与根 vitest.config.ts 的 alias 同一条映射 */
+    "paths": { "bun:test": ["../../node_modules/vitest"] },
     "useDefineForClassFields": true,
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,

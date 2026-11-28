@@ -1,0 +1,42 @@
+{
+  "experiment": "option-seq-ab-qm-20260930",
+  "model": {
+    "name": "qm",
+    "baseUrl": "https://llm-ybbsgxztsxp2pt8v.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    "model": "qwen3.8-max-0902",
+    "apiKeyEnv": "QWEN_API_KEY",
+    "maxTokens": 128000,
+    "reflectMaxTokens": 128000
+  },
+  "decks": [
+    {
+      "label": "d0",
+      "code": "FZDhyUANABBB0WENCGFgOIYNCaBx9DAPE0AB9jMQE4ExCFcTC7HwO78YDKFAisQQDLAA"
+    },
+    {
+      "label": "d1",
+      "code": "ATCQ4x0OGECw5FkPBQCR8JIPGUAg9JcPCWBw9r0YE6FhijYZDGGQlskQFrFwC90RDjAA"
+    },
+    {
+      "label": "d7",
+      "code": "AZBR2RgNFrCw8lEPCUBw9JcPE1AR9jEQFTFxO1cTGbExDJMQDMFgDcYQDNGgEMoRDQAA"
+    }
+  ],
+  "reflectGens": [
+    "r1"
+  ],
+  "reflectArms": [
+    "on"
+  ],
+  "batchGens": [
+    "r0"
+  ],
+  "evidenceGames": 8,
+  "arenaGames": 16,
+  "arenaCandidates": [
+    "off-r0",
+    "on-r0",
+    "on-r1"
+  ],
+  "gameVersion": "v6.6.0"
+}

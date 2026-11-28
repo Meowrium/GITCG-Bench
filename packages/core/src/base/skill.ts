@@ -66,6 +66,7 @@ import type { IDetailLogger } from "../log";
 import { optionalConsole } from "../console";
 import type { CustomEvent } from "./custom_event";
 import { getRaw, NoReactiveSymbol } from "../builder/context/reactive";
+import { registerLogSerializer } from "../serialization";
 import type { PlainCharacterState } from "../builder/context/utils";
 import type { AppliableDamageType } from "../builder/type";
 import type { MoveEntityM, RemoveEntityM } from "./mutation";
@@ -1573,3 +1574,36 @@ export function stringifyDamageInfo(damage: DamageInfo | HealInfo): string {
     return result;
   }
 }
+
+/**
+ * 为「会进入落盘日志」的事件参数类注册日志序列化器（见 `../serialization`）。
+ *
+ * 字段白名单，而不是整对象 dump——两个必须剔除的体积/语义陷阱：
+ * - `EventArg.onTimeState`：构造时对整局状态做的浅拷贝（plain 且可枚举），
+ *   若一并序列化会让日志体积 +45.8%；
+ * - `EventArg._currentSkillInfo`：私有且可能已过期。
+ *
+ * `damageInfo` / `reactionInfo` 本身是 plain 对象（其中的 `source` / `via` /
+ * `target` 等状态节点与技能定义由 `serializeImpl` 的后续分派处理）。
+ *
+ * `serializeImpl` 以**原实例**为 store key，因此同一个事件对象同时出现在
+ * `pushPhaseDamageLog.damageEvent` 与 `players[w].phaseDamageLog[]` 时只序列化一次。
+ */
+export function registerEventArgLogSerializers(): void {
+  registerLogSerializer<DamageOrHealEventArg<DamageInfo | HealInfo>>(
+    DamageOrHealEventArg,
+    (e) => ({
+      sourceWho: e.sourceWho,
+      targetWho: e.targetWho,
+      enabledLunarReactions: [...e.enabledLunarReactions],
+      option: e.option,
+      damageInfo: e.damageInfo,
+      // 显式剔除：onTimeState（整局状态浅拷贝）、_currentSkillInfo（私有）
+    }),
+  );
+  registerLogSerializer<ReactionEventArg>(ReactionEventArg, (e) => ({
+    reactionInfo: e.reactionInfo,
+  }));
+}
+
+registerEventArgLogSerializers();

@@ -752,3 +752,115 @@ function flipSide(side: 0 | 1): 0 | 1 {
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max)
 }
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━ Hidden-info estimator 支撑（§18.3 P3） ━━━━━━━━━━━━━━━━━━━━━━━━
+
+/**
+ * 基于静态先验（实体定义 + tags）的卡牌类别判定，供 hidden-info-estimator
+ * 作为数据驱动分类器注入。返回 `null` 表示该 defId 不是已知卡牌实体
+ * （调用方应回退到 id 前缀规则）。
+ */
+export function classifyCardCategoryFromStaticPriors(
+  definitionId: number,
+): "event" | "equipment" | "support" | "food" | "resonance" | null {
+  const prior = STATIC_PRIOR_BY_DEFINITION_ID.get(definitionId)
+  if (!prior) {
+    return null
+  }
+  const tags = new Set(prior.static_effect_tags)
+  // 仅对手牌中可能出现的卡牌实体分类（eventCard/equipment/support）；
+  // 召唤物/状态等不可能出现在手牌中，按未知处理。
+  const isCard =
+    tags.has("card:event") || tags.has("card:equipment") || tags.has("card:support")
+  if (!isCard) {
+    return null
+  }
+  if (tags.has("tag:food")) {
+    return "food"
+  }
+  if (tags.has("tag:resonance")) {
+    return "resonance"
+  }
+  if (tags.has("card:equipment")) {
+    return "equipment"
+  }
+  if (tags.has("card:support")) {
+    return "support"
+  }
+  return "event"
+}
+
+export interface KeyResponseCardDefinitionIds {
+  healCards: number[]
+  diceFixCards: number[]
+  swapCards: number[]
+  burstEnableCards: number[]
+}
+
+let cachedKeyResponseCards: KeyResponseCardDefinitionIds | null = null
+
+/**
+ * 策展的「直接授予能量」卡牌（burst_enable_like 回应桶）。
+ *
+ * 这些卡在 DSL 里经 `.gainEnergy(...)` 立即给角色充能（静态先验的标签体系
+ * 无法从闭包中提取该语义，故显式策展）：
+ * - 331402 交织之雷（元素共鸣：出战角色 +1 能量）
+ * - 332005 本大爷还没有输！（队友倒下后充能）
+ * - 332008 星天之兆 / 332009 白垩之术（事件直充）
+ * - 322011 田铁嘴 / 322012 刘苏（盟友充能）
+ *
+ * 装备类 gainEnergy（圣遗物/武器）是被动充能坡道，不构成「本回合爆发使能」，
+ * 有意不收。
+ */
+const CURATED_BURST_ENABLE_CARD_IDS = [331402, 332005, 332008, 332009, 322011, 322012]
+
+/**
+ * 从静态先验推导四类「关键回应牌」definition id 集合（rl-implementation-spec
+ * §18.3 P3 的 expected_response_buckets 输入）：
+ * - heal_like：治疗类（food 等 `heal_now`）
+ * - dice_fix_like：改骰/产骰（`effect:diceFix` / `effect:diceGeneration`）
+ * - swap_like：快速换人回应（`effect:tempoSwitch` / `effect:triggerOnSwitch` / `effect:setFastAction`）
+ * - burst_enable_like：充能类（`energy_gain` / `effect:energyGain` ∪ 策展直充卡）
+ */
+export function buildKeyResponseCardDefinitionIds(): KeyResponseCardDefinitionIds {
+  if (cachedKeyResponseCards) {
+    return cachedKeyResponseCards
+  }
+  const healCards: number[] = []
+  const diceFixCards: number[] = []
+  const swapCards: number[] = []
+  const burstEnableCards = new Set<number>(CURATED_BURST_ENABLE_CARD_IDS)
+  for (const [id, prior] of STATIC_PRIOR_BY_DEFINITION_ID) {
+    const tags = prior.static_effect_tags
+    const isCard =
+      tags.includes("card:event") ||
+      tags.includes("card:equipment") ||
+      tags.includes("card:support")
+    if (!isCard) {
+      continue
+    }
+    if (tags.includes("heal_now")) {
+      healCards.push(id)
+    }
+    if (tags.includes("effect:diceFix") || tags.includes("effect:diceGeneration")) {
+      diceFixCards.push(id)
+    }
+    if (
+      tags.includes("effect:tempoSwitch") ||
+      tags.includes("effect:triggerOnSwitch") ||
+      tags.includes("effect:setFastAction")
+    ) {
+      swapCards.push(id)
+    }
+    if (tags.includes("energy_gain") || tags.includes("effect:energyGain")) {
+      burstEnableCards.add(id)
+    }
+  }
+  cachedKeyResponseCards = {
+    healCards,
+    diceFixCards,
+    swapCards,
+    burstEnableCards: [...burstEnableCards],
+  }
+  return cachedKeyResponseCards
+}

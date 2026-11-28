@@ -12,9 +12,9 @@
 当前 `gi-agent` 的学习链路被两条死结锁住：
 
 1. **奖励信号稀疏**：终局 win/loss 经过几十个动作传播回 decision point，logistic regression / GBDT 无法分离「这一步好」和「队友这一步好」。
-2. **特征工程不可持续**：`feature-extractor.ts`、`gi-ml-policy.ts`、`character-profiles`、`temporal-profiles`、`card-effect-hints.generated.ts` 全部依赖人工 / 脚本维护的语义标签，每次版本更迭都要审一遍。
+2. **特征工程不可持续**：`feature-extractor.ts`、`gi-ml-policy.ts`、`character-profiles`、`temporal-profiles`、`card-effect-hints.generated.ts` 全部依赖人工 / 脚本维护的含义标签，每次版本更迭都要审一遍。
 
-V30 的核心判断是：**`packages/data` 的 builder DSL 是结构化语义 ground truth；`packages/core` 的 `ActionPreviewer` 是无成本 forward model。** 这两件本地基建合起来，可以把原本需要 LLM 标注 + SSL pretraining + world-model learning 才能解决的问题降级成纯工程任务。剩余真正需要学的部分只有两件：state encoder 怎么把变长 entity 集合压成 dense vector，以及隐藏信息下的搜索策略。
+V30 的核心判断是：**`packages/data` 的 builder DSL 是结构化含义 ground truth；`packages/core` 的 `ActionPreviewer` 是无成本 forward model。** 这两件本地基建合起来，可以把原本需要 LLM 标注 + SSL pretraining + world-model learning 才能解决的问题降级成纯工程任务。剩余真正需要学的部分只有两件：state encoder 怎么把变长 entity 集合压成 dense vector，以及隐藏信息下的搜索策略。
 
 V30 全流程分五个阶段，**阶段 1 + 阶段 2 是纯增量、不破坏任何现有 pipeline 的两周改动**，可独立验收。阶段 3-5 是更深远的架构演进。
 
@@ -71,7 +71,7 @@ V30 全流程分五个阶段，**阶段 1 + 阶段 2 是纯增量、不破坏任
 
 ### 2.2 现状盘点
 
-- 已有 `packages/gi-agent/scripts/generate-card-hints.ts` 用文本正则扫卡牌注释，输出 `card-effect-hints.generated.ts`，只识别 `draw1 / heal1 / diceGen1 / damage1 / equip / summonPlace / food` 七个粗类。这是 V30 fingerprint 的**前身**，但语义粒度远远不够。
+- 已有 `packages/gi-agent/scripts/generate-card-hints.ts` 用文本正则扫卡牌注释，输出 `card-effect-hints.generated.ts`，只识别 `draw1 / heal1 / diceGen1 / damage1 / equip / summonPlace / food` 七个粗类。这是 V30 fingerprint 的**前身**，但含义粒度远远不够。
 - 引擎内部的 builder DSL（`packages/core/src/builder/{card,character,skill,entity,...}.ts`）已经把所有效果声明式组合，原生就是 AST。
 - `packages/gi-agent/src/runtime/policy/card-effect-hints.generated.ts` 是当前唯一消费者，被 `gi-ml-mcts-policy.ts` 引用。
 
@@ -145,7 +145,7 @@ export interface EntityFingerprint {
 直接 import `@gi-tcg/data` 的 character/card 模块，在 builder DSL 上挂一个 instrumentation hook。Builder 是 fluent API，可以在 `damage()`, `drawCards()`, `generateDice()`, `createSummon()`, `heal()`, `gainEnergy()`, `if().then().else()` 等关键方法上注册 spy，build 时收集所有调用。这一步在 V30 中称为 **passive AST capture**。
 
 - **优点**：完全静态、零运行时；单次执行 < 5s；不需要修改 `packages/core/src/builder/*` 的实现，只需要一层 wrapper。
-- **难点**：分支语义和动态参数不能完全求值。处理策略：
+- **难点**：分支含义和动态参数不能完全求值。处理策略：
   - 对 `if/elseif` 静态展开两条分支，输出 `has_branch: true` 同时记录 `branch_min` / `branch_max`。
   - 对动态参数（`(c) => c.damageValue + 1`）尝试常量求值；失败则降级为 `has_dynamic_amount: true`，由阶段 2 的 preview 通道兜底。
 
@@ -288,7 +288,7 @@ export interface PreviewMutationVector {
 
 #### KPI-A: Coverage（覆盖率）
 
-衡量 fingerprint + preview 是否真的覆盖了当前 runtime 决策中需要的语义。
+衡量 fingerprint + preview 是否真的覆盖了当前 runtime 决策中需要的含义。
 
 | 指标 | 目标值 | 测量方式 |
 |---|---|---|
@@ -348,7 +348,7 @@ V26 §11 已规定 benchmark 必须输出行为统计；阶段 2 的关键回归
 | `card-effect-hints.generated.ts` 等手维 artifact | 标记 deprecated |
 | 新增 builder API 时的 fingerprint 适配工作量 | < 1 小时 |
 
-**测试方式**：在阶段 2 完成后，故意 mock 一次「上线 5 张新卡」流程，记录从 PR 提出到 fingerprint + 训练流水线打通的实际工时。
+**测试方式**：在阶段 2 完成后，故意 mock 一次「上线 5 张新卡」流程，记录从 PR 提出到 fingerprint + 训练管线打通的实际工时。
 
 ### 4.2 单元 / 集成测试矩阵
 
@@ -393,7 +393,7 @@ V26 §11 已规定 benchmark 必须输出行为统计；阶段 2 的关键回归
 
 ### 5.1 目标
 
-把状态表示从「人工挑选的 80 维标量」升级为「让模型自己在 entity ID 上学语义」。这是从可解释 GBDT 走向稠密表征的关键一步，但**仅在阶段 1+2 KPI-B 显示信息增益但 KPI-D 受限于模型容量时启动**。
+把状态表示从「人工挑选的 80 维标量」升级为「让模型自己在 entity ID 上学出含义」。这是从可解释 GBDT 走向稠密表征的关键一步，但**仅在阶段 1+2 KPI-B 显示信息增益但 KPI-D 受限于模型容量时启动**。
 
 ### 5.2 输入构造
 
@@ -641,7 +641,7 @@ Week 13+ ────  阶段 5 AlphaZero 飞轮启动
 
 ## 12. 一句话总结
 
-> `packages/data` 的 builder DSL 让你免费拿到结构化语义指纹，`packages/core` 的 `ActionPreviewer` 让你免费拿到精确 forward model。V30 的本质是把这两件本地基建直接接到学习链路上，把「需要人写或 LLM 标注的特征」全部降级为「从基建里读出来或学出来」。阶段 1+2 在两周内可以跑出一个可独立验证的「特征工程是否真能被绕开」的实验答案，不必等阶段 3-5 的全部架构落地。
+> `packages/data` 的 builder DSL 让你免费拿到结构化含义指纹，`packages/core` 的 `ActionPreviewer` 让你免费拿到精确 forward model。V30 的本质是把这两件本地基建直接接到学习链路上，把「需要人写或 LLM 标注的特征」全部降级为「从基建里读出来或学出来」。阶段 1+2 在两周内可以跑出一个可独立验证的「特征工程是否真能被绕开」的实验答案，不必等阶段 3-5 的全部架构落地。
 
 ---
 
@@ -734,7 +734,7 @@ PreviewMutationVector 显式保留：
 阶段 2.B 完成后即可执行：
 - 用现有 `iterate` CLI 跑 baseline 权重 vs preview-augmented 权重的 A/B
 - 期望 logistic 验证集 accuracy +2 pp、benchmark WR +3 pp（阈值见 §4.1）
-- 失败回退：保留 fingerprint artifact 给阶段 3 用，weights 回退基线
+- 失败回退：保留 fingerprint artifact 给阶段 3 用，weights 回退参照值
 
 ### 13.7 复现命令
 
@@ -764,7 +764,7 @@ src/runtime/policy/
 └── evaluator-policy.test.ts              # 新增 211 行  6 tests
 ```
 
-合计 **~580 新增行（含测试 344 行），13 个新单元测试全通过，零现有代码语义变更**。
+合计 **~580 新增行（含测试 344 行），13 个新单元测试全通过，零现有代码行为变更**。
 
 ### 14.2 LogisticCalibrator 扩展 API
 
@@ -999,7 +999,7 @@ bun test \
 
 ---
 
-## 16. 阶段 2.E 收尾 + KPI-B 实测可行性评估
+## 16. 阶段 2.E 最后阶段 + KPI-B 实测可行性评估
 
 ### 16.1 self-play CLI flag 接入完成
 
@@ -1221,11 +1221,11 @@ runtime detection priority:
 
 ### 17.2 Windows 操作步骤
 
-**前置**：仓库已在 <repo-root> 上 `pnpm install` 过，node_modules 已含 win32 esbuild + better-sqlite3 prebuild。
+**前置**：本仓库已 `pnpm install` 过，node_modules 已含 win32 esbuild + better-sqlite3 prebuild。
 
 ```powershell
 # 1. 切回 Windows PowerShell（不要在 WSL 里跑）
-cd <repo-root>\packages\gi-agent
+cd packages/gi-agent
 
 # 2. 验证 better-sqlite3 native binding 可用
 node -e "const D = require('better-sqlite3'); const db = new D(':memory:'); db.exec('CREATE TABLE t (x)'); console.log('better-sqlite3 OK')"
@@ -1414,7 +1414,7 @@ DatabaseCtor = requireFromHere("better-sqlite3")
 ### 18.6 下一步（待 Windows 重跑）
 
 ```powershell
-cd <repo-root>\packages\gi-agent
+cd packages/gi-agent
 
 # 删除带 bug 的旧 sqlite
 rm examples\output\v30-kpib\samples.sqlite
@@ -1470,7 +1470,7 @@ ext 让 log-loss 下降这件事**统计极显著**（98% 概率），但效应�
 
 > KPI-B 模糊（loss 显著下降但 acc 持平或微降）→ **阶段 3 encoder 是明确触发条件**
 
-完美命中此分支：
+完美匹配此分支：
 - Loss 方向显著（P=0.978）
 - Accuracy 方向不显著（P=0.076）
 - ext 独立有边际信号（+2.23pp 单独 vs 常数）
@@ -1481,8 +1481,8 @@ ext 让 log-loss 下降这件事**统计极显著**（98% 概率），但效应�
 把同一份 PreviewData 做更细的扁平拆分（按伤害类型 / 反应族 / entity 创建类型），对浅层模型而言信息量已经被 `summarizePreview` 聚合过的 13 维标量基本覆盖。**ext schema 的"宽度"不是问题，问题是表征"深度"**：
 
 - 当前 ext 通道告诉模型"这步打了 5 点冰伤"
-- 但模型看不见"打的是已附着水元素的对面 hp=4 角色 + 我没有元素共鸣 + 这是这回合最后能量"这种**情境化语义**
-- 这类语义需要 ID embedding + DeepSets pooling 才能学到（V30 §5）
+- 但模型看不见"打的是已附着水元素的对面 hp=4 角色 + 我没有元素共鸣 + 这是这回合最后能量"这种**情境化含义**
+- 这类含义需要 ID embedding + DeepSets pooling 才能学到（V30 §5）
 
 阶段 3 必要性已用实测数据证明，不是理论推断。
 
@@ -1601,7 +1601,7 @@ packages/gi-ml/python/gitcg_ml/
 └── train_v30_encoder.py         # 580 行  DeepSets + 7 embedding tables + dueling V/A head
 ```
 
-合计 **~2300 新增行（含 ~410 行测试，~580 行 Python，~30 行配置）**。零现有代码语义变更。
+合计 **~2300 新增行（含 ~410 行测试，~580 行 Python，~30 行配置）**。零现有代码行为变更。
 
 ### 20.3 架构与 V30 §5 的对照
 
@@ -1641,7 +1641,7 @@ V30 §5.4 提出 TD(λ) on V(s) + A(s,a) baseline subtraction。本次实现采�
 执行序列（已在 Windows native + better-sqlite3 验证）：
 
 ```powershell
-cd <repo-root>\packages\gi-agent
+cd packages/gi-agent
 
 # 1. 自对弈 + 状态观察
 pnpm run self-play examples/configs/self-play.v30-encoder-smoke.json `
@@ -1724,7 +1724,7 @@ V30 §10 把阶段 3 划为 Week 5-7（实现）+ Week 8（验收 + α 调参）
 ### 20.9 复现命令汇总
 
 ```powershell
-cd <repo-root>\packages\gi-agent
+cd packages/gi-agent
 
 # 阶段 1 + 2 + 3 全部测试 (175 个，5 个失败为预存项 vs V30 无关)
 pnpm exec vitest run
@@ -1920,7 +1920,7 @@ V30 §5.6 第 2 项 EV ≥ 0.4 实质上是**阶段 4 启动前的 V head 健康
 
 V30 §5.6 原文未做此切分，事后看应该划清。
 
-#### 当前 EV 仍可作为阶段 4 前置基线
+#### 当前 EV 仍可作为阶段 4 前置参照值
 
 阶段 4 ISMCTS 实施后再跑一次本测试：
 
@@ -1948,11 +1948,11 @@ V30 §5.6 原文未做此切分，事后看应该划清。
 
 ---
 
-## 22. α-mix KPI-D 实测与阶段 3 收尾（2026-06-19 续二）
+## 22. α-mix KPI-D 实测与阶段 3 最后阶段（2026-06-19 续二）
 
 ### 22.1 NeuralEvaluatorPolicy α-mix 评分
 
-阶段 3 的运行时产出物是 `NeuralEvaluatorPolicy`（V30 §5.5 共存设计）：在 `EvaluatorPolicy`（logistic + heuristic 基线）之上，把 encoder 的 per-candidate Q 经 sigmoid 归一化后，以相对优势叠加：
+阶段 3 的运行时产出物是 `NeuralEvaluatorPolicy`（V30 §5.5 共存设计）：在 `EvaluatorPolicy`（logistic + heuristic 参照实现）之上，把 encoder 的 per-candidate Q 经 sigmoid 归一化后，以相对优势叠加：
 
 ```
 winProb_i  = sigmoid(Q_i)                       # encoder 每个候选的胜率估计
@@ -2039,7 +2039,7 @@ encoder 对 moyou/hongniu 大幅获益，对 shuiba/leilang 反而干扰。说�
 | best-checkpoint 即时持久化 | 同上 | 训练中断不丢工作 |
 | 每 epoch 增量 report | 同上 | 中途可诊断 |
 | 温度缩放诊断 | `gi-ml/python/gitcg_ml/calibrate_v30_encoder.py` | 确认 logit 天然校准（T*=1.014） |
-| V(s) EV 评估 | `gi-ml/python/gitcg_ml/evaluate_v30_v_head.py` | 阶段 4 前置基线工具 |
+| V(s) EV 评估 | `gi-ml/python/gitcg_ml/evaluate_v30_v_head.py` | 阶段 4 前置参照值工具 |
 | DataLake mkdir 父目录 | `db/data-lake.ts` | 消除误导性 JSON fallback |
 | 进程级并行 benchmark | `scripts/v30_parallel_benchmark.ts` | 绕过 worker_threads + tsx 不兼容，4× 加速 |
 | KPI-B verdict / α-bidir summarize / latency | `scripts/v30_*.ts` | 验收自动化 |

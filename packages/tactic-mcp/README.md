@@ -55,8 +55,15 @@ Error envelope:
 
 ## Build And Test
 
+在本目录（`packages/tactic-mcp`）执行：
+
 ```bash
-bun run --filter @gi-tcg/tactic-mcp check
-bun run --filter @gi-tcg/tactic-mcp test
-bun run --filter @gi-tcg/tactic-mcp build
+pnpm check
+pnpm test
+pnpm build
 ```
+
+## 包内文档
+
+- [plan-tactic.md](./plan-tactic.md) — Tactic MCP 运行时验证与工具桩计划
+- [plan-tactic-search-v2.md](./plan-tactic-search-v2.md) — 基于模拟的组合博弈挖掘系统开发计划书

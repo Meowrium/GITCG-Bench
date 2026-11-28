@@ -134,6 +134,53 @@ describe("MCTS Engine", () => {
     expect(result.action?.type).toBe("end") // only end is affordable
   })
 
+  test("temperature selectBest is reproducible with a seeded rng", () => {
+    const root = {
+      children: [
+        { visits: 1, action: { type: "a" } },
+        { visits: 1, action: { type: "b" } },
+      ],
+    }
+    const pick = (rng: () => number) => {
+      const engine = new MctsEngine(
+        () => [],
+        () => 0,
+        () => ({ actions: [], engineIndices: [] }),
+        { temperature: 1, rng },
+      )
+      return (engine as unknown as {
+        selectBest: (root: unknown, indices: number[]) => { engineIndex: number | null }
+      }).selectBest(root, [10, 20]).engineIndex
+    }
+    expect(pick(() => 0)).toBe(10)
+    expect(pick(() => 0.999)).toBe(20)
+  })
+
+  test("same MctsConfig.seed ⇒ same search action (temperature > 0)", () => {
+    const selfSnap = mockSnap(
+      [{ hp: 10, energy: 0, aura: 3 }],
+      [3, 3, 3, 8, 8, 8, 8, 8],
+    )
+    const oppSnap = mockSnap(
+      [{ hp: 6, energy: 0, aura: 0 }],
+      [1, 1, 1, 1, 1, 1, 1, 1],
+    )
+    const generate = createActionGenerator(simpleActions)
+    const run = (seed: number) => {
+      const engine = new MctsEngine(
+        createPolicyPrior(() => 1),
+        heuristicValueFn,
+        generate,
+        { iterations: 40, maxDepth: 3, temperature: 3, seed },
+      )
+      return engine.searchFromSnapshots(selfSnap, oppSnap)
+    }
+    const a = run(20261104)
+    const b = run(20261104)
+    expect(a.action?.type).toBe(b.action?.type)
+    expect(a.engineIndex).toBe(b.engineIndex)
+  })
+
   test("prefers winning move over neutral", () => {
     // Opponent at 2 HP, our skill deals 3 damage = win
     const selfSnap = mockSnap(

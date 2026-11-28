@@ -261,4 +261,58 @@ describe("loadPortfolioWithValidation", () => {
       expect(portfolio.singles[0].label).toBe("hongniu")
     })
   })
+
+  it("single 规则的 insertBefore 在 general 中无精确匹配 → 警告（不阻断）", async () => {
+    await withTempDir(async (dir) => {
+      const single = {
+        ...singlePlan(),
+        rules: [
+          {
+            priority: 1,
+            insertBefore: "global:999",
+            when: [],
+            then: { action_case: "declareEnd" as const },
+            reason: "missing anchor",
+          },
+        ],
+      }
+      writeFixtures(dir, manifest([{ opponentDeckCode: DECK1, label: "hongniu", planRef: "single.json" }]), generalPlan(), single)
+      const { portfolio, warnings } = await loadPortfolioWithValidation(join(dir, "portfolio.json"))
+      expect(warnings.some((w) => w.includes('insertBefore "global:999"'))).toBe(true)
+      expect(portfolio.singles).toHaveLength(1)
+    })
+  })
+
+  it("V2 single 规则的 insertBefore 支持 intent:<id>:<p>：匹配 general intent 无警告，缺失则警告", async () => {
+    await withTempDir(async (dir) => {
+      const genV2 = {
+        ...generalPlan(),
+        version: "GamePlanV2" as const,
+        intents: [{
+          id: "setup_oz",
+          entry_priority: 1,
+          entry_when: [],
+          rules: [{ priority: 5, when: [], then: { action_case: "declareEnd" as const }, reason: "end" }],
+          edges: [],
+        }],
+      } as unknown as GamePlanV1
+      const singleOk = {
+        ...singlePlan(),
+        version: "GamePlanV2" as const,
+        rules: [{ priority: 1, insertBefore: "intent:setup_oz:5", when: [], then: { action_case: "declareEnd" as const }, reason: "ok" }],
+        intents: [],
+      } as unknown as GamePlanV1
+      writeFixtures(dir, manifest([{ opponentDeckCode: DECK1, label: "hongniu", planRef: "single.json" }]), genV2, singleOk)
+      const ok = await loadPortfolioWithValidation(join(dir, "portfolio.json"))
+      expect(ok.warnings.some((w) => w.includes("insertBefore"))).toBe(false)
+
+      const singleMiss = {
+        ...singleOk,
+        rules: [{ priority: 1, insertBefore: "intent:setup_oz:99", when: [], then: { action_case: "declareEnd" as const }, reason: "miss" }],
+      } as unknown as GamePlanV1
+      writeFixtures(dir, manifest([{ opponentDeckCode: DECK1, label: "hongniu", planRef: "single.json" }]), genV2, singleMiss)
+      const miss = await loadPortfolioWithValidation(join(dir, "portfolio.json"))
+      expect(miss.warnings.some((w) => w.includes('insertBefore "intent:setup_oz:99"'))).toBe(true)
+    })
+  })
 })

@@ -1,0 +1,144 @@
+{
+  "schema": "route-strength-replicates/1",
+  "experimentId": "route-opening-probe-real-fixed-20261103",
+  "outputRoot": "output/route-opening-probe-real-fixed-20261103",
+  "recovery": {
+    "schema": "route-strength-recovery/1",
+    "unitId": "A.on.k1.r1",
+    "planFile": "output/route-audit-repair-20261101/real-smoke/attempt-1/revised.json",
+    "planSha256": "94d22e32d538ca092b26568fe7a09027771046f24a68da00e40b40aad7253a81",
+    "evidenceDir": "output/route-strength-replicates-20261028/units/A.on.k1.r1/evidence/attempt-1",
+    "expectedPlanId": "e51ce6374ba5",
+    "expectedParentPlanId": "dd4e7337bba8"
+  },
+  "openingProbe": {
+    "enabled": true,
+    "sections": [
+      "chooseActive"
+    ],
+    "maxCandidates": 2,
+    "games": 16,
+    "traceSignatures": "lean"
+  },
+  "model": "deepseek-flash",
+  "modelEnv": {
+    "apiKeyEnv": "DEEPSEEK_API_KEY",
+    "baseUrlEnv": "DEEPSEEK_URL",
+    "fallbackBaseUrl": "https://api.deepseek.com"
+  },
+  "gameVersion": "v4.8.0",
+  "evidenceMode": "engine-only",
+  "turns": 7,
+  "temperature": 0.2,
+  "moduleBudget": 12,
+  "perTurnModules": 4,
+  "maxPatchOps": 8,
+  "maxTokens": 384000,
+  "strengthGate": "off",
+  "alternateFirstPlayer": true,
+  "seatPairs": false,
+  "traceSignatures": "lean",
+  "battleConcurrency": 3,
+  "generations": [
+    1,
+    2,
+    3
+  ],
+  "replicates": [
+    1,
+    2,
+    3
+  ],
+  "arms": [
+    "on"
+  ],
+  "decks": [
+    {
+      "id": "A",
+      "label": "chongyun-zhaoyou-abyss",
+      "deckCode": "FZDhyUANABBB0WENCGFgOIYNCaBx9DAPE0AB9jMQE4ExCFcTC7HwO78YDKFAisQQDLAA",
+      "r0Plan": "output/portfolio-lineage-20261026/portfolio/plans/general.r0.json",
+      "r0PlanId": "dd4e7337bba8"
+    }
+  ],
+  "opponents": [
+    {
+      "id": "O1",
+      "label": "火赛",
+      "planFile": "output/tournament-48-flash/plans/deepseek-flash/v4.8/general.1.r0.json",
+      "planId": "af4c6f14aaac",
+      "deckCode": "ATCQ4x0OGECw5FkPBQCR8JIPGUAg9JcPCWBw9r0YE6FhijYZDGGQlskQFrFwC90RDjAA",
+      "sha256": "75d6eb9cc33ef29c3a2f555ec85e2ef44d7e41c99c07e251c072513433b1011b"
+    },
+    {
+      "id": "O2",
+      "label": "蟹赛",
+      "planFile": "output/tournament-48-flash/plans/deepseek-flash/v4.8/general.2.r0.json",
+      "planId": "aa68cb9b0aad",
+      "deckCode": "E2HxNl8MAUDQxFkMFpAhyWIOCTBw45wOCUDA5J0PCUDR9DQPC2Bg9rYYC6HQC70QE7AA",
+      "sha256": "e236cc65df2bbdc20afeead7a4a47245a835d988796fb89cfc40d2b74a0d14d4"
+    },
+    {
+      "id": "O3",
+      "label": "水凝",
+      "planFile": "output/tournament-48-flash/plans/deepseek-flash/v4.8/general.5.r0.json",
+      "planId": "a3ae39a9eac0",
+      "deckCode": "AECQySoMAJGgOkYOBxDQ4pwOCSDA9J0PCUDR9jQPE2BA+bYPC5FgEb0RFUGATcQUDNAA",
+      "sha256": "4625742e2232a4f3e1a1a99106dc215538090d60735b65f8754f7f210c89282e"
+    }
+  ],
+  "evidenceGames": 8,
+  "heldoutGamesPerOpponent": 100,
+  "seeds": {
+    "evidenceBase": {
+      "A": 901000
+    },
+    "reflectBase": {
+      "A": {
+        "k1": 920101,
+        "k2": 930101,
+        "k3": 940101
+      }
+    },
+    "heldoutBase": {
+      "A": {
+        "O1": 950000,
+        "O2": 950100,
+        "O3": 950200
+      }
+    }
+  },
+  "budget": {
+    "sessions": 9,
+    "retrySessions": 0,
+    "sessionsHardCap": 9,
+    "games": 2764,
+    "retryGames": 0,
+    "gamesHardCap": 3000,
+    "maxResponsesPerReflect": 7,
+    "plannedResponses": 62,
+    "responsesHardCap": 63,
+    "tokenWarning": 4032000,
+    "tokenHighWarning": 5040000,
+    "openingProbeGamesHardCap": 256
+  },
+  "trace": {
+    "evidenceIndices": [
+      0,
+      1
+    ],
+    "heldoutIndices": [
+      0,
+      14,
+      28,
+      42,
+      57,
+      71,
+      85,
+      99
+    ],
+    "diskWarningBytes": 6871947674,
+    "optionalArchiveCapBytes": 4294967296,
+    "experimentHardCapBytes": 8589934592
+  }
+}

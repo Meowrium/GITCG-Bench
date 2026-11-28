@@ -282,14 +282,19 @@ export class StateMutator {
     notifyOpt?: Omit<NotifyOption, "mutations">,
   ) {
     if (this._mutationsToBeNotified.length > 0) {
+      // 追加式合并（见下）后，这些「尚未 notify」的积攒变异会被随后
+      // 这一次 notify 一并发出，不再是静默丢弃。此处仅作为异常时序的提示。
       optionalConsole?.warn?.("Resetting state with pending mutations not notified");
       optionalConsole?.warn?.(this._mutationsToBeNotified);
       optionalConsole?.trace?.();
       // debugger;
     }
     this._state = newState;
-    this._mutationsToBeNotified = [...withMutations.stateMutations];
-    this._mutationsToBePause = [...withMutations.stateMutations];
+    // 追加而非覆盖：`withMutations.stateMutations` 是本次内联技能新产生的变异，
+    // 而两个队列里可能还积攒着「上次 notify / pause 之后、本次内联技能之前」的
+    // 变异。覆盖会让这些变异从通知流与 `log[k].e` 中永久消失（丢失事件流）。
+    this._mutationsToBeNotified.push(...withMutations.stateMutations);
+    this._mutationsToBePause.push(...withMutations.stateMutations);
     this.notify({
       ...notifyOpt,
       mutations: withMutations.exposedMutations,

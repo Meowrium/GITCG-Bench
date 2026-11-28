@@ -37,7 +37,6 @@ export default defineConfig({
     cardImagesPlugin(),
     uiAssetsPlugin(),
     viteStaticCopy({
-      watch: null,
       silent: true,
       targets: [
         {

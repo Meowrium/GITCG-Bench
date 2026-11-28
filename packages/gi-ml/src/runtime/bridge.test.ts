@@ -14,6 +14,9 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import { expect, test } from "vitest"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
 import { GiMlRuntimeBridge, fromArtifactAndBank } from "./bridge.js"
 import type { MlConceptBank, MlDecisionPoint } from "../contracts/index.js"
 import type { SlotLinearRankerArtifact } from "../ranker/index.js"
@@ -140,17 +143,68 @@ test("GiMlRuntimeBridge filters unsupported concepts and ranks with bank-backed 
   expect(result.ranked_actions[0]?.candidate_id).toBe("c2")
 })
 
+// Fixtures are written into a fresh temp directory instead of reading
+// pre-generated artifacts from packages/gi-ml/output/ — the repo does not ship
+// those, and `GiMlRuntimeBridge.load` must be covered against files it can
+// actually own. Paths are built with node:path (NOT `new URL(...).pathname`,
+// which yields a POSIX-rooted `/D:/...` on Windows that `path.resolve` then
+// re-prefixes into a bogus `D:\D:\...`).
 test("GiMlRuntimeBridge.load reads concept bank and artifact from files", async () => {
-  const artifactPath = new URL("../../output/ranker-artifact.smoke.json", import.meta.url).pathname
-  const bankPath = new URL("../../output/concept-bank.smoke.json", import.meta.url).pathname
+  const dir = await mkdtemp(join(tmpdir(), "gi-ml-bridge-load-"))
+  try {
+    const bank: MlConceptBank = {
+      bank_version: "bank_fixture_v1",
+      created_at: "2026-03-22T00:00:00.000Z",
+      compatibility: {
+        feature_version: "feature_fixture_v1",
+      },
+      concepts: [
+        {
+          concept_id: "concept:fixture-burst-window",
+          name: "fixture-burst-window",
+          scope: "state",
+          description: "fixture concept loaded from disk",
+          evidence_refs: ["bank:fixture"],
+          status: "validated",
+        },
+      ],
+    }
+    const artifact: SlotLinearRankerArtifact = {
+      artifact_type: "slot_linear_ranker.v1",
+      artifact_version: "artifact_fixture_v1",
+      created_at: "2026-03-22T00:00:00.000Z",
+      compatibility: {
+        runtime_digest_version: "digest_fixture_v1",
+      },
+      config: {
+        action_case_bias: {
+          declareEnd: -0.25,
+          useSkill: 0.25,
+        },
+      },
+    }
 
-  const bridge = await GiMlRuntimeBridge.load({
-    conceptBankPath: bankPath,
-    rankerArtifactPath: artifactPath,
-  })
+    const bankPath = join(dir, "concept-bank.fixture.json")
+    const artifactPath = join(dir, "ranker-artifact.fixture.json")
+    await writeFile(bankPath, JSON.stringify(bank), "utf8")
+    await writeFile(artifactPath, JSON.stringify(artifact), "utf8")
 
-  expect(bridge.manifest.artifact_version).toBeDefined()
-  expect(bridge.manifest.concept_bank_version).toBeDefined()
+    const bridge = await GiMlRuntimeBridge.load({
+      conceptBankPath: bankPath,
+      rankerArtifactPath: artifactPath,
+    })
+
+    expect(bridge.manifest).toMatchObject({
+      artifact_version: "artifact_fixture_v1",
+      concept_bank_version: "bank_fixture_v1",
+      ranker_model_ref: "slot_linear_ranker.v1",
+    })
+    expect(bridge.conceptBank?.concepts.map((concept) => concept.concept_id)).toEqual([
+      "concept:fixture-burst-window",
+    ])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 test("GiMlRuntimeBridge predicts observation value when a value artifact is attached", () => {
@@ -266,6 +320,14 @@ test("GiMlRuntimeBridge predicts observation value when a value artifact is atta
       summon_pressure: 0,
       action_economy_ratio: 1,
       elemental_application_map: {},
+      self_temporal_setup_saturation: 0,
+      self_ready_to_cash_option_count: 0,
+      self_blocked_synergy_option_count: 0,
+      self_available_deferred_option_count: 0,
+      opp_temporal_setup_saturation: 0,
+      opp_ready_to_cash_option_count: 0,
+      opp_blocked_synergy_option_count: 0,
+      opp_available_deferred_option_count: 0,
     },
   })
 

@@ -18,9 +18,9 @@ import type {
   MlConceptBank,
   MlCompatibilityInfo,
   MlDecisionPoint,
+  ObservationV1,
   SlotValue,
 } from "../contracts/index.js"
-import type { ModelObservationV1 } from "./types.js"
 import { buildObservationValueFeatureSlots } from "../datasets/rl-value.js"
 import { readJsonFile } from "../io/index.js"
 import {
@@ -157,11 +157,11 @@ export class GiMlRuntimeBridge {
     }
   }
 
-  predictObservationValue(observation: ModelObservationV1): RuntimeValueResult | null {
+  predictObservationValue(observation: ObservationV1): RuntimeValueResult | null {
     if (!this.valueArtifact) {
       return null
     }
-    const featureSlots = buildObservationValueFeatureSlots(observation as any)
+    const featureSlots = buildObservationValueFeatureSlots(observation)
     const predictedValue = predictValueSample(this.valueArtifact, {
       sample_id: observation.point.decision_point_id,
       source: "self_play",

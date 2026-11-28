@@ -8,7 +8,7 @@
  */
 
 import type { DamageType, DiceType, Reaction } from "@gi-tcg/typings";
-import type { CharacterTag } from "@gi-tcg/core/builder";
+import type { CharacterTag } from "@gi-tcg/core";
 
 // ═══════════════════════════════════════════════════════════
 //  Phase A: Character Output Profile

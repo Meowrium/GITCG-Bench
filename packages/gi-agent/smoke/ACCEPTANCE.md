@@ -1,10 +1,10 @@
-# WP1 锦标赛管线 — 冒烟验收记录（Mock LLM，全管线）
+# WP1 锦标赛管线 — 基本可用性检查验收记录（Mock LLM，全管线）
 
-> 日期：2026-09-05。依据：`docs/plans/2026-09-05-impl-spec-1-tournament.md` §4/§6。
+> 日期：2026-09-05。依据：`docs/records/archived/feature/2026-09-05-impl-spec-1-tournament.md` §4/§6。
 > 方式：本地零依赖 Mock LLM server（node:http）替代真实模型；引擎对局为**真实计算**（plan:batch）。
 > 结论：**验收项 1–10 全部通过**；过程中发现并修复 3 个管线 bug（见 §3），另记录 2 个未修观察项（§4）。
 
-## 0. 冒烟配置与环境
+## 0. 基本可用性检查配置与环境
 
 - 配置：M=4（mock-a/b/c/d）× E=1（v6.3 → `gameVersion v6.3.0`）× D=2（v6.3 usageRate top-2，
   数据源 `packages/benchmark/tree-bench/summoners-decks/6.3.json`：`FqHByvwM…`（芙宁娜/蚀灭的源焰之主/阿佩普的绿洲守望者）
@@ -33,14 +33,14 @@
 | 9 | 定标 | ✅ | 见 §2（局/秒、单局目录体积） |
 | 10 | 干净续跑 | ✅ | `status`：author 32 单元 / evolve 8 / battle 112 批 / analyze 4 视角 / 可跑未跑批 0 / 失败清单：无 / 建议下一步：export → analyze；重复执行 author（1.7s，零子进程零 LLM 调用）、evolve（零调用）、battle（`无待跑批`）、export（输出与首跑逐字节一致）均 no-op，exit 0 |
 
-**附**：gi-agent vitest 全量回归 `492 passed / 2 failed`（与基线一致；2 个失败为 `src/evaluation/benchmark/cli-config.test.ts` 的环境性 ENOENT——缺 `output/generated-rl-004/*.generated.json` 预生成产物，与本管线无关）。
+**附**：gi-agent vitest 全量回归 `492 passed / 2 failed`（与参照读数一致；2 个失败为 `src/evaluation/benchmark/cli-config.test.ts` 的环境性 ENOENT——缺 `output/generated-rl-004/*.generated.json` 预生成产物，与本管线无关）。
 
 ## 2. 定标数据（验收 9）
 
 | 指标 | 数值 |
 |---|---|
 | 引擎单局耗时（plan:batch 实测 avg，30 局批） | ≈ **1.46 s/局**（单批 wall 47.4s / 30 局 ≈ **0.63 局/秒**，含批进程启动；批内并发 4） |
-| 全量冒烟对局 | 112 批 × 30 局 = **3360 局真实引擎对局**，battle 总耗时 ≈ 93 min（≈0.60 局/秒，批间串行） |
+| 全量基本可用性检查对局 | 112 批 × 30 局 = **3360 局真实引擎对局**，battle 总耗时 ≈ 93 min（≈0.60 局/秒，批间串行） |
 | 单局目录体积（含 state log） | ≈ **1.15 MB**（其中 `game_state_log.json` ≈ 187 KB） |
 | 单局目录体积（不含 state log） | ≈ **0.87 MB**（2 份 plan_trace.json ≈ 450 KB/份） |
 | run-001 总体积 | ≈ 3.9 GB（plans/portfolios/battles/evidence/results/ratings/plots/configs） |
@@ -58,14 +58,14 @@
 
 ### B-3（致命）battle 的版本钉扎断言对 **portfolio manifest** 而非其 general 计划树
 - 现象：`assertTreeVersion(portfolioManifestPath(…))` 读的是 `portfolio.json`（无 `context.gameVersion` 字段）→ 首个批必报 `未声明 context.gameVersion` fail-fast，battle 永远跑不起来。
-- 修复：新增 `portfolioGeneralTreePath(manifestPath)`（读 `manifest.generalPlan` 解析出 general 树路径），断言目标改为该树；报错同样含两版本名（验收 3 即按修复后语义验证）。
+- 修复：新增 `portfolioGeneralTreePath(manifestPath)`（读 `manifest.generalPlan` 解析出 general 树路径），断言目标改为该树；报错同样含两版本名（验收 3 即按修复后的行为验证）。
 
 ## 4. 观察项（未修，建议上游跟进）
 
 - **O-1 state log 抽样退化为批粒度**：`sampleStateLogs` 用 `perGame.seed`（= seedBase+i 连续 30 个）做 `(seed%10000)/10000 < rate` 判定 → seedBase 落点决定**整批 30 局全保留或全删除**（单批内不会混合）。聚合比例仍 ≈10%（本跑 17.3%，链批全量另计），但方差大；若要逐局 10% 应改用对 seed 的散列值判定。
 - **O-2 失败摘要首行非根因**：`finishWithFailureCheck` 打印 `f.error.split("\n")[0]`，而 `recordFailure` 存的是输出尾部 10 行——首行常是 `plan:author` 的 banner 而非真正的错误行（state.json 的完整 error 字段里含根因，功能不受影响，仅控制台摘要误导）。
 
-## 5. 冒烟产物
+## 5. 基本可用性检查产物
 
 - 主跑（M=4 全管线）：`packages/gi-agent/output/tournament-smoke-mock/run-001/`（≈3.9 GB）
   - `tournament.resolved.json` / `state.json`（author 32 + evolve 8 + battle 112 + analyze 4，0 失败）

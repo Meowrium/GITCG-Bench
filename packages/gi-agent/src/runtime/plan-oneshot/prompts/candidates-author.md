@@ -1,6 +1,6 @@
 # Candidate drafting mode (enabled this round)
 
-You will draft **{{CANDIDATE_COUNT}} route candidates in this single conversation**, one per round. The candidates you have already produced stay in the conversation above as assistant messages, so you can see their full JSON; in each round produce **only the current round's candidate** and make it **explicitly different** from every earlier candidate along the route dimensions below. A reviewer then picks one to adopt based on the anchor-layer argument, and the rest are kept as "替代路线参考" (alternative route reference) for reflection.
+You will draft **{{CANDIDATE_COUNT}} route candidates in this single conversation**, one per round. The candidates you have already produced stay in the conversation above as assistant messages, so you can see their full JSON; in each round produce **only the current round's candidate** and make it **explicitly different** from every earlier candidate along the route dimensions below. A reviewer then picks one to adopt based on the anchor-layer argument, and the rest are kept, under the "# Alternative routes" section, as alternative-route reference for reflection.
 
 # Output format (strict JSON, output nothing else)
 
@@ -10,6 +10,8 @@ You will draft **{{CANDIDATE_COUNT}} route candidates in this single conversatio
   "plan": { ...complete GamePlanV1 (schema and closed field set in the system prompt)... }
 }
 ```
+
+- Every payload must also carry a top-level `mechanisms` key: a JSON array listing exactly the axes this candidate changes, chosen from the closed set opening/rules/phases/selectCard/values/budget/roles/fallback (for example `["opening","rules"]`); never an object, and never an axis you did not change.
 
 # Route differentiation discipline
 

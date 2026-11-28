@@ -36,6 +36,8 @@ powershell -ExecutionPolicy Bypass -File packages/mcp/scripts/apply-standalone-p
 
 #### 步骤 1.5：手动方式（仅在无可用补丁时）
 
+> 注意：本节引用的 `initMCP` / `setupGameIntegration` API 已从 `@gi-tcg/mcp` 移除，内容已过时，仅作历史参考；现役集成方式见 [README.md](./README.md) 的「基本集成示例」。
+
 将 `packages/standalone/src/StandaloneParent.tsx` 替换为 MCP 集成版本：
 
 ```typescript
@@ -76,7 +78,7 @@ const createGame = (state?: GameState) => {
 
 ```bash
 cd packages/standalone
-bun run dev
+pnpm dev
 ```
 
 #### 步骤 2.5：构建卡牌索引（建议）
@@ -85,8 +87,8 @@ bun run dev
 
 ```bash
 cd packages/mcp
-bun run build
-bun run build:card-index
+pnpm build
+pnpm build:card-index
 ```
 
 这样 AI 在调用卡牌相关工具时能拿到标准 `definitionId + 名称 + 效果 + contentHash`。
@@ -96,13 +98,14 @@ bun run build:card-index
 1. 打开 Cherry Studio 设置 → MCP 服务器
 2. 添加新配置：
    - **名称**: `genius-invokation`
-   - **命令**: `bun`
+   - **命令**: `pnpm`
    - **参数**: 
      ```
-     run
-     <repo-root>/packages/mcp/cherry-studio-mcp.ts
+     -C
+     packages/mcp
+     standalone
      ```
-   - **工作目录**: `<repo-root>`
+   - **工作目录**: `.`（仓库根目录）
 3. 保存并启用
 
 #### 步骤 4：开始对局
@@ -120,7 +123,7 @@ bun run build:card-index
 
 ```bash
 cd packages/mcp
-bun run examples/start-game.ts
+pnpm exec gnx examples/start-game.ts
 ```
 
 #### 步骤 2：在 Cherry Studio 中配置 MCP
@@ -178,8 +181,8 @@ bun run examples/start-game.ts
 ## 故障排除
 
 ### MCP 服务器无法启动
-- 检查 Bun 是否已安装：`bun --version`
-- 确保依赖已安装：`bun install`
+- 检查 Node.js 是否已安装：`node --version`（要求 `^26.1.0`）
+- 确保依赖已安装：在仓库根目录执行 `pnpm install`
 - 检查路径是否正确
 
 ### AI 无法连接到 MCP

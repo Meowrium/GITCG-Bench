@@ -34,6 +34,10 @@
  *
  * Dependency direction: core → data → agent. This file only imports core/typings
  * and never mutates `packages/core` (V30 §9 invariant 1/2).
+ *
+ * `decide` 的返回值**必须**是合法动作集合内的整数下标；负数、越界、非整数
+ * （含 NaN）一律显式失败（{@link InvalidDecisionIndexError}），绝不改选
+ * `actions[0]` 冒充成功。共享的续推政策见 {@link declareEndDecide}。
  */
 
 import {
@@ -57,6 +61,58 @@ export type DecideActionFn = (
   who: 0 | 1,
   actions: ActionInfoWithModification[],
 ) => number
+
+/**
+ * `decide` 返回值是否为合法动作集合内的整数下标。
+ *
+ * `Number.isInteger` 一并排除 `NaN` / `±Infinity` / 小数 / 非数值运行时返回值
+ * （`decide` 的类型声明是 `number`，但闭包可能算错）。
+ */
+export function isValidDecisionIndex(index: number, legalActionCount: number): boolean {
+  return Number.isInteger(index) && index >= 0 && index < legalActionCount
+}
+
+/**
+ * `decide` 返回了不可用的动作下标（负数 / 越界 / 非整数 / 非数值）。
+ *
+ * 旧实现 `if (idx < 0 || idx >= actions.length) idx = 0` 会把"算错下标"静默改选
+ * 首项，并照样 `actionsApplied++` —— 即用一个假成功掩盖调用方错误。本错误取代
+ * 该行为：转移立即中止、不计入 `actionsApplied`，并把下标与合法集合长度带出来。
+ */
+export class InvalidDecisionIndexError extends Error {
+  /** 做出无效决定的玩家侧。 */
+  readonly playerWho: 0 | 1
+  /** `decide` 实际返回的值（原样保留；可能是 NaN / 小数 / 越界整数）。 */
+  readonly actionIndex: number
+  /** 该决策点的合法动作集合长度（`actions.length`）。 */
+  readonly legalActionCount: number
+
+  constructor(playerWho: 0 | 1, actionIndex: number, legalActionCount: number) {
+    super(
+      `decide returned invalid action index ${String(actionIndex)} for a legal action slate of length ${String(legalActionCount)} ` +
+      `(player ${String(playerWho)}); refusing to fall back to actions[0]`,
+    )
+    this.name = "InvalidDecisionIndexError"
+    this.playerWho = playerWho
+    this.actionIndex = actionIndex
+    this.legalActionCount = legalActionCount
+  }
+}
+
+/**
+ * 共享续推政策（所有参照 + ISMCTS rollout 共用）：合法集合里有 `declareEnd` 就
+ * 结束自己的回合，否则取合法表首项。
+ *
+ * 这是 `mcts/ismcts.ts` 的 `defaultDeclareEndDecide` 与
+ * `evaluation/search-behavior/values.ts` 的 `declareEndContinuationPolicy` 的
+ * **唯一实现**（两处原先各有一份逐字复制）；行为与它们完全一致，供 t3 直接替换。
+ * 空集合（`actions.length === 0`）返回 0，与两份旧实现一致；该返回值随后会被
+ * `runEngineActions` 的下标校验拒绝，不会被当成"选了首项"。
+ */
+export const declareEndDecide: DecideActionFn = (_state, _who, actions) => {
+  const index = actions.findIndex((action) => action.type === "declareEnd")
+  return index >= 0 ? index : 0
+}
 
 export interface EngineStepResult {
   /** Resulting state at the next pause / decision point / terminal. */
@@ -118,6 +174,8 @@ export async function runEngineActions(
   let terminated = false
   let winner: 0 | 1 | null = null
   let shouldStop = false
+  /** 非空 = decide 返回了无效下标；start() 展开后抛结构化错误（数组用于跨闭包记录）。 */
+  const decisionFailures: { playerWho: 0 | 1; actionIndex: number; legalActionCount: number }[] = []
 
   const game = new Game(state)
 
@@ -161,8 +219,16 @@ export async function runEngineActions(
             return rpcResp("action", { chosenActionIndex: 0, usedDice: [] })
           }
           const actions = validIdx.map((i) => full[i])
-          let idx = decide(game.state, playerWho, actions)
-          if (idx < 0 || idx >= actions.length) idx = 0
+          const idx = decide(game.state, playerWho, actions)
+          if (!isValidDecisionIndex(idx, actions.length)) {
+            // 绝不改选 actions[0]：那会把"算错下标"记成"选了首项"的假成功。
+            // 记录失败 → 终止引擎（响应与 stop 路径一样不会被消费）→ start() 展开后抛错，
+            // 由调用方按真实失败处理（ISMCTS 记 transitionErrors、values/beam 转诊断）。
+            decisionFailures.push({ playerWho, actionIndex: idx, legalActionCount: actions.length })
+            shouldStop = true
+            game.terminate()
+            return rpcResp("action", { chosenActionIndex: 0, usedDice: [] })
+          }
           const chosen = actions[idx]
           const engineIdx = validIdx[idx]
           const usedDice = autoSelectDice(game.state.players[playerWho].dice, chosen)
@@ -228,6 +294,15 @@ export async function runEngineActions(
   if (finalState.phase === "gameEnd") {
     terminated = true
     winner = finalState.winner
+  }
+
+  const [decisionFailure] = decisionFailures
+  if (decisionFailure !== undefined) {
+    throw new InvalidDecisionIndexError(
+      decisionFailure.playerWho,
+      decisionFailure.actionIndex,
+      decisionFailure.legalActionCount,
+    )
   }
 
   return { state: finalState, terminated, winner, actionsApplied }

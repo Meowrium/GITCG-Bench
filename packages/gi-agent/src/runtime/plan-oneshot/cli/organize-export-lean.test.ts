@@ -187,7 +187,7 @@ describe("organize-export lean run 端到端", () => {
 
       // fullDigest 局面摘要不因 lean 降级（action 行仍带 round digests，无解析失败标记）
       const digest = await readFile(join(leanPack, "fullDigest.txt"), "utf-8")
-      expect(digest).not.toContain("(state 解析失败)")
+      expect(digest).not.toContain("(state parse failed)")
       expect(digest).toContain("round1")
     } finally {
       await rm(fullRunDir, { recursive: true, force: true })

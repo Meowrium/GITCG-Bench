@@ -1,8 +1,20 @@
-import { DEFAULT_ASSETS_MANAGER } from "@gi-tcg/assets-manager";
+import { DEFAULT_ASSETS_MANAGER, type AssetsManager } from "@gi-tcg/assets-manager";
 import type { AssetOption } from "../types";
 
+/**
+ * Manager used for names / card images / deck share codes inside the editor.
+ * Hosts that serve card images from somewhere else (e.g. the standalone
+ * simulator, which has a local `card_images` directory) override it with
+ * `configureAssetsManager`.
+ */
+let assetsManager: AssetsManager = DEFAULT_ASSETS_MANAGER;
+
+export function configureAssetsManager(manager: AssetsManager) {
+  assetsManager = manager;
+}
+
 export function getSafeName(id: number) {
-  return DEFAULT_ASSETS_MANAGER.getNameSync(id) ?? `未命名 #${id}`;
+  return assetsManager.getNameSync(id) ?? `未命名 #${id}`;
 }
 
 export function buildSearch(name: string, id: number) {
@@ -17,12 +29,12 @@ export function getImageUrl(
   definition: { id: number },
   mode: "card" | "icon" = "card",
 ) {
-  return DEFAULT_ASSETS_MANAGER.getImageUrlSync(definition.id, {
+  return assetsManager.getImageUrlSync(definition.id, {
     type: mode === "card" ? "cardFace" : "icon",
     thumbnail: mode === "icon",
   });
 }
 
 export function decodeDeckShareCode(code: string) {
-  return DEFAULT_ASSETS_MANAGER.decode(code.trim());
+  return assetsManager.decode(code.trim());
 }

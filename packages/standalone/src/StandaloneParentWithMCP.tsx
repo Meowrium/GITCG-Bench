@@ -28,7 +28,7 @@ import {
 import type { Action } from "@gi-tcg/typings";
 import { createClient, StandaloneChessboard } from "@gi-tcg/web-ui-core";
 import "@gi-tcg/web-ui-core/style.css";
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { DetailLogViewer } from "@gi-tcg/detail-log-viewer";
 import { DEFAULT_ASSETS_MANAGER, getNameSync } from "@gi-tcg/assets-manager";
 import { AIClientPlayerIO, GameStateListener } from "@gi-tcg/mcp";
@@ -41,6 +41,18 @@ import {
   McpActionEffectTracker,
   type ActionEffectV1,
 } from "./mcpActionEffects";
+import { ReplayNav } from "./ReplayNav";
+import { ReplayFrameBuilder } from "./replayFrames";
+import {
+  collectPlayerLabels,
+  playerLabel,
+  promptPlayerLabels,
+} from "./playerLabels";
+import {
+  collectDecisions,
+  type AiDecisionMark,
+  type StandaloneLogEntry,
+} from "./replayDecisions";
 
 type AiDecisionLog = {
   who: 0 | 1;
@@ -71,25 +83,19 @@ const formatAiCommand = (
         : [];
       const action = actions[chosenActionIndex];
       if (!action) return `执行动作 #${chosenActionIndex + 1}`;
-      const actionType = action.action?.$case;
-      switch (actionType) {
+      const act = action.action;
+      switch (act?.$case) {
         case "useSkill": {
-          const name =
-            getNameSync(action.action.value.skillDefinitionId) ??
-            `技能${action.action.value.skillDefinitionId}`;
-          return `使用技能「${name}」`;
+          const id = act.value.skillDefinitionId;
+          return `使用技能「${getNameSync("CHS", id) ?? `技能${id}`}」`;
         }
         case "playCard": {
-          const name =
-            getNameSync(action.action.value.cardDefinitionId) ??
-            `卡牌${action.action.value.cardDefinitionId}`;
-          return `打出「${name}」`;
+          const id = act.value.cardDefinitionId;
+          return `打出「${getNameSync("CHS", id) ?? `卡牌${id}`}」`;
         }
         case "switchActive": {
-          const name =
-            getNameSync(action.action.value.characterDefinitionId) ??
-            `角色${action.action.value.characterDefinitionId}`;
-          return `切换「${name}」`;
+          const id = act.value.characterDefinitionId;
+          return `切换「${getNameSync("CHS", id) ?? `角色${id}`}」`;
         }
         case "elementalTuning":
           return "元素调和";
@@ -118,12 +124,36 @@ const formatAiCommand = (
     case "selectCard": {
       const selectedDefinitionId = Number(record.selectedDefinitionId);
       const name =
-        getNameSync(selectedDefinitionId) ?? `卡牌${selectedDefinitionId}`;
+        getNameSync("CHS", selectedDefinitionId) ?? `卡牌${selectedDefinitionId}`;
       return `选择「${name}」`;
     }
     default:
       return method;
   }
+};
+
+/**
+ * 从一条「已应用」的 AI 命令提取决策记号：候选编号（`action` 类命令有，
+ * 与给 AI 看的「请选择操作编号」同一套 1 起编号）+ 人类可读文本。
+ */
+const buildDecisionMark = (
+  who: Who,
+  command: PendingBridgeCommand,
+  pendingRequest: unknown,
+): AiDecisionMark => {
+  const label = formatAiCommand(command.method, command.payload, pendingRequest);
+  let index: number | null = null;
+  if (command.method === "action") {
+    const record =
+      command.payload && typeof command.payload === "object"
+        ? (command.payload as Record<string, unknown>)
+        : {};
+    const chosen = Number(record.chosenActionIndex);
+    if (Number.isInteger(chosen) && chosen >= 0) {
+      index = chosen + 1;
+    }
+  }
+  return { who, index, label };
 };
 
 export interface StandaloneParentWithMCPProps {
@@ -213,6 +243,27 @@ type DeckInfoPlayer = {
   total_cards: number;
 };
 
+/**
+ * 观战馈流用的克隆：uiIo.notify 内部会经 oppController.mergeState 就地把
+ * state.player[opp] 补成对手的骰子与手牌，而同一个 notification 对象也交给了
+ * AI / MCP 桥 —— 必须克隆后再喂，否则桥接快照会被观战数据污染（等于泄漏对手手牌）。
+ */
+function cloneForSpectator<T extends { state?: unknown }>(notification: T): T {
+  if (notification.state === undefined) return { ...notification };
+  return { ...notification, state: structuredClone(notification.state) } as T;
+}
+
+/**
+ * 观战用的「对方棋盘信息」空壳：观战帧里双方数据已经在同一份 state 里（见
+ * replayFrames 的 exposeSpectatorState），这里只需要让棋盘走「对手棋盘」渲染
+ * 路径 —— 它才会把对方手牌按正面、连同骰子与技能一起画在同一块棋盘上。
+ */
+const SPECTATOR_OPP = {
+  initiativeSkills: [],
+  actionState: null,
+  viewType: "normal" as const,
+  selectCardCandidates: [],
+};
 const CHILD_WHO = 0;
 const MCP_SYNC_INTERVAL_MS = 1200;
 const MCP_COMMAND_POLL_INTERVAL_MS = 300;
@@ -294,17 +345,48 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
     cancelRpc: () => popupWindow()?.postMessage({ giTcg: "1.0", method: "cancelRpc" }),
   };
 
-  const [stateLog, setStateLog] = createSignal<GameStateLogEntry[]>([]);
+  const [stateLog, setStateLog] = createSignal<StandaloneLogEntry[]>([]);
+  /**
+   * 最近一次 AI 决策的记号。AI 提交命令后置位，之后产生的日志条目都会带上它；
+   * 轮到人类自己决策时清空（否则会把 AI 的编号错贴到人的操作上）。
+   */
+  let pendingDecision: AiDecisionMark | null = null;
   const [fromImport, setFromImport] = createSignal(false);
   const [viewingLogIndex, setViewingLogIndex] = createSignal<number>(-1);
   const [viewingWho, setViewingWho] = createSignal<Who>(1);
   const viewingState = (): GameStateLogEntry | undefined => stateLog()[viewingLogIndex()];
-  const enableLog = () => { setViewingWho(1); setViewingLogIndex(stateLog().length - 2); };
+  /** 每个视角一个帧构建器（换视角 / 切观战会整批重建，所以两侧各留一个）。 */
+  const frameBuilders: readonly ReplayFrameBuilder[] = [
+    new ReplayFrameBuilder(),
+    new ReplayFrameBuilder(),
+  ];
+  const frameFor = (who: 0 | 1) => {
+    const frames = frameBuilders[who].framesFor(stateLog(), who, spectating());
+    return frames[viewingLogIndex()] ?? null;
+  };
+  /**
+   * 观战模式：单块棋盘同时显示双方手牌与骰子。
+   * 用的是 core 两方曝光的并集（`replayFrames` 里合并），不是再摆一块棋盘。
+   */
+  const [spectating, setSpectating] = createSignal(false);
+  const enableLog = () => { setViewingWho(1); setViewingLogIndex(stateLog().length - 1); };
   const maxLogIndex = () => stateLog().length - (fromImport() ? 1 : 2);
 
   const exportLog = () => {
     const logs = serializeGameStateLog(stateLog());
-    const blob = new Blob([JSON.stringify({ ...logs, gv: props.version })], { type: "application/json" });
+    const blob = new Blob(
+      [
+        JSON.stringify({
+          ...logs,
+          gv: props.version,
+          // 决策记号随日志一起导出，重新导入回放时仍能看到双方各自的决策编号
+          decisions: collectDecisions(stateLog()),
+          // 双方「用的是哪棵决策树」的标签，一并带上（回放自带身份信息）
+          labels: collectPlayerLabels(),
+        }),
+      ],
+      { type: "application/json" },
+    );
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -320,8 +402,8 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
     (id) => DEFAULT_ASSETS_MANAGER.getNameSync(id) ?? null,
   );
   let bridgeDeckInfoCache: { players: [DeckInfoPlayer, DeckInfoPlayer] } | null = null;
-  let commandPollTimers: ReturnType<typeof setInterval>[] = [];
-  let snapshotSyncTimers: ReturnType<typeof setInterval>[] = [];
+  let commandPollTimers: number[] = [];
+  let snapshotSyncTimers: number[] = [];
   const createDeckInfoPlayer = (who: Who, deckCode: string): DeckInfoPlayer => {
     const deck = DEFAULT_ASSETS_MANAGER.decode(deckCode);
     const cardCounter = new Map<number, number>();
@@ -329,8 +411,8 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
     return {
       who,
       deck_code: deckCode,
-      characters: deck.characters.map((did) => ({ definition_id: did, name: getNameSync(did) ?? null })),
-      cards: [...cardCounter.entries()].map(([did, count]) => ({ definition_id: did, name: getNameSync(did) ?? null, count })),
+      characters: deck.characters.map((did) => ({ definition_id: did, name: getNameSync("CHS", did) ?? null })),
+      cards: [...cardCounter.entries()].map(([did, count]) => ({ definition_id: did, name: getNameSync("CHS", did) ?? null, count })),
       total_cards: deck.cards.length,
     };
   };
@@ -515,6 +597,9 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
       }
 
       const logText = formatAiCommand(command.method, command.payload, pendingRequestForLog);
+      // 记下这次决策的编号与文本：之后产生的日志条目都会带上它，回放里即可
+      // 看到「哪一方、按哪个候选编号、做了什么」。
+      pendingDecision = buildDecisionMark(who, command, pendingRequestForLog);
       setAiLogs((prev) => [...prev.slice(-19), { who, text: logText, time: Date.now() }]);
 
       stateListener.registerCommandExecution();
@@ -533,9 +618,15 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
   };
 
   const pause = async (state: GameState, mutations: unknown, canResume: boolean) => {
-    if (game !== null) setStateLog((logs) => [...logs, { state, canResume }]);
+    const typedMutations = Array.isArray(mutations) ? (mutations as Mutation[]) : [];
+    if (game !== null) {
+      // 保存增量：查看历史时用来还原「这一步发生了什么」，导出日志时也会带上。
+      // 同时把当前生效的 AI 决策记号贴在这一条上 —— 回放时即可看到
+      // 「这一步是哪一方按哪个候选编号决定的」。
+      const decision = pendingDecision ?? void 0;
+      setStateLog((logs) => [...logs, { state, canResume, mutations: typedMutations, decision }]);
+    }
     if (mcpEnabled()) {
-      const typedMutations = Array.isArray(mutations) ? (mutations as Mutation[]) : [];
       effectTracker.feed(typedMutations, canResume, state.phase, state.roundNumber, state.currentTurn);
       stateListener.onPause(state, typedMutations, canResume);
       const pendingEffects = effectTracker.takeSegments();
@@ -585,6 +676,10 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
     stateListener.reset();
 
     if (mcpEnabled()) {
+      // 观战：双方都是 AI 时人类只是观众，把 UI 客户端的 oppController 打开，
+      // 并把「另一方」（先手 P0）的通知喂进去 —— 单块棋盘因此同时显示双方手牌与
+      // 骰子。机制与对战平台观战完全一致（web-ui-core 的 OppChessboardController）。
+      const spectatorIo = bothAi() ? uiIo.oppController.open() : null;
       // Assign player IOs based on configuration
       for (const who of [0, 1] as Who[]) {
         const isAi = (who === 0 ? p0isAi() : p1isAi());
@@ -617,13 +712,29 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
             const origNotify = aiIo.notify.bind(aiIo);
             aiIo.notify = (notification) => {
               origNotify(notification);
-              uiIo.notify(notification);
+              uiIo.notify(cloneForSpectator(notification));
+            };
+          }
+          // 观战：后手的棋盘 + 先手的 oppController 馈流 = 双方可见
+          if (who === 0 && spectatorIo !== null) {
+            const origNotify = aiIo.notify.bind(aiIo);
+            aiIo.notify = (notification) => {
+              origNotify(notification);
+              spectatorIo.notify(cloneForSpectator(notification));
             };
           }
         } else {
           aiPlayerIos[who] = null;
           // Human player: use childIo for player 0 (popup), uiIo for player 1 (main)
-          currentGame.players[who].io = who === 0 ? childIo : uiIo;
+          const humanIo: CancellablePlayerIO = who === 0 ? childIo : uiIo;
+          // 人类自己决策：清掉上一条 AI 决策记号，别把 AI 的编号贴到人的操作上。
+          currentGame.players[who].io = {
+            ...humanIo,
+            rpc: async (...params) => {
+              pendingDecision = null;
+              return humanIo.rpc(...params);
+            },
+          };
         }
       }
     } else {
@@ -714,7 +825,9 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
 
     if (Array.isArray(props.logs)) {
       setStateLog(props.logs);
-      setViewingLogIndex(0);
+      // 与普通本地模拟保持一致：导入日志后先停在最后一刻，
+      // 需要从头看时用导航条的「⏮ 开局」一键回到开局。
+      setViewingLogIndex(props.logs.length - 1);
       setFromImport(true);
     } else {
       await startGame();
@@ -725,6 +838,7 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
     window.removeEventListener("message", childGiveUpHandler);
     for (const t of commandPollTimers) window.clearInterval(t);
     for (const t of snapshotSyncTimers) window.clearInterval(t);
+    uiIo.oppController.close();
     disconnectBridge().catch((e) => console.warn(e));
   });
 
@@ -738,33 +852,81 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
               <span class="title">后手方棋盘</span>
               <button disabled={stateLog().length <= 1} onClick={enableLog}>查看历史</button>
             </div>
-            <Chessboard autoHeight={bothAi() ? false : undefined} />
+            <Chessboard
+              autoHeight={bothAi() ? false : undefined}
+              spectatorMode={bothAi()}
+            />
           </>
         }
       >
-        {(state) => (
-          <>
-            <div class="title-row">
-              <span class="title">{viewingWho() ? "后" : "先"}手方棋盘（查看历史中）</span>
-              <Show when={viewingLogIndex() <= maxLogIndex() && state().canResume}>
-                <button onClick={resumeGame}>从此处继续</button>
+        {(state) => {
+          // 只有进入历史查看时才构建帧（增量：日志追加时只补算新条目）
+          const frame = createMemo(() => frameFor(viewingWho()));
+          return (
+            <>
+              <div class="title-row">
+                <span class="title">
+                  {spectating()
+                    ? "双方棋盘（观战中 · 查看历史中）"
+                    : `${viewingWho() ? "后" : "先"}手方棋盘（查看历史中）`}
+                </span>
+                <Show when={viewingLogIndex() <= maxLogIndex() && state().canResume}>
+                  <button onClick={resumeGame}>从此处继续</button>
+                </Show>
+                <button
+                  onClick={promptPlayerLabels}
+                  title="设置双方「用的是哪棵决策树」标签（显示在棋盘玩家名位置）"
+                >
+                  🏷 决策树标签
+                </button>
+              </div>
+              <ReplayNav
+                logs={stateLog()}
+                index={viewingLogIndex()}
+                onSeek={setViewingLogIndex}
+              >
+                <button
+                  classList={{ "replay-nav-toggle--on": spectating() }}
+                  onClick={() => setSpectating((value) => !value)}
+                  title="观战模式：单块棋盘同时显示双方手牌与骰子"
+                >
+                  👁 观战模式
+                </button>
+                <button
+                  onClick={() => setViewingWho((i) => (1 - i) as Who)}
+                  title={
+                    spectating()
+                      ? "切换棋盘朝向：把先手 / 后手换到下方（观战时双方信息都在同一块棋盘上）"
+                      : "切换查看先手 / 后手方的棋盘"
+                  }
+                >
+                  👁 切换玩家
+                </button>
+                <button disabled={fromImport()} onClick={() => setViewingLogIndex(-1)}>返回游戏</button>
+              </ReplayNav>
+              <Show when={frame()}>
+                {(current) => (
+                  <StandaloneChessboard
+                    class="grayscale"
+                    who={viewingWho()}
+                    state={current().state}
+                    previousState={current().previousState}
+                    mutations={current().mutations}
+                    history={current().history}
+                    assetsManager={LOCAL_ASSETS_MANAGER}
+                    autoHeight={bothAi() ? false : undefined}
+                    spectatorMode={spectating()}
+                    opp={spectating() ? SPECTATOR_OPP : null}
+                    myPlayerInfo={{ name: playerLabel(viewingWho()) }}
+                    oppPlayerInfo={{
+                      name: playerLabel(viewingWho() === 0 ? 1 : 0),
+                    }}
+                  />
+                )}
               </Show>
-              <button onClick={() => setViewingWho((i) => (1 - i) as Who)}>切换玩家</button>
-              <button disabled={viewingLogIndex() <= 0} onClick={() => setViewingLogIndex((i) => i - 1)}>后退一步</button>
-              <span>{viewingLogIndex() + 1} / {stateLog().length}</span>
-              <button disabled={viewingLogIndex() >= maxLogIndex()} onClick={() => setViewingLogIndex((i) => i + 1)}>前进一步</button>
-              <button disabled={fromImport()} onClick={() => setViewingLogIndex(-1)}>返回游戏</button>
-            </div>
-            <StandaloneChessboard
-              class="grayscale"
-              who={viewingWho()}
-              state={exposeState(viewingWho(), state().state)}
-              mutations={[]}
-              assetsManager={LOCAL_ASSETS_MANAGER}
-              autoHeight={bothAi() ? false : undefined}
-            />
-          </>
-        )}
+            </>
+          );
+        }}
       </Show>
       <button disabled={stateLog().length === 0} onClick={exportLog}>导出日志</button>
       <button onClick={showDetail}>显示细节</button>

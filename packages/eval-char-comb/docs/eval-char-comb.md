@@ -1,7 +1,7 @@
 # "输出节奏"方案 (thought-char-comb) 可行性评估与细化
 
 > 基于对 `@gi-tcg/core` 引擎架构、`@gi-tcg/data` 中 133 个角色实现、
-> 以及 plan-tactic-search-v2 模拟驱动方案的深度分析。
+> 以及 plan-tactic-search-v2 基于模拟的方案的深度分析。
 
 ---
 
@@ -82,7 +82,7 @@
 
 ### 1.4 缺少与 plan-v2 方案的关系定位
 
-**质疑**：原方案没有说明它与模拟驱动搜索（plan-v2）的关系：
+**质疑**：原方案没有说明它与基于模拟的搜索（plan-v2）的关系：
 - 是替代方案？→ 覆盖面不足
 - 是补充方案？→ 如何分工？
 - 是预过滤层？→ 如何对接？
@@ -474,7 +474,7 @@ interface DeckCompatibilityScore {
     burstAlignment: number;       // 三角色爆发周期对齐度
     outputContinuity: number;     // 每回合是否都有角色在输出
     mainDpsIdentified: boolean;   // 是否有明确的主C
-    supportCoverage: number;      // 辅助覆盖度（治疗/护盾/增伤）
+    supportCoverage: number;      // 辅助覆盖率（治疗/护盾/增伤）
   };
 
   // 综合评分

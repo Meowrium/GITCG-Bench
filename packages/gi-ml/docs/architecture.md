@@ -127,13 +127,13 @@ flowchart LR
 作用：
 
 - 保存已验证概念的版本化集合
-- 记录兼容性、废弃规则、验证摘要
+- 记录兼容性、概念停止使用的规则、验证摘要
 
 必须满足：
 
 - 可版本化
 - 可回滚
-- 可标记废弃
+- 可标记停止使用
 - 可被在线推理直接消费
 
 ### 4.6 Ranking Dataset Builder
@@ -211,7 +211,7 @@ flowchart LR
 - 候选动作稳定签名
 - branch-eval 组内偏好导出
 - combat-window 到 concept hypothesis 的桥接
-- tree 命中证据的标准化引用
+- tree 中匹配到的证据的标准化引用
 
 ## 8. Open Slots
 
@@ -227,4 +227,4 @@ flowchart LR
 
 补充候选方向：
 
-- 关于“将静态卡牌 / 技能效果编译为跨牌共享 meta priors”的方案，见 [static-effect-meta-priors.md](<repo-root>/packages/gi-ml/docs/static-effect-meta-priors.md)。
+- 关于“将静态卡牌 / 技能效果编译为跨牌共享 meta priors”的方案，见 [static-effect-meta-priors.md](static-effect-meta-priors.md)。

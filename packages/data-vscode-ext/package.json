@@ -3,7 +3,7 @@
   "private": true,
   "displayName": "Genius Invokation TCG Data Code Extension",
   "description": "Just add magical text decorations to @gi-tcg/data package's source",
-  "publisher": "Guyutongxue",
+  "publisher": "Meowrium",
   "version": "0.0.1",
   "engines": {
     "vscode": "^1.96.0"

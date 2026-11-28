@@ -1,0 +1,12 @@
+{
+  "planFile": "../../output/plan-oneshot/round18-mirror/plans/mm9-shuining.n1.json",
+  "opponent": {
+    "type": "nn"
+  },
+  "games": 10,
+  "seedBase": 20271901,
+  "concurrency": 2,
+  "alternateFirstPlayer": true,
+  "outDir": "../../output/plan-oneshot/round18-mirror/games/nn-mm9-shuining",
+  "opponentDeckCode": "ABDQ4SoOACCQ4noPB0Cg9J0PCWDQ+cIPDNAg/sYQDKFgC8kQDLGQDtEQDeEQD9oQDvAA"
+}

@@ -17,7 +17,7 @@ src/
 │   ├── build/      # 构建 concept bank、ranker、value artifact
 │   ├── evaluate/   # 评估 ranker / value artifact
 │   ├── export/     # 数据集与概念候选导出
-│   ├── pipeline/   # 多步流水线（warm-start、formal-train、iterative）
+│   ├── pipeline/   # 多步管线（warm-start、formal-train、iterative）
 │   └── query/      # rank-dataset-query、merge-ranking、nonlinear-comparison
 ├── concept-bank/        # bank 构建 + JSON repository + merge
 ├── concept-discovery/   # branch-eval / combat-window / combo / static-effect-seed 概念发现
@@ -44,11 +44,11 @@ python/
 | `export:static-effect-seed-concepts` | 静态效果种子概念 | `cli/export/` |
 | `merge:ranking-datasets` | 合并多份 ranking 数据集 | `cli/query/` |
 | `build:concept-bank` / `build:discovered-concept-bank` | 单路 / 多路概念库 | `cli/build/` |
-| `build:slot-linear-ranker` / `build:gbdt-value` | 基线 artifact | `cli/build/` |
+| `build:slot-linear-ranker` / `build:gbdt-value` | 参照实现 artifact | `cli/build/` |
 | `evaluate:slot-linear-ranker` / `evaluate:rl-value-artifact` | 离线评估 | `cli/evaluate/` |
 | `rank:dataset-query` | 单 query 离线排序结果 | `cli/query/` |
 | `compare:nonlinear` | 非线性对比 | `cli/query/` |
-| `pipeline:rl-warm-start{,-bundle}` / `pipeline:rl-value-warm-start` / `pipeline:rl-formal-train` / `pipeline:branch-eval-baseline` / `pipeline:iterative` | 多步流水线 | `cli/pipeline/` |
+| `pipeline:rl-warm-start{,-bundle}` / `pipeline:rl-value-warm-start` / `pipeline:rl-formal-train` / `pipeline:branch-eval-baseline` / `pipeline:iterative` | 多步管线 | `cli/pipeline/` |
 
 Python 训练入口：
 
@@ -95,4 +95,4 @@ Python 训练入口：
 - [docs/data-contracts.md](./docs/data-contracts.md) — query_id / candidate_id / concept_id / bank_version 契约
 - [docs/roadmap.md](./docs/roadmap.md) — 从契约到 concept bottleneck 集成的分阶段路线
 - [docs/static-effect-meta-priors.md](./docs/static-effect-meta-priors.md) — 静态效果 → meta priors / concept seeds 方案
-- 上层框架：[../gitcg-theory/framework.md](../gitcg-theory/framework.md)、[../gitcg-theory/rl-implementation-spec.md](../gitcg-theory/rl-implementation-spec.md)
+- 上层框架：[../gitcg-theory/framework.md](../gitcg-theory/gi-tcg/framework/framework.md)、[../gitcg-theory/rl-implementation-spec.md](../gitcg-theory/gi-tcg/framework/rl-implementation-spec.md)

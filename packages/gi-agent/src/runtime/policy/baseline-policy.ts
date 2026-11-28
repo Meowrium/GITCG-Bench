@@ -38,6 +38,7 @@ import {
 import { matchReactionChainTemplates } from "./reaction-chain-templates.js"
 import type { GamePhaseKind } from "./game-plan.js"
 import { matchAnyPattern } from "../plan/pattern-matcher.js"
+import { mulberry32 } from "../io/seeded-rng.js"
 import {
   computeThreatBonus,
   computePrimaryMatchBonus,
@@ -217,22 +218,51 @@ export interface BaselinePolicyOptions extends Partial<HeuristicProfile> {
   explorationStrategy?: "greedy" | "softmax" | "ucb" | "thompson";
   /** UCB exploration constant. Higher = more exploration. Default 0.5. */
   ucbC?: number;
+  /**
+   * Deterministic seed for `temperatureSample` and fallback `candidate_id`
+   * generation. Omitted ⇒ `Math.random()` (legacy non-reproducible mode; not
+   * part of the seeded contract). Explicit seed ⇒ same seed, same draws.
+   */
+  policySeed?: number;
+  /** Explicit RNG; takes precedence over `policySeed`. Omitted ⇒ legacy `Math.random()`. */
+  rng?: () => number;
 }
 
+type ResolvedBaselinePolicyOptions =
+  Required<Omit<BaselinePolicyOptions, "policySeed" | "rng">>
+  & Pick<BaselinePolicyOptions, "policySeed" | "rng">;
+
 export class BaselinePolicy {
-  protected readonly options: Required<BaselinePolicyOptions>;
+  protected readonly options: ResolvedBaselinePolicyOptions;
+  /**
+   * Policy-side RNG. Seeded via `policySeed` / `rng` / `setPolicySeed`; the
+   * default is `Math.random` so existing unseeded callers keep old behavior.
+   */
+  protected random: () => number;
   protected actionVisitCounts = new Map<string, number>();
   protected totalActionCount = 0;
 
   constructor(options: BaselinePolicyOptions = {}) {
-    const defaults: Required<BaselinePolicyOptions> = {
+    const defaults: ResolvedBaselinePolicyOptions = {
       ...DEFAULT_PROFILE,
       temperature: 0,
       adaptiveProfile: false,
       explorationStrategy: (options.temperature != null && options.temperature > 0) ? "softmax" : "greedy",
       ucbC: 0.5,
+      policySeed: options.policySeed,
+      rng: options.rng,
     };
     this.options = { ...defaults, ...options };
+    this.random = options.rng
+      ?? (options.policySeed !== undefined ? mulberry32(options.policySeed) : Math.random);
+  }
+
+  /**
+   * Inject/replace the policy RNG from a derived seed. `PolicyPlayerIO` calls
+   * this with `derivedSeeds.policy[side]` when a seed manifest is supplied.
+   */
+  setPolicySeed(seed: number): void {
+    this.random = mulberry32(seed)
   }
 
   choose(digest: PolicyTurnDigest, context?: PolicyDecisionContext): PolicyDecision {
@@ -349,7 +379,7 @@ export class BaselinePolicy {
     const maxScore = ranked[0].finalScore  // already sorted desc
     const exps = ranked.map((r) => Math.exp((r.finalScore - maxScore) / T))
     const sum = exps.reduce((a, b) => a + b, 0)
-    let r = Math.random() * sum
+    let r = this.random() * sum
     for (let i = 0; i < ranked.length; i++) {
       r -= exps[i]
       if (r <= 0) return ranked[i]
@@ -392,7 +422,7 @@ export class BaselinePolicy {
     }
 
     const actionCase = String(candidate.action_case ?? "unknown");
-    const candidateId = String(candidate.candidate_id ?? `candidate_${Math.random().toString(36).slice(2)}`);
+    const candidateId = String(candidate.candidate_id ?? `candidate_${this.random().toString(36).slice(2)}`);
     const reasons: string[] = [];
 
     const damage = safeNumber(candidate.damage_estimate);

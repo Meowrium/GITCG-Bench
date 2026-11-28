@@ -122,7 +122,7 @@ ${cards}
 ${cardDetails}${entitySection}${generatedHandCardSection}${dslSection}
 摘要:
 - 元素分布: ${formatCounts(context.summary.elementCounts)}
-- 装备/事件/支援: ${context.summary.equipmentCount}/${context.summary.eventCount}/${context.summary.supportCount}
+- 装备/事件/支援: ${context.summary.equipmentCount}/${context.summary.eventCount}/${context.summary.supportCount}${context.summary.unknownCount > 0 ? `（另有未知类别 ${context.summary.unknownCount} 张：${context.unmappedCardIds.join("、")}）` : ""}
 - 天赋牌数量: ${context.summary.talentCount}
 - 共鸣牌数量: ${context.summary.resonanceCount}
 - 重复关键牌: ${context.summary.cardFrequencies

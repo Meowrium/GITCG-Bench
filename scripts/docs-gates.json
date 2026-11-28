@@ -1,0 +1,728 @@
+{
+  "fingerprint": {
+    "scan": "prose-only: 排除 ``` 围栏块 ``` 与 `行内代码`",
+    "files": [
+      "AGENTS.md",
+      "CLAUDE.md",
+      "docs/AGENTS.md",
+      "packages/*/AGENTS.md"
+    ],
+    "forbid": [
+      {
+        "id": "date-stamp",
+        "pattern": "20\\d\\d-\\d\\d-\\d\\d",
+        "why": "常驻指令只写当前状态；历史归记录层"
+      },
+      {
+        "id": "measured-narration",
+        "pattern": "实测",
+        "why": "读数走查归记录层/口径文档"
+      },
+      {
+        "id": "section-ref",
+        "pattern": "§\\s*\\d",
+        "why": "跨文档引用用相对链接，不用节号"
+      },
+      {
+        "id": "evidence-path",
+        "pattern": "output/",
+        "why": "常驻指令不承载证据路径"
+      }
+    ],
+    "exempt": []
+  },
+  "alias": {
+    "path": "CLAUDE.md",
+    "noH2": true,
+    "why": "CLAUDE.md 是 AGENTS.md 的别名，不得承载独立内容"
+  },
+  "shape": {
+    "globs": [
+      "docs/contracts/*.md",
+      "packages/gi-agent/docs/*.md"
+    ],
+    "thresholds": {
+      "maxSectionEff": 2500,
+      "maxH2": 40
+    },
+    "frozen": {
+      "packages/gi-agent/docs/oracle-free-harness-metrics.md": {
+        "maxSectionEff": 7062.5,
+        "h2": 34
+      },
+      "packages/gi-agent/docs/v26-hidden-constraints-validation-plan.md": {
+        "maxSectionEff": 198.7,
+        "h2": 58
+      },
+      "packages/gi-agent/docs/v27-transition-constraints-formalization.md": {
+        "maxSectionEff": 243.7,
+        "h2": 98
+      },
+      "packages/gi-agent/docs/v28-answers-to-prompt.md": {
+        "maxSectionEff": 1617.8,
+        "h2": 100
+      },
+      "packages/gi-agent/docs/v29-transition-scoring-deep-dive.md": {
+        "maxSectionEff": 683.7,
+        "h2": 53
+      },
+      "packages/gi-agent/docs/v30-feature-free-learning-plan.md": {
+        "maxSectionEff": 1117.4,
+        "h2": 148
+      },
+      "packages/gi-agent/docs/v31-theory-alignment-fixes.md": {
+        "maxSectionEff": 9384.3,
+        "h2": 153
+      }
+    },
+    "entryHops": {
+      "entry": "docs/README.md",
+      "globs": [
+        "docs/contracts/*.md"
+      ],
+      "maxHops": 2,
+      "why": "契约须可从文档地图入口两跳内到达（一跳 = 入口直链该文件或它所在目录；两跳 = 入口直链的文件再链到它）。防契约深埋——不直链目录则须逐文件直链，否则新增契约无人可达。"
+    }
+  },
+  "scan": {
+    "globs": [
+      "**/*.md"
+    ],
+    "exclude": [
+      {
+        "path": "aibridge - 副本/**",
+        "reason": "vendored 副本，保持上游原状，不参与本仓链接治理（D-P1-4）"
+      },
+      {
+        "path": ".opencode/plugins/autoresearch/skills/autoresearch/references/security-workflow.md",
+        "reason": "技能模板占位符（./findings.md 一类），非真链接（D-P1-4）"
+      }
+    ]
+  },
+  "references": {
+    "forbid": [
+      {
+        "id": "windows-drive-slash",
+        "pattern": "(?<![A-Za-z0-9_])/?[A-Za-z]:/",
+        "why": "盘符+斜杠的机器绝对路径（前导斜杠可有可无，D-P1-11）；词边界避免误报 URL 路径段（D-P1-9）"
+      },
+      {
+        "id": "windows-drive-backslash",
+        "pattern": "(?<![A-Za-z0-9_])/?[A-Za-z]:\\\\",
+        "why": "盘符+反斜杠的机器绝对路径；词边界避免把 markdown 转义串（如 phase:\\<id\\>）当成盘符（D-P1-9）"
+      },
+      {
+        "id": "posix-home",
+        "pattern": "(?<![A-Za-z0-9])/(?:home|Users|mnt)/",
+        "why": "POSIX 家目录 / /mnt 机器绝对路径；前置否定环视避免误报 URL 中的同名路径段"
+      }
+    ],
+    "exclude": [
+      {
+        "path": ".opencode/**",
+        "reason": "工具与技能缓存目录：其中的机器路径属本地技能配置，不是本仓文档缺陷（P1 worklist exclusions.ref）"
+      },
+      {
+        "path": "packages/gitcg-theory/paper-scout/**",
+        "reason": "外部文献笔记子树：记录的是论文与本地资产位置（P1 worklist exclusions.ref）"
+      },
+      {
+        "path": "aibridge - 副本/**",
+        "reason": "vendored 副本，保持上游原状（P1 worklist exclusions.ref）"
+      },
+      {
+        "path": "output/**",
+        "reason": "运行产物目录（P1 worklist exclusions.ref）"
+      }
+    ]
+  },
+  "cliHelp": {
+    "path": "docs/cli-help.md",
+    "packageJson": "packages/gi-agent/package.json",
+    "scriptPrefix": "gnx ",
+    "routeSource": "scripts/docs/cli-help-routes.json",
+    "routeSourceWhy": "路由表真源是机器可读的数据文件，不是子树指令文档。那张表会被改写成一行指向 docs/cli-help.md 的链接，真源必须在改写后依然存在；把真源留在 packages/gi-agent/AGENTS.md 里，改表即等于删源。该 JSON 的 rows 存的就是最终形态（链接目标相对 docs/、失效锚点已按契约实际标题固化），生成器逐字输出、不再做任何规范化。",
+    "contract": "docs/contracts/gi-agent-cli.md",
+    "knownFlagsRule": "入口文件里 `const KNOWN*FLAGS … = new Set([ … ])` 初始化器内的全部字符串字面量（去重排序）",
+    "usageFlagsRule": "只从**代码区**的字符串字面量取 usage 串。规则一（注释必须跳过）= `//` 行注释与 `/* */` 块注释里的 `--flag` 不是旗标源；规则二（标记集合）= `/usage:/i`（大小写不敏感）或 `用法[:：]`；规则三（必要条件）= usage 串体必须含 `--` 才算源，否则该文件视为无 usage 源；规则四（形态同等对待）= 相邻 `\"…\" + \"…\"` 拼接串、纯字符串字面量数组 `[ \"…\", \"…\" ]`、含 `${}` 插值的模板串三者同等对待——前两者各视为一条（数组方括号内除字面量外只允许逗号与空白，元素按序以换行拼接；元素含变量/展开/函数调用或嵌套方括号 ⇒ 该层不并、维持原状并如实标注），模板串的插值表达式按原文文本计入、不求值。按 `--[a-z0-9-]+` 抽取，一律排除裸 `--`。归属四级：① 入口文件的 `const KNOWN*FLAGS … = new Set([ … ])` 初始化器；② 入口文件的 usage 串；③ 前两级皆无时从入口目录逐级向上最多三层（不越过 packages/gi-agent/src/）找 usage 串，且字面量文本必须点名本命令才归属；④ ①②③ 皆无 = 无机器可读旗标源、不列旗标",
+    "exclude": [
+      {
+        "path": "packages/gi-agent/src/runtime/plan-oneshot/batch-runner.ts",
+        "reason": "共享模块：其 usage 串点名 plan:batch，已按第三级（模块内其它文件）归到该命令；不点名其它命令，故不再并入任何其它命令"
+      },
+      {
+        "path": "packages/gi-agent/src/runtime/plan-oneshot/cli/llm.ts",
+        "reason": "共享 LLM 参数模块：含 usage 串但不点名任何命令，按名字过滤规则不归属任何命令（不推断）"
+      }
+    ]
+  },
+  "eol": {
+    "exclude": [
+      {
+        "path": ".opencode/**",
+        "reason": "工具与技能缓存目录，行尾随上游技能分发（P1 worklist exclusions.eol）"
+      },
+      {
+        "path": "packages/gitcg-theory/paper-scout/**",
+        "reason": "文献笔记子树，含下游工具生成的笔记（P1 worklist exclusions.eol）"
+      }
+    ]
+  },
+  "wrap": {
+    "frozen": {
+      ".opencode/plans/cdv-metric-proposal.md": 1,
+      ".opencode/plugins/autoresearch/README.md": 2,
+      ".opencode/plugins/autoresearch/skills/autoresearch/references/core-principles.md": 1,
+      ".opencode/plugins/autoresearch/skills/autoresearch/references/plan-workflow.md": 1,
+      "README.en.md": 1,
+      "README.md": 1,
+      "aibridge - 副本/aibridge - 副本/README.md": 29,
+      "aibridge - 副本/aibridge - 副本/docs/current_root_online_puct.md": 39,
+      "aibridge - 副本/aibridge - 副本/docs/decision_log/README.md": 3,
+      "aibridge - 副本/aibridge - 副本/docs/entity-model.md": 11,
+      "aibridge - 副本/aibridge - 副本/docs/local_search_design.md": 43,
+      "aibridge - 副本/aibridge - 副本/docs/model_input_alignment_audit.md": 11,
+      "aibridge - 副本/aibridge - 副本/docs/observation_constant_audit_v6.3.0.md": 13,
+      "aibridge - 副本/aibridge - 副本/docs/platform_ab_benchmark_design.md": 30,
+      "aibridge - 副本/aibridge - 副本/docs/progress_notes.md": 15,
+      "aibridge - 副本/aibridge - 副本/docs/randomness_audit.md": 22,
+      "aibridge - 副本/aibridge - 副本/docs/select_card_resume_audit.md": 30,
+      "packages/benchmark/README.md": 1,
+      "packages/benchmark/battle-benchmark/DESIGN.md": 3,
+      "packages/benchmark/deck-analysis/DESIGN.md": 12,
+      "packages/benchmark/paper/battle-benchmark/figures/README.md": 1,
+      "packages/benchmark/paper/battle-benchmark/main.md": 116,
+      "packages/benchmark/tree-bench/README.md": 2,
+      "packages/eval-char-comb/docs/eval-char-comb.md": 11,
+      "packages/gi-agent/docs/combat-window-pipeline.md": 2,
+      "packages/gi-agent/docs/ismcts-selfplay-perf-optimizations.md": 1,
+      "packages/gi-agent/docs/oracle-free-harness-metrics.md": 1,
+      "packages/gi-agent/docs/v28-answers-to-prompt.md": 25,
+      "packages/gi-agent/docs/v29-transition-scoring-deep-dive.md": 23,
+      "packages/gi-agent/docs/v31-theory-alignment-fixes.md": 1,
+      "packages/gi-agent/examples/plans/roundP1-portfolio/README.md": 1,
+      "packages/gi-agent/scripts/plan-tree-viewer/README.md": 124,
+      "packages/gi-agent/scripts/plan-tree-viewer/script-ledger.contract.md": 4,
+      "packages/gi-agent/smoke/ACCEPTANCE.md": 2,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/author-system.md": 2,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/compression-discipline.md": 3,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/compression-evidence.md": 1,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/compression-patch-ops.md": 1,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/decision-cf-reflect.md": 7,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/decision-cf.md": 7,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/decision-discipline-reflect.md": 9,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/decision-discipline.candsem.md": 4,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/decision-discipline.econ.md": 1,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/decision-discipline.endchk.md": 4,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/decision-discipline.idem.md": 2,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/decision-discipline.intro.md": 1,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/decision-discipline.layers.md": 1,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/decision-discipline.phases.md": 3,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/game-rules.md": 1,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/plan-schema-spec.md": 1,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/reflect-system-engine-only.md": 2,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/reflect-system.md": 1,
+      "packages/gi-agent/src/runtime/plan-oneshot/prompts/rule-economy.md": 7,
+      "packages/gi-ml/docs/roadmap.md": 1,
+      "packages/gitcg-theory/cgt/analysis/Siegel章节对照指南.md": 2,
+      "packages/gitcg-theory/cgt/analysis/概念速通-组合博弈论×七圣召唤.md": 1,
+      "packages/gitcg-theory/gi-tcg/analysis/AI-design/action-level-features.md": 1,
+      "packages/gitcg-theory/gi-tcg/analysis/game analysis/answer20260728.md": 7,
+      "packages/gitcg-theory/gi-tcg/analysis/game analysis/strong-coupling-and-deckbuilding.md": 2,
+      "packages/gitcg-theory/gi-tcg/framework/attribution-pipeline-todo.md": 3,
+      "packages/gitcg-theory/gi-tcg/framework/engine-bugfix-proposals-20260925.md": 3,
+      "packages/gitcg-theory/gi-tcg/framework/engine-log-serialization-proposal-20260926.md": 1,
+      "packages/gitcg-theory/gi-tcg/framework/framework-deepening-questions-for-expert.md": 11,
+      "packages/gitcg-theory/gi-tcg/framework/framework-open-questions.md": 2,
+      "packages/gitcg-theory/gi-tcg/framework/static-effect-meta-priors-for-rl.md": 2,
+      "packages/gitcg-theory/gi-tcg/results/bench-results/llm-prior-summary.md": 1,
+      "packages/gitcg-theory/paper-scout/2026-W23.md": 1,
+      "packages/gitcg-theory/paper-scout/2026-W24.md": 1,
+      "packages/gitcg-theory/paper-scout/2026-W25.md": 1,
+      "packages/gitcg-theory/paper-scout/2026-W26.md": 6,
+      "packages/gitcg-theory/paper-scout/analysis/2026-09-21-anchor-negative-gain.md": 1,
+      "packages/gitcg-theory/paper-scout/analysis/2026-10-02-llm-benchmark-design.md": 1,
+      "packages/gitcg-theory/paper-scout/analysis/2026-W22-deep-summary.md": 1,
+      "packages/gitcg-theory/paper-scout/analysis/2206.12700-deep.md": 1,
+      "packages/gitcg-theory/paper-scout/analysis/2210.17087-deep.md": 1,
+      "packages/gitcg-theory/paper-scout/analysis/2407.10279-deep.md": 1,
+      "packages/gitcg-theory/paper-scout/analysis/2510.04542-deep.md": 1,
+      "packages/gitcg-theory/paper-scout/analysis/2605.04984-2608.16156-deep.md": 3,
+      "packages/gitcg-theory/paper-scout/analysis/2605.06066-deep.md": 1,
+      "packages/gitcg-theory/paper-scout/analysis/archetype-classification-impossibility.md": 2,
+      "packages/gitcg-theory/paper-scout/analysis/behavior-spectrum-execution-plan.md": 2,
+      "packages/gitcg-theory/paper-scout/analysis/llm-online-architecture-audit.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/2410.19681.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/2509.01328.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/2509.09867.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/2601.18077.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/2604.27972.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2010.03768.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2210.03629.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2303.11366.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2304.03442.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2305.16291.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2308.03688.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2311.12022.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2401.13178.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2406.19314.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2407.06813.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2411.13543.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2506.24119.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2507.05257.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2509.16941.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2603.09022.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2605.04312.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2605.12673.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2605.18636.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/2605.28814.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/agent-architecture/gambit-active-memory-benchmark.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/card-game-ai/2008.07663.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/card-game-ai/2206.12700.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/card-game-ai/2210.17087.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/card-game-ai/2303.05197.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/card-game-ai/2310.18940.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/card-game-ai/2402.01118.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/card-game-ai/2407.10279.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/card-game-ai/2410.02829.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/card-game-ai/2502.07128.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/card-game-ai/2503.04094.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/card-game-ai/2508.01623.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/card-game-ai/2510.04542.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/card-game-ai/2603.02863.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/card-game-ai/2605.06066.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/card-game-ai/2605.29653.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/card-game-ai/deep-cfr-tcg-2022.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/card-game-ai/tcg-bench-cards-against-contamination.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/card-game-ai/yugi-bench-v1.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/context-compression/2403.12968.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/context-compression/2407.02043.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/context-compression/2507.21428.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/context-compression/2510.06727.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/deck-playstyle/1907.01623.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/deck-playstyle/2008.07663.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/deck-playstyle/2110.00950.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/deck-playstyle/2112.03534.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/deck-playstyle/2410.06299.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/deck-playstyle/2607.04782.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/deck-playstyle/2608.19568.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/game-theory/1711.00141.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/game-theory/1809.04040.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/game-theory/2206.05825.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/game-theory/2304.13138.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/game-theory/2502.08938.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/game-theory/2602.19309.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/game-theory/2604.16944.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/game-theory/2607.28520.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/1011.0686.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/1504.04909.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/1506.04820.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/1611.05397.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/1705.08500.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/1707.01495.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/1905.11979.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/1911.08265.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/1912.01603.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2004.07780.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2011.03395.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2102.13647.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2103.15332.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2105.00839.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2210.10749.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2305.10601.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2306.05836.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2307.01452.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2308.13067.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2309.14316.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2312.04350.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2407.08250.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2410.15319.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2502.01634.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2505.05410.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2506.06941.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2602.12375.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/2607.08093.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/ng1999-policy-invariance-reward-shaping.md": 1,
+      "packages/gitcg-theory/paper-scout/papers/ml-methods/pearl2019-seven-tools-causal-inference.md": 1,
+      "packages/gitcg-theory/paper-scout/reports-2026-update-interpretable-policies.md": 2,
+      "packages/gitcg-theory/paper-scout/reports-2026-update-llm-architectures.md": 1,
+      "packages/gitcg-theory/paper-scout/reports-github-card-game-benches-2026-09-04.md": 1,
+      "packages/gitcg-theory/paper-scout/reports-llm-structured-freedom-architectures-2026-10-10.md": 1,
+      "packages/gitcg-theory/paper-scout/reports-llm-to-decision-tree-policies-2026-10-10.md": 1,
+      "packages/gitcg-theory/paper-scout/reports-tree-reconstruction-recon-en-2026-09.md": 2,
+      "packages/mcp/QUICKSTART.md": 1,
+      "packages/mcp/README.md": 1,
+      "packages/mcp/docs/PER_SIDE_CONFIG_AND_SANDBOX.md": 10,
+      "packages/mcp/docs/PRE_GAME_DECK_ANALYSIS_BENCHMARK.md": 14,
+      "packages/mcp/docs/SANDBOX_MODEL_BENCHMARK.md": 11,
+      "packages/tactic-mcp/plan-tactic-search-v2.md": 2,
+      "docs/records/archived/testing/2026-05-22-effective-decision-horizon.md": 1,
+      "docs/records/archived/process/2026-07-14-iterative-training-guide.md": 5,
+      "docs/records/archived/process/2026-07-14-opponent-modeling-gaps.md": 1,
+      "docs/records/archived/feature/2026-07-14-self-consistency-decision-voting.md": 1,
+      "docs/records/archived/architecture/2026-07-14-tempo-reasoning-analysis.md": 3,
+      "docs/records/archived/architecture/2026-07-14-v14-model-requirements.md": 11,
+      "docs/records/archived/feature/2026-04-08-hidden-constraints-analysis.md": 41,
+      "docs/records/archived/testing/2026-08-29-why-llm-plan-weaker-than-nn.md": 1,
+      "docs/records/archived/feature/2026-09-02-game-version-pinning.md": 8,
+      "docs/records/archived/feature/2026-09-02-two-layer-portfolio.md": 7,
+      "docs/records/archived/testing/2026-09-03-cross-model-rating-tournament.md": 11,
+      "docs/records/archived/process/2026-09-03-integrated-roadmap-selection-organizer.md": 2,
+      "docs/records/archived/testing/2026-09-03-llm-evidence-organizer-eval.md": 10,
+      "docs/records/archived/feature/2026-09-03-verifier-selected-selection-loop.md": 1,
+      "docs/records/archived/process/2026-09-05-impl-spec-0-overview.md": 3,
+      "docs/records/archived/feature/2026-09-05-impl-spec-1-tournament.md": 28,
+      "docs/records/archived/feature/2026-09-05-impl-spec-2-write-side.md": 4,
+      "docs/records/archived/feature/2026-09-05-impl-spec-3-analysis-plots.md": 2,
+      "docs/records/archived/testing/2026-09-05-impl-spec-4-organizer.md": 6,
+      "docs/records/archived/testing/2026-09-05-impl-spec-5-anchor-experiment.md": 5,
+      "docs/records/archived/process/2026-09-05-tournament-execution-plan.md": 13,
+      "docs/records/archived/process/2026-09-06-pipeline-handoff.md": 10,
+      "docs/records/archived/testing/2026-09-07-anchor-exp-4model-status.md": 13,
+      "docs/records/proposed/bug-fix/2026-09-07-reflect-evidence-gap.md": 25,
+      "docs/records/archived/testing/2026-09-09-candidates-single-session-ab.md": 4,
+      "docs/records/archived/feature/2026-09-09-tournament-per-provider-llm-concurrency.md": 3,
+      "docs/records/archived/testing/2026-09-09-tournament-remaining-tests.md": 1,
+      "docs/records/archived/feature/2026-09-11-pattern-stats-and-compression-prompt.md": 1,
+      "docs/records/archived/testing/2026-09-14-single-model-cross-deck-tournament.md": 28,
+      "docs/records/proposed/process/2026-09-17-decision-precision-progress.md": 13,
+      "docs/records/archived/feature/2026-09-30-intent-option-sequences.md": 1,
+      "docs/records/archived/feature/2026-09-30-route-a-gated-search.md": 15,
+      "docs/records/implemented/feature/2026-10-03-spend-planner.md": 28
+    }
+  },
+  "inlineCodePaths": {
+    "why": "A18/R9：链接门禁是散文扫描（剔除围栏块与行内 code），docs/ 里以行内 code 书写的仓内 .md 路径全部漏检，死路径会静默腐烂。本门禁反向只扫行内 code span：判据为「含 / 且以 .md 结尾」（允许 #anchor 后缀，判定时去掉），先按引用文件所在目录相对解析、再按仓库根兜底，两者都失败即死路径；含 < > { } * 或 ... 的占位串与外部 URL 不判。按逐文件冻结基线禁止增长（同 verify-md-wrap），冻结为 0 的文件出现违规即红。glob 限定 docs/** 并排除 docs/records/**：记录层允许历史叙事引用当时存在、现已搬迁的旧路径，这是有意决策（与记录层不受篇幅预算管同源）。",
+    "globs": [
+      "docs/**"
+    ],
+    "exclude": [
+      {
+        "path": "docs/records/**",
+        "reason": "记录层是历史叙事的唯一允许层：决策记录引用当时存在、现已搬迁的 .md 路径是保真需要，不判红（有意决策，见 why）"
+      }
+    ],
+    "frozen": {
+      "docs/contracts/gi-agent-cli.md": 12
+    }
+  },
+  "wikilinks": {
+    "why": "S8/R9：packages/gitcg-theory/** 是 Obsidian vault，导航用 [[wikilink]]，markdown 相对链接门禁不识别，死 wikilink 无人判。两条规则：vault 外任何 md 出现 [[...]] 即红（非 vault 文档一律用 markdown 相对链接，不设冻结）；vault 内 [[X|display]] / [[X#anchor]] 的目标 X 必须可解析——不带 / 的按 vault 内任意文件 basename 匹配（含 .pdf/.txt 等附件，Obsidian 语义如此，只按 .md 会把 cgt 书单与 references 的 PDF 链接误判），带 / 的按路径解析（允许省略 .md 后缀），先按引用文件所在目录相对、再按 vault 根兜底。扫描口径与 verify-agents-fingerprint / verify-md-links 同源（prose-only，剔除围栏块与行内 code）：行内 code 里以 [[...]] 举例说明语法不自我举报。vault 内不可解析的存量按逐文件冻结基线禁止增长。",
+    "vault": "packages/gitcg-theory/",
+    "exclude": [],
+    "frozen": {}
+  },
+  "languages": {
+    "allowed": [
+      "zh",
+      "en"
+    ],
+    "forbidSuffixes": [
+      "jp",
+      "ja",
+      "ko",
+      "fr",
+      "de",
+      "ru",
+      "es",
+      "pt",
+      "it"
+    ],
+    "switchItems": 2,
+    "exclude": [
+      {
+        "path": ".opencode/**",
+        "reason": "工具与技能缓存目录：语言由上游技能分发决定，不是本仓文档政策对象"
+      },
+      {
+        "path": "aibridge - 副本/**",
+        "reason": "vendored 副本，保持上游原状"
+      },
+      {
+        "path": "packages/gitcg-theory/paper-scout/**",
+        "reason": "外部文献笔记子树：外文标题与笔记属上游材料，不受本仓双语政策约束"
+      }
+    ]
+  },
+  "budgets": {
+    "manifest": "scripts/doc-budgets.manifest.json"
+  },
+  "terminology": {
+    "why": "「首次出现」列的机械判据：指向须逐字含该行术语形态（主表取 English 列、中文表取「当前中文」列）的定义文件；候选取池 = tracked ∪ 未跟踪未忽略（与全部门禁同一文件全集）；「—」= 找不到合适归属，放行但计数；指向术语表自身永真命中、不构成归属，判红；每行单元格数须与表定义一致（防批注残留型越界）。本门禁只防退化——指向失效、出池、不再逐字命中会红；「定义处 vs 过程文档」的语义判定超出机械门禁能力，靠评审治理。",
+    "tables": [
+      {
+        "path": "docs/terminology.md",
+        "label": "中英配对表",
+        "columns": 4,
+        "termColumn": 0,
+        "pointerColumn": 2
+      },
+      {
+        "path": "docs/terminology-zh.md",
+        "label": "纯中文措辞校正表",
+        "columns": 3,
+        "termColumn": 0,
+        "pointerColumn": 2
+      }
+    ],
+    "aliases": {
+      "why": "verify-terminology：禁用别名不得出现在受治理 md。禁用集 = 主表「不要译作」列（人工登记，新增须随 PR 说明理由）＋ 本段 legacyAliases（措辞改写落地时自动登记进配置的旧措辞快照；「验证器」系多义词、旧形仍有效，故不在列）。冻结基线管存量：既有命中按 别名×文件 冻结、禁止增长与新增，存量清理须逐案语义复核（如「溯源」可能是「事件溯源」他义，「覆盖度」在 benchmark 域或为自然用语）——清理后随 ratchet 下调冻结值。plans/ 与 archive/ 的「流水线」存量待 P5 迁入 records 后自然豁免并删除冻结条目。",
+      "exclude": [
+        {
+          "path": "docs/records/**",
+          "reason": "记录层引历史措辞是常态（分叉 4② 用户确认）"
+        },
+        {
+          "path": "**/prompts/**",
+          "reason": "L6 机器所有，措辞由 sha 基线管（分叉 4② 用户确认）"
+        },
+        {
+          "path": "packages/gitcg-theory/paper-scout/**",
+          "reason": "L8 外部知识子树（分叉 4② 用户确认）"
+        },
+        {
+          "path": "aibridge - 副本/**",
+          "reason": "vendored 副本，保持上游原状"
+        },
+        {
+          "path": ".opencode/**",
+          "reason": "工具与技能缓存目录"
+        }
+      ],
+      "allow": [
+        {
+          "alias": "重建器",
+          "pattern": "权重重建器",
+          "why": "新措辞自身含旧词为子串，剥除后再判"
+        }
+      ],
+      "legacyAliases": [
+        {
+          "value": "平坦点",
+          "reason": "2026-10-15 措辞改写定稿：→ 提前收敛点"
+        },
+        {
+          "value": "摆动点",
+          "reason": "2026-10-15 措辞改写定稿：→ 难收敛点"
+        },
+        {
+          "value": "配对确定性",
+          "reason": "2026-10-15 措辞改写定稿：→ 固定配对"
+        },
+        {
+          "value": "构造性零",
+          "reason": "2026-10-15 措辞改写定稿：→ 恒为零"
+        },
+        {
+          "value": "身份歧义",
+          "reason": "2026-10-15 措辞改写定稿：→ 身份判定错误"
+        },
+        {
+          "value": "候选实例级差异",
+          "reason": "2026-10-15 措辞改写定稿：→ 候选差异"
+        },
+        {
+          "value": "切片窗口",
+          "reason": "2026-10-15 措辞改写定稿：→ 单回合行动序列"
+        },
+        {
+          "value": "不重叠子窗口",
+          "reason": "2026-10-15 措辞改写定稿：→ 切分子窗口"
+        },
+        {
+          "value": "强身份",
+          "reason": "2026-10-15 措辞改写定稿：→ 唯一身份"
+        },
+        {
+          "value": "不可替代性三元组",
+          "reason": "2026-10-15 措辞改写定稿：→ 不可约三元组"
+        },
+        {
+          "value": "首手优势",
+          "reason": "2026-10-15 措辞改写定稿：→ 先手优势"
+        },
+        {
+          "value": "换侧配对",
+          "reason": "2026-10-15 措辞改写定稿：→ 先后手配对"
+        },
+        {
+          "value": "接线守卫",
+          "reason": "2026-10-15 措辞改写定稿：→ 连接测试"
+        },
+        {
+          "value": "物理行序",
+          "reason": "2026-10-15 措辞改写定稿：→ 分玩家排序"
+        },
+        {
+          "value": "快行动不换手",
+          "reason": "2026-10-15 措辞改写定稿：→ 快速行动不改变行动权"
+        },
+        {
+          "value": "慢行动必换手",
+          "reason": "2026-10-15 措辞改写定稿：→ 战斗行动改变行动权"
+        },
+        {
+          "value": "引擎换手规则",
+          "reason": "2026-10-15 措辞改写定稿：→ 引擎改变行动权的规则"
+        },
+        {
+          "value": "主判据",
+          "reason": "2026-10-15 措辞改写定稿：→ 首要判据"
+        },
+        {
+          "value": "副判据",
+          "reason": "2026-10-15 措辞改写定稿：→ 辅助判据"
+        },
+        {
+          "value": "软判据",
+          "reason": "2026-10-15 措辞改写定稿：→ 参考判据"
+        },
+        {
+          "value": "零失配候选",
+          "reason": "2026-10-15 措辞改写定稿：→ 无失配候选"
+        },
+        {
+          "value": "重建器",
+          "reason": "2026-10-15 措辞改写定稿：→ 权重重建器"
+        },
+        {
+          "value": "文件级备份链",
+          "reason": "2026-10-15 措辞改写定稿：→ 文件备份链"
+        },
+        {
+          "value": "库自洽手段",
+          "reason": "2026-10-15 措辞改写定稿：→ 库完整性检查"
+        },
+        {
+          "value": "真实 KO",
+          "reason": "2026-10-15 措辞改写定稿：→ 真实击倒"
+        },
+        {
+          "value": "遥测通胀",
+          "reason": "2026-10-15 措辞改写定稿：→ 告警数虚增"
+        },
+        {
+          "value": "差额补记",
+          "reason": "2026-10-15 措辞改写定稿：→ 差额补录"
+        },
+        {
+          "value": "强度裁决唯一通道",
+          "reason": "2026-10-15 措辞改写定稿：→ 强度裁决通道"
+        },
+        {
+          "value": "逐项适用面",
+          "reason": "2026-10-15 措辞改写定稿：→ 逐项可比性"
+        },
+        {
+          "value": "总量类指标",
+          "reason": "2026-10-15 措辞改写定稿：→ 总量指标"
+        },
+        {
+          "value": "来源归属类指标",
+          "reason": "2026-10-15 措辞改写定稿：→ 归属指标"
+        },
+        {
+          "value": "跨 K 数值不可比",
+          "reason": "2026-10-15 措辞改写定稿：→ 不同K值下不可比"
+        },
+        {
+          "value": "写入范围限制",
+          "reason": "2026-10-15 措辞改写定稿：→ 写入边界"
+        },
+        {
+          "value": "thenMiss 三分口径",
+          "reason": "2026-10-15 措辞改写定稿：→ thenMiss三分类"
+        },
+        {
+          "value": "双 oracle 口径",
+          "reason": "2026-10-15 措辞改写定稿：→ 双oracle模式"
+        },
+        {
+          "value": "held-out seeds 纪律",
+          "reason": "2026-10-15 措辞改写定稿：→ 不复用种子原则"
+        },
+        {
+          "value": "lint 类族",
+          "reason": "2026-10-15 措辞改写定稿：→ lint类"
+        },
+        {
+          "value": "规则级跨代归因",
+          "reason": "2026-10-15 措辞改写定稿：→ 逐规则跨代归因"
+        },
+        {
+          "value": "有效果三式",
+          "reason": "2026-10-15 措辞改写定稿：→ 收益三口径"
+        },
+        {
+          "value": "headroom 预检",
+          "reason": "2026-10-15 措辞改写定稿：→ 信号余量预检"
+        },
+        {
+          "value": "对称口径",
+          "reason": "2026-10-15 措辞改写定稿：→ 对称测量"
+        },
+        {
+          "value": "三元组数据湖",
+          "reason": "2026-10-15 措辞改写定稿：→ 三元组数据库"
+        },
+        {
+          "value": "combat-window 双义",
+          "reason": "2026-10-15 措辞改写定稿：→ combat-window一词两义"
+        },
+        {
+          "value": "隐藏约束两族",
+          "reason": "2026-10-15 措辞改写定稿：→ 两套隐藏约束"
+        },
+        {
+          "value": "SPL 双义",
+          "reason": "2026-10-15 措辞改写定稿：→ SPL一词两义"
+        },
+        {
+          "value": "oracle 概念三义",
+          "reason": "2026-10-15 措辞改写定稿：→ oracle一词三义"
+        }
+      ],
+      "frozen": {
+        "溯源": {
+          "docs/contracts/gi-agent-cli.md": 2,
+          "packages/gi-agent/docs/oracle-free-harness-metrics.md": 3,
+          "packages/gi-agent/docs/v28-prompt-for-qwen.md": 1,
+          "packages/gi-agent/scripts/plan-tree-viewer/README.md": 1,
+          "packages/gi-agent/smoke/ACCEPTANCE.md": 1
+        },
+        "覆盖度": {
+          "packages/gi-agent/scripts/plan-tree-viewer/README.md": 2
+        },
+        "流水线": {
+          "packages/gi-agent/scripts/plan-tree-viewer/README.md": 1
+        }
+      }
+    }
+  },
+  "recordsFormat": {
+    "why": "记录层格式门禁：路径两轴（lifecycle/class 封闭集 + 文件名日期前缀）、首三行（# Agent Note: / 空行 / Status 与目录一致）、implemented 必含 Alternatives considered。archived 是封印层：内容永久冻结，只校验 Status 与目录一致、不要求 Alternatives considered；P5 迁移的上游计划文档已按复核 G3 整批降级并入 archived，配置不再维护 legacy 清单。",
+    "globs": [
+      "docs/records/**/*.md"
+    ],
+    "exclude": [
+      {
+        "path": "docs/records/README.md",
+        "reason": "记录层说明文件，不是记录"
+      }
+    ],
+    "lifecycles": [
+      "proposed",
+      "implemented",
+      "rejected",
+      "archived"
+    ],
+    "classes": [
+      "feature",
+      "bug-fix",
+      "simplification",
+      "architecture",
+      "process",
+      "testing"
+    ]
+  }
+}

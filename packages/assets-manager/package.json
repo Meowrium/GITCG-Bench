@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Manage assets of GI-TCG for Web app",
   "repository": {
-    "url": "https://github.com/piovium/genius-invokation",
+    "url": "https://github.com/Meowrium/GITCG-Bench",
     "directory": "packages/assets-manager"
   },
   "dependencies": {

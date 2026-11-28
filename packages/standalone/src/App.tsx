@@ -13,7 +13,15 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-import { For, Match, Show, Switch, createSignal } from "solid-js";
+import {
+  For,
+  Match,
+  Show,
+  Switch,
+  createEffect,
+  createSignal,
+  untrack,
+} from "solid-js";
 import getData from "@gi-tcg/data";
 import {
   CURRENT_VERSION,
@@ -32,9 +40,15 @@ import { DeckBuilder } from "@gi-tcg/deck-builder";
 import "@gi-tcg/deck-builder/style.css";
 import "@gi-tcg/state-editor/style.css";
 import { DEFAULT_ASSETS_MANAGER } from "@gi-tcg/assets-manager";
-import { GameStateEditor } from "@gi-tcg/state-editor";
+import { GameStateEditor, configureAssetsManager } from "@gi-tcg/state-editor";
 import { ReplayFolderPlayer, type ReplayFile } from "./ReplayFolderPlayer";
 import { StandaloneParentWithMCP } from "./StandaloneParentWithMCP";
+import { LOCAL_ASSETS_MANAGER } from "./localAssetsManager";
+import { attachDecisions } from "./replayDecisions";
+import { readPlayerLabelsFromLog } from "./playerLabels";
+
+// 摆盘器等内置工具默认走远端图库；这里统一改成随页面提供的本地卡图。
+configureAssetsManager(LOCAL_ASSETS_MANAGER);
 
 enum GameMode {
   NotStarted = 0,
@@ -64,97 +78,247 @@ export function App() {
   const [deck1, setDeck1] = createSignal(INIT_DECK1);
   const [version, setVersion] = createSignal<Version>(CURRENT_VERSION);
   const [replayFiles, setReplayFiles] = createSignal<ReplayFile[]>([]);
+  /** 当前正在看哪一份（`replayFiles` 的下标），单日志/文件夹两种回放共用 */
+  const [replayIndex, setReplayIndex] = createSignal(0);
+  /**
+   * 文件列表的「代」：只在**真正导入**（替换/追加）时 +1。
+   * 懒加载每读完一份都会换一个新数组，所以不能拿数组本身当「换了文件夹」的信号。
+   */
+  const [filesVersion, setFilesVersion] = createSignal(0);
   // MCP mode: each player can be independently "user" or "ai"
   const [player0Type, setPlayer0Type] = createSignal<"user" | "ai">("ai");
   const [player1Type, setPlayer1Type] = createSignal<"user" | "ai">("user");
 
-  const importLog = async () => {
-    return new Promise<GameStateLogEntry[]>((resolve, reject) => {
-      const input = document.createElement("input");
-      input.type = "file";
-      input.accept = "application/json";
-      input.onchange = (e) => {
-        const file = (e.target as HTMLInputElement)?.files?.[0];
-        if (!file) {
-          reject(`Failed to read uploaded file`);
-          return;
-        }
-        const reader = new FileReader();
-        reader.onload = (event) => {
-          const contents = event.target?.result as string;
-          try {
-            const logs = JSON.parse(contents);
-            const version = logs.gv;
-            resolve(deserializeGameStateLog(getData(version), logs));
-          } catch (error) {
-            reject(error);
-          }
-        };
-        reader.readAsText(file);
-      };
-      input.oncancel = () => {
-        reject(`File upload canceled`);
-      };
-      input.click();
-    });
-  };
-
-  const importFolder = async () => {
-    const files: ReplayFile[] = [];
-    const errors: string[] = [];
-
-    return new Promise<ReplayFile[]>((resolve, reject) => {
+  /**
+   * 统一的选择器：单个/多个 json 日志，或整个文件夹（含子目录）。
+   * 取消选择返回空数组（调用方按「什么都没做」处理，不弹 alert）。
+   *
+   * **这里绝不读取文件内容**：目录选择会把整棵目录树都塞进来（实测某个 output 目录
+   * 有 298,595 个文件），逐个 `text()` + 解析会让主线程卡死。所以只做两件事：
+   * 按 `.json` 过滤，然后收集 File 元数据；内容留到选中某份时再读。
+   */
+  const pickReplayFiles = (options: {
+    directory?: boolean;
+  }): Promise<ReplayFile[]> =>
+    new Promise((resolve) => {
       const input = document.createElement("input");
       input.type = "file";
       input.accept = "application/json";
       input.multiple = true;
       // webkitdirectory enables folder selection in Chromium-based browsers
-      (input as HTMLInputElement & { webkitdirectory?: boolean }).webkitdirectory = true;
+      if (options.directory) {
+        (
+          input as HTMLInputElement & { webkitdirectory?: boolean }
+        ).webkitdirectory = true;
+      }
 
-      input.onchange = async (e) => {
+      input.onchange = (e) => {
         const fileList = (e.target as HTMLInputElement)?.files;
         if (!fileList || fileList.length === 0) {
-          reject("No files selected");
+          resolve([]);
           return;
         }
 
-        // Sort files by name for consistent ordering
-        const sorted = Array.from(fileList).sort((a, b) =>
-          a.name.localeCompare(b.name),
-        );
-
-        for (const file of sorted) {
-          try {
-            const contents = await file.text();
-            const logs = JSON.parse(contents);
-            const gv = logs.gv;
-            const parsed = deserializeGameStateLog(getData(gv), logs);
-            files.push({ name: file.name, logs: parsed });
-          } catch (error) {
-            errors.push(
-              `${file.name}: ${error instanceof Error ? error.message : String(error)}`,
-            );
+        const picked: ReplayFile[] = [];
+        let skipped = 0;
+        for (let i = 0; i < fileList.length; i++) {
+          const file = fileList.item(i);
+          if (file === null) {
+            continue;
           }
+          // 目录选择会把子目录里的图片/素材等一并带进来，先按扩展名丢掉
+          if (!/\.json$/i.test(file.name)) {
+            skipped++;
+            continue;
+          }
+          // 相对路径（`根目录/子目录/xx.json`）既是排序键，也是列表里区分同名日志
+          // 的唯一依据（对局日志常常都叫 game_state_log.json）。逐份挑选时只有文件名。
+          const path =
+            (file as File & { webkitRelativePath?: string })
+              .webkitRelativePath || file.name;
+          picked.push({
+            name: file.name,
+            path,
+            key: `${file.name}|${file.size}|${file.lastModified}`,
+            modifiedAt: file.lastModified,
+            size: file.size,
+            source: file,
+          });
         }
 
-        if (files.length === 0) {
-          reject(
-            `No valid log files found. Errors:\n${errors.join("\n")}`,
+        if (picked.length === 0) {
+          alert(
+            `没有找到 json 日志文件（已跳过 ${skipped} 个非 json 文件）。`,
           );
-        } else {
-          if (errors.length > 0) {
-            console.warn("Some files failed to parse:", errors);
-          }
-          resolve(files);
+          resolve([]);
+          return;
         }
+        picked.sort((a, b) => a.path.localeCompare(b.path));
+        resolve(picked);
       };
 
-      input.oncancel = () => {
-        reject("Folder selection canceled");
-      };
-
+      input.oncancel = () => resolve([]);
       input.click();
     });
+
+  /**
+   * 按需读取一份日志：读完把 `logs` / `labels` 写回列表里的对应条目。
+   * 一次导入里同一份只会被读一次（`loading` 闸门）。
+   */
+  const loadReplayFile = async (index: number): Promise<void> => {
+    const file = untrack(() => replayFiles()[index]);
+    if (file === undefined || file.logs !== undefined || file.loading) {
+      return;
+    }
+    setReplayFiles((files) =>
+      files.map((f, i) => (i === index ? { ...f, loading: true } : f)),
+    );
+    try {
+      const text = await (file.source as File).text();
+      const raw = JSON.parse(text);
+      const logs = attachDecisions(
+        deserializeGameStateLog(getData(raw.gv), raw),
+        raw.decisions,
+      );
+      setReplayFiles((files) =>
+        files.map((f, i) =>
+          i === index
+            ? {
+                ...f,
+                loading: false,
+                error: undefined,
+                logs,
+                // 每份日志自带自己的双方决策树标签；只解析、不写全局，
+                // 免得后一份把前一份（以及用户手填 / URL 的）标签覆盖掉。
+                labels: readPlayerLabelsFromLog(raw.labels),
+              }
+            : f,
+        ),
+      );
+    } catch (error) {
+      setReplayFiles((files) =>
+        files.map((f, i) =>
+          i === index
+            ? {
+                ...f,
+                loading: false,
+                error: error instanceof Error ? error.message : String(error),
+              }
+            : f,
+        ),
+      );
+    }
+  };
+
+  /** 当前查看的那份一旦还没读，就立刻读它（点列表切换时也走这里）。 */
+  createEffect(() => {
+    const index = replayIndex();
+    const files = replayFiles();
+    const file = files[index];
+    if (file !== undefined && file.logs === undefined && !file.loading) {
+      void loadReplayFile(index);
+    }
+  });
+
+  /** 后台预读：每次读完让出一次事件循环，界面始终保持可点。 */
+  const PREFETCH_LIMIT = 200;
+  let prefetchToken = 0;
+  const prefetchReplayFiles = async (): Promise<void> => {
+    const token = ++prefetchToken;
+    const count = Math.min(replayFiles().length, PREFETCH_LIMIT);
+    for (let i = 0; i < count; i++) {
+      if (token !== prefetchToken) {
+        return;
+      }
+      await loadReplayFile(i);
+      // 让出主线程：否则连续解析上百份日志会把 UI 卡住（症状就是「按钮没反应」）
+      await new Promise((done) => setTimeout(done, 0));
+    }
+  };
+
+  /**
+   * 把新选的日志并入已有列表，分三种情况：
+   * - 内容指纹全新 → 追加；
+   * - 指纹已存在、旧条目**只有文件名**、新条目带目录 → 就地补全相对路径
+   *   （逐份挑选时浏览器不给目录；事后用「添加文件夹」选一次该目录即可补齐，
+   *   不会产生重复条目）；
+   * - 其余（同一个文件重复选择）→ 跳过。
+   *
+   * 这里**不做**「同名就补 (1)(2)」的合成名字 —— 同名日志靠列表里的相对路径
+   * 区分（见 ReplayFileList）。
+   */
+  const mergeReplayFiles = (
+    existing: readonly ReplayFile[],
+    incoming: readonly ReplayFile[],
+  ): { files: ReplayFile[]; firstNew: number; pathFilled: number } => {
+    const files = [...existing];
+    const byKey = new Map<string, number>();
+    files.forEach((file, index) => byKey.set(file.key, index));
+    let firstNew = -1;
+    let pathFilled = 0;
+    for (const file of incoming) {
+      const known = byKey.get(file.key);
+      if (known === undefined) {
+        byKey.set(file.key, files.length);
+        if (firstNew < 0) {
+          firstNew = files.length;
+        }
+        files.push(file);
+        continue;
+      }
+      const previous = files[known];
+      if (!previous.path.includes("/") && file.path.includes("/")) {
+        files[known] = { ...previous, path: file.path };
+        pathFilled++;
+      }
+    }
+    return { files, firstNew, pathFilled };
+  };
+
+  /** 首页「导入日志」：可以一次选多份（同一目录），之后还能继续追加别的目录。 */
+  const openSingleLog = async () => {
+    const files = await pickReplayFiles({});
+    if (files.length === 0) {
+      return;
+    }
+    setReplayFiles(files);
+    setReplayIndex(0);
+    setFilesVersion((v) => v + 1);
+    setMode(GameMode.Standalone);
+    void prefetchReplayFiles();
+  };
+
+  /** 回放界面里「添加日志 / 添加文件夹」：并入当前列表并跳到第一份新增的。 */
+  const addReplayFiles = async (directory: boolean) => {
+    const incoming = await pickReplayFiles({ directory });
+    if (incoming.length === 0) {
+      return;
+    }
+    const { files, firstNew, pathFilled } = mergeReplayFiles(
+      replayFiles(),
+      incoming,
+    );
+    setReplayFiles(files);
+    setFilesVersion((v) => v + 1);
+    if (firstNew >= 0) {
+      setReplayIndex(firstNew);
+    } else if (pathFilled > 0) {
+      console.info(`已为 ${pathFilled} 份日志补全相对路径（未新增条目）`);
+    }
+    void prefetchReplayFiles();
+  };
+
+  /** 首页「导入文件夹」：整棵目录树替换当前列表。 */
+  const openReplayFolder = async () => {
+    const files = await pickReplayFiles({ directory: true });
+    if (files.length === 0) {
+      return;
+    }
+    setReplayFiles(files);
+    setReplayIndex(0);
+    setFilesVersion((v) => v + 1);
+    setMode(GameMode.ReplayFolder);
+    void prefetchReplayFiles();
   };
 
   let deckBuilderDialog!: HTMLDialogElement;
@@ -279,28 +443,10 @@ export function App() {
               </div>
               <div class="config-panel__button-group">
                 <button onClick={() => setMode(1)}>开始对局</button>
-                <button
-                  onClick={async () => {
-                    const logs = await importLog().catch(alert);
-                    if (logs) {
-                      setLogs(logs);
-                      setMode(1);
-                    }
-                  }}
-                >
+                <button onClick={openSingleLog} title="可多选；进去之后还能继续追加其它目录的日志">
                   导入日志
                 </button>
-                <button
-                  onClick={async () => {
-                    const files = await importFolder().catch(alert);
-                    if (files && files.length > 0) {
-                      setReplayFiles(files);
-                      setMode(GameMode.ReplayFolder);
-                    }
-                  }}
-                >
-                  导入文件夹
-                </button>
+                <button onClick={openReplayFolder}>导入文件夹</button>
                 <button onClick={() => setMode(GameMode.Editor)}>摆盘器</button>
               </div>
             </div>
@@ -454,6 +600,10 @@ export function App() {
         <Match when={mode() === GameMode.Standalone}>
           <StandaloneParent
             logs={logs()}
+            files={replayFiles()}
+            activeFileIndex={replayIndex()}
+            onSelectFile={setReplayIndex}
+            onAddLogs={addReplayFiles}
             deck0={deck0()}
             deck1={deck1()}
             version={version()}
@@ -474,7 +624,13 @@ export function App() {
           </GameStateEditor>
         </Match>
         <Match when={mode() === GameMode.ReplayFolder}>
-          <ReplayFolderPlayer files={replayFiles()} />
+          <ReplayFolderPlayer
+            files={replayFiles()}
+            activeFileIndex={replayIndex()}
+            onSelectFile={setReplayIndex}
+            filesVersion={filesVersion()}
+            onPickFolder={openReplayFolder}
+          />
           <button
             onClick={() => {
               setReplayFiles([]);
@@ -501,6 +657,7 @@ export function App() {
         <Show when={loadDeckBuilder()}>
           <DeckBuilder
             class="deck-builder"
+            assetsManager={LOCAL_ASSETS_MANAGER}
             deck={deckBuilderValue()}
             onChangeDeck={setDeckBuilderValue}
           />

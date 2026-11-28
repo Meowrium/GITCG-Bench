@@ -39,6 +39,7 @@ export type {
   DeckCharacterFullInfo,
   CharacterSkillData,
   DeckCardInfo,
+  DeckCardKind,
   ChainEdgeBrief,
   ChainBrief,
 } from "./heuristics"

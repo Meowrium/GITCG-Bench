@@ -20,8 +20,10 @@
  *
  * 覆盖（全部离线、零 LLM、零引擎）：
  * 1. export winner 映射：planSide 换算 / draw / period / mirror-only / p1===p2 拒绝；
- * 2. own-generations 证据适配器：分组、X 为 opponent 侧的视角翻转（含 deckCodes
- *    位置序规范化）、多批合并 summary、state log 抽样拷贝、指纹幂等跳过；
+ * 2. own-generations 证据适配器（schema 3）：按对手卡组 × opponentRound 分组
+ *    （目录名 vs-<dj>-r<opponentRound>，相邻代不混池）、X 为 opponent 侧的视角翻转
+ *    （含 deckCodes 位置序规范化）、多批合并 summary（带 opponentModel/opponentRound）、
+ *    state log 抽样拷贝、指纹幂等跳过（旧 schema 产物强制重建）；
  * 3. battle 批 readiness/key 约定（enumerateBatches 纯逻辑经 fixture 复核）。
  *
  * 真实 LLM/引擎链路（author/battle/reflect 全流程）不在本脚本范围——见冒烟验收。
@@ -31,7 +33,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { collectResults, mapWinner } from "./tournament-export.js"
-import { buildEvidenceGroups } from "./tournament-evidence.js"
+import { EVIDENCE_SCHEMA_VERSION, buildEvidenceGroups, evidenceGroupDirName, selectGroupBatches } from "./tournament-evidence.js"
 import { parseGameVersion } from "../../src/runtime/plan-oneshot/version.js"
 
 let passed = 0
@@ -130,7 +132,17 @@ async function testExport(root: string): Promise<void> {
   check("mirror-only 仅含 di=dj 批（1 局）", views.byModelMirror.length === 1, `实为 ${views.byModelMirror.length}`)
   check("无 by-model-deck 镜像之外的重复", views.byModelDeckMirror.length === 1)
 
-  // p1===p2 拒绝（同选手对局）
+  // 单模型锦标赛 selfCross 批（同选手同代、跨卡组 di≠dj）：进卡组级视图，不进 by-model
+  const selfCrossDir = join(battles, "ds@r0__vs__ds@r0", "v6.3", "0-vs-1")
+  await writeJson(join(selfCrossDir, "summary.json"), summaryOf([perGameEntry(500, 0, 0, "game-0001")], 500))
+  const withSelf = await collectResults(battles, ["v6.3"])
+  check("selfCross 批进 by-model-deck（+1 局）", withSelf.byModelDeck.length === views.byModelDeck.length + 1)
+  check("selfCross 批不进 by-model（+0 局）", withSelf.byModel.length === views.byModel.length)
+  check("selfCross 批 deck 级 id 互不相同",
+    withSelf.byModelDeck.some((r) => r.p1 === "ds@v6.3/0@r0" && r.p2 === "ds@v6.3/1@r0"))
+  await rm(selfCrossDir, { recursive: true, force: true })
+
+  // p1===p2 拒绝（同选手同代同卡组 = 真·自博弈）
   const badDir = join(battles, "glm-5.3@r0__vs__glm-5.3@r0", "v6.3", "0-vs-0")
   await writeJson(join(badDir, "summary.json"), summaryOf([perGameEntry(400, 0, 0, "game-0001")], 400))
   let rejected = false
@@ -215,8 +227,51 @@ async function testEvidence(root: string): Promise<void> {
   check("收集到 1 个证据组（对手 deck 0）", result.groups.length === 1 && result.groups[0]!.opponentDeckIndex === 0, JSON.stringify(result.groups.map((g) => g.opponentDeckIndex)))
   check("总局数 = 2 + 2", result.totalGames === 4, `实为 ${result.totalGames}`)
   const groupDir = result.groups[0]!.dir
-  const merged = JSON.parse(await readFile(join(groupDir, "summary.json"), "utf-8")) as { games: number; gameVersion: string; wins: number; perGame: Array<{ gameDir: string }> }
+  const merged = JSON.parse(await readFile(join(groupDir, "summary.json"), "utf-8")) as {
+    schemaVersion?: number
+    games: number
+    gameVersion: string
+    wins: number
+    opponentDeckIndex?: number
+    opponentRound?: number
+    opponentModels?: string[]
+    keyStyles?: { prefixedGames: number; legacyGames: number }
+    perGame: Array<{
+      gameDir: string
+      source?: {
+        relDir: string
+        planId: string
+        traceName: string
+        opponentModel?: string
+        opponentRound?: number
+      }
+    }>
+  }
+  check("组目录按 schema 3 命名：vs-<dj>-r<opponentRound>",
+    groupDir.endsWith(evidenceGroupDirName(0, 0)) && groupDir.endsWith("vs-0-r0"), groupDir)
   check("合并 summary：games=4、gameVersion=环境版本", merged.games === 4 && merged.gameVersion === "v6.3.0")
+  check("合并 summary：显式 schema 3、对手身份与 keyStyles 合计", merged.schemaVersion === EVIDENCE_SCHEMA_VERSION
+    && merged.schemaVersion === 3
+    && merged.opponentDeckIndex === 0
+    && merged.opponentRound === 0
+    && Array.isArray(merged.opponentModels) && merged.opponentModels.join(",") === "ds"
+    && merged.keyStyles !== undefined
+    && merged.keyStyles.prefixedGames + merged.keyStyles.legacyGames === merged.games)
+  check("合并 summary：逐局 provenance 带来源批与 opponentModel/opponentRound", merged.perGame.every((g) =>
+    g.source !== undefined
+    && g.source.relDir.length > 0 && g.source.relDir.includes("__vs__")
+    && g.source.planId.length > 0 && g.source.traceName.length > 0
+    && g.source.opponentModel === "ds" && g.source.opponentRound === 0))
+  const fingerprint = JSON.parse(await readFile(join(groupDir, "evidence.fingerprint.json"), "utf-8")) as {
+    schemaVersion?: number
+    opponentDeckIndex?: number
+    opponentRound?: number
+    sources?: Array<{ relDir: string; opponentModel: string; opponentRound: number }>
+  }
+  check("来源指纹用 schema 3 且按对手组标注", fingerprint.schemaVersion === 3
+    && fingerprint.opponentDeckIndex === 0 && fingerprint.opponentRound === 0
+    && (fingerprint.sources ?? []).length === 2
+    && (fingerprint.sources ?? []).every((s) => s.relDir.length > 0 && s.opponentModel === "ds" && s.opponentRound === 0))
   check("合并 summary：X 视角 wins = 批1 的 2 + 批2 的 1", merged.wins === 3, `实为 ${merged.wins}`)
   check("perGame.gameDir 对齐 evidence 目录名", merged.perGame.every((g) => /^game-\d+$/.test(g.gameDir)))
 
@@ -236,7 +291,27 @@ async function testEvidence(root: string): Promise<void> {
   const archive = JSON.parse(await readFile(join(groupDir, "portfolio.side0.json"), "utf-8")) as { portfolioId: string; routing: string }
   check("archive 含 portfolioId（12 位内容寻址）与 routing", typeof archive.portfolioId === "string" && archive.portfolioId.length === 12 && archive.routing === "single:0", JSON.stringify({ portfolioId: archive.portfolioId, routing: archive.routing }))
 
-  // 幂等：重跑跳过（指纹一致）
+  // 旧产物即使来源指纹的其余字段不变，也因缺显式 schema 版本而重建。
+  const fingerprintPath = join(groupDir, "evidence.fingerprint.json")
+  const oldFingerprint = JSON.parse(await readFile(fingerprintPath, "utf-8")) as Record<string, unknown>
+  delete oldFingerprint.schemaVersion
+  await writeJson(fingerprintPath, oldFingerprint)
+  const oldSummary = JSON.parse(await readFile(join(groupDir, "summary.json"), "utf-8")) as Record<string, unknown>
+  delete oldSummary.schemaVersion
+  await writeJson(join(groupDir, "summary.json"), oldSummary)
+  const legacyRerun = await buildEvidenceGroups({
+    outRoot,
+    envLabel: "v6.3",
+    gameVersion,
+    deckCodes: [deckOpp],
+    model: "glm-5.3",
+    holdIndex: 0,
+    round: 1,
+    manifestPath: join(manifestDir, "portfolio.json"),
+  })
+  check("旧 schema 产物：来源不变仍重建", legacyRerun.groups.every((g) => !g.skipped), JSON.stringify(legacyRerun.groups.map((g) => g.skipped)))
+
+  // 幂等：新产物重跑跳过（指纹一致）
   const rerun = await buildEvidenceGroups({
     outRoot,
     envLabel: "v6.3",
@@ -249,14 +324,68 @@ async function testEvidence(root: string): Promise<void> {
   })
   check("重跑：指纹一致 → 组跳过重建", rerun.groups.every((g) => g.skipped), JSON.stringify(rerun.groups.map((g) => g.skipped)))
 
+  // 相邻代（对手 opponentRound 不同）保留，但必须各自成组、绝不混池（schema 3）
+  const b3 = join(battles, "glm-5.3@r0__vs__ds@r1", "v6.3", "0-vs-0")
+  await writeJson(join(b3, "summary.json"), summaryOf([perGameEntry(31, 0, 0, "game-0001")], 30))
+  await writeJson(join(b3, "game-0001", "plan_trace.json"), traceOf([deckX, deckOpp], 0))
+  const withNextGen = await buildEvidenceGroups({
+    outRoot,
+    envLabel: "v6.3",
+    gameVersion,
+    deckCodes: [deckOpp],
+    model: "glm-5.3",
+    holdIndex: 0,
+    round: 1,
+    manifestPath: join(manifestDir, "portfolio.json"),
+  })
+  const r0Group = withNextGen.groups.find((g) => g.opponentRound === 0)
+  const r1Group = withNextGen.groups.find((g) => g.opponentRound === 1)
+  check("opponentRound 分组：r0 与 r1 各成一组、组目录名不混池",
+    withNextGen.groups.length === 2
+    && r0Group !== undefined && r0Group.dir.endsWith("vs-0-r0")
+    && r1Group !== undefined && r1Group.dir.endsWith(evidenceGroupDirName(0, 1))
+    && withNextGen.groups.every((g) => g.dir.endsWith(`vs-${g.opponentDeckIndex}-r${g.opponentRound}`)),
+    JSON.stringify(withNextGen.groups.map((g) => [g.dir, g.opponentRound])))
+  check("相邻代不重算已新鲜组：r0 跳过、r1 新建",
+    r0Group?.skipped === true && r1Group?.skipped === false && r1Group.gameCount === 1,
+    JSON.stringify({ r0: r0Group?.skipped, r1: r1Group?.skipped, games: r1Group?.gameCount }))
+  if (r1Group !== undefined) {
+    const mergedR1 = JSON.parse(await readFile(join(r1Group.dir, "summary.json"), "utf-8")) as {
+      schemaVersion?: number
+      games: number
+      opponentRound?: number
+      perGame: Array<{ source?: { opponentRound?: number } }>
+    }
+    check("r1 组 summary 只含该代证据（games=1、opponentRound=1）",
+      mergedR1.schemaVersion === 3 && mergedR1.games === 1
+      && mergedR1.opponentRound === 1
+      && mergedR1.perGame.every((g) => g.source?.opponentRound === 1))
+  }
+
   await rm(outRoot, { recursive: true, force: true })
 }
 
 // ── 主流程 ───────────────────────────────────────────────────────────────
 
+function testGroupCap(): void {
+  const sources = Array.from({ length: 9 }, (_, i) => ({ relDir: `b${i}` }))
+  const games = (): number => 4
+  const all = selectGroupBatches(sources, 0, games, 0)
+  check("组内上限 0 = 全量", all.length === 9, String(all.length))
+  const capped = selectGroupBatches(sources, 18, games, 0)
+  check(
+    "组内上限 18 / 批 4 → 4 批且不重复",
+    capped.length === 4 && new Set(capped.map((s) => s.relDir)).size === 4,
+    capped.map((s) => s.relDir).join(","),
+  )
+  const rotated = selectGroupBatches(sources, 18, games, 3)
+  check("组内上限按 holdIndex 旋转", rotated[0]!.relDir !== capped[0]!.relDir, `${capped[0]!.relDir} vs ${rotated[0]!.relDir}`)
+}
+
 async function main(): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "tournament-selfcheck-"))
   try {
+    testGroupCap()
     await testExport(root)
     await testEvidence(root)
   } finally {

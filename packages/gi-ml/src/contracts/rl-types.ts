@@ -474,6 +474,17 @@ export interface DecisionPointLogV1 {
   selected_candidate_id: string | null
   selected_route: ActionRouteV1
   reward_breakdown: RewardBreakdownV1 | null
+  /**
+   * @deprecated W4.4（归因管线技术债，2026-09）— **无生产者**：生产端
+   * `@gi-tcg/agent` 的 `buildDecisionPointLogV1` 恒写 `null`
+   * （`DecisionPointLogBuildInputV1.valuePrediction` 全仓零引用），本仓亦无读取该键
+   * 的代码（TS 管线与 `python/` 均不消费）⇒ 恒为 `null` 的死字段。
+   *
+   * 保留而非删除的原因：本接口是跨语言契约（`@gi-tcg/ml/contracts`），
+   * `packages/gitcg-theory/gi-tcg/framework/rl-implementation-spec.md` 已声明该键，
+   * 删除属契约破坏性变更、需版本升级。归因管线的 per-decision 价值读数改由
+   * Φ（potential-based，见 action-attribution-spec.md）承担，不再走此键。
+   */
   value_prediction: number | null
   terminal_outcome: number | null
   model_version: string
@@ -579,6 +590,13 @@ export interface ObservationExportOptionsV1 {
   }
   knownOpponentDeckDefinitionIds?: number[]
   knownOpponentRevealedDefinitionIds?: number[]
+  /**
+   * 隐藏信息估计模式（rl-implementation-spec §3.9 / §18.3 P3）：
+   * - `"estimated"`（缺省）：经 hidden-info-estimator 的概率上界公式填充
+   *   `expected_type_counts` 与 `expected_response_buckets`。
+   * - `"placeholder"`：旧行为控制臂——两个字段恒为 0（A/B 对照用）。
+   */
+  hiddenEstimateMode?: "placeholder" | "estimated"
 }
 
 export interface DecisionPointExportOptionsV1 {
@@ -614,6 +632,10 @@ export interface DecisionPointLogBuildInputV1 {
   selectedCandidateId?: string | null
   selectedRoute?: ActionRouteV1 | null
   rewardBreakdown?: RewardBreakdownV1 | null
+  /**
+   * @deprecated W4.4 — 见 `DecisionPointLogV1.value_prediction`：全仓无调用点传入，
+   * 传入也只会落成恒 `null` 的占位字段。新代码不要使用。
+   */
   valuePrediction?: number | null
   terminalOutcome?: number | null
   modelVersion: string

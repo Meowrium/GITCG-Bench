@@ -1,0 +1,2168 @@
+{
+  "schema": "nesy-fm-anchor-manifest/1",
+  "batches": 120,
+  "games": 1680,
+  "seedStartIndexInH": 4970,
+  "rows": [
+    {
+      "config": "configs/baseline__deepseek-flash__d0__r0.json",
+      "opponent": "baseline",
+      "model": "deepseek-flash",
+      "deckIndex": 0,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93004970,
+        93004971,
+        93004972,
+        93004973,
+        93004974,
+        93004975,
+        93004976
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/deepseek-flash/d0/r0"
+    },
+    {
+      "config": "configs/random__deepseek-flash__d0__r0.json",
+      "opponent": "random",
+      "model": "deepseek-flash",
+      "deckIndex": 0,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93004977,
+        93004978,
+        93004979,
+        93004980,
+        93004981,
+        93004982,
+        93004983
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/deepseek-flash/d0/r0"
+    },
+    {
+      "config": "configs/baseline__deepseek-flash__d0__r1.json",
+      "opponent": "baseline",
+      "model": "deepseek-flash",
+      "deckIndex": 0,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93004984,
+        93004985,
+        93004986,
+        93004987,
+        93004988,
+        93004989,
+        93004990
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/deepseek-flash/d0/r1"
+    },
+    {
+      "config": "configs/random__deepseek-flash__d0__r1.json",
+      "opponent": "random",
+      "model": "deepseek-flash",
+      "deckIndex": 0,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93004991,
+        93004992,
+        93004993,
+        93004994,
+        93004995,
+        93004996,
+        93004997
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/deepseek-flash/d0/r1"
+    },
+    {
+      "config": "configs/baseline__deepseek-flash__d0__r2.json",
+      "opponent": "baseline",
+      "model": "deepseek-flash",
+      "deckIndex": 0,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93004998,
+        93004999,
+        93005000,
+        93005001,
+        93005002,
+        93005003,
+        93005004
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/deepseek-flash/d0/r2"
+    },
+    {
+      "config": "configs/random__deepseek-flash__d0__r2.json",
+      "opponent": "random",
+      "model": "deepseek-flash",
+      "deckIndex": 0,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005005,
+        93005006,
+        93005007,
+        93005008,
+        93005009,
+        93005010,
+        93005011
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/deepseek-flash/d0/r2"
+    },
+    {
+      "config": "configs/baseline__deepseek-flash__d1__r0.json",
+      "opponent": "baseline",
+      "model": "deepseek-flash",
+      "deckIndex": 1,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005012,
+        93005013,
+        93005014,
+        93005015,
+        93005016,
+        93005017,
+        93005018
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/deepseek-flash/d1/r0"
+    },
+    {
+      "config": "configs/random__deepseek-flash__d1__r0.json",
+      "opponent": "random",
+      "model": "deepseek-flash",
+      "deckIndex": 1,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005019,
+        93005020,
+        93005021,
+        93005022,
+        93005023,
+        93005024,
+        93005025
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/deepseek-flash/d1/r0"
+    },
+    {
+      "config": "configs/baseline__deepseek-flash__d1__r1.json",
+      "opponent": "baseline",
+      "model": "deepseek-flash",
+      "deckIndex": 1,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005026,
+        93005027,
+        93005028,
+        93005029,
+        93005030,
+        93005031,
+        93005032
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/deepseek-flash/d1/r1"
+    },
+    {
+      "config": "configs/random__deepseek-flash__d1__r1.json",
+      "opponent": "random",
+      "model": "deepseek-flash",
+      "deckIndex": 1,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005033,
+        93005034,
+        93005035,
+        93005036,
+        93005037,
+        93005038,
+        93005039
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/deepseek-flash/d1/r1"
+    },
+    {
+      "config": "configs/baseline__deepseek-flash__d1__r2.json",
+      "opponent": "baseline",
+      "model": "deepseek-flash",
+      "deckIndex": 1,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005040,
+        93005041,
+        93005042,
+        93005043,
+        93005044,
+        93005045,
+        93005046
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/deepseek-flash/d1/r2"
+    },
+    {
+      "config": "configs/random__deepseek-flash__d1__r2.json",
+      "opponent": "random",
+      "model": "deepseek-flash",
+      "deckIndex": 1,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005047,
+        93005048,
+        93005049,
+        93005050,
+        93005051,
+        93005052,
+        93005053
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/deepseek-flash/d1/r2"
+    },
+    {
+      "config": "configs/baseline__deepseek-flash__d2__r0.json",
+      "opponent": "baseline",
+      "model": "deepseek-flash",
+      "deckIndex": 2,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005054,
+        93005055,
+        93005056,
+        93005057,
+        93005058,
+        93005059,
+        93005060
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/deepseek-flash/d2/r0"
+    },
+    {
+      "config": "configs/random__deepseek-flash__d2__r0.json",
+      "opponent": "random",
+      "model": "deepseek-flash",
+      "deckIndex": 2,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005061,
+        93005062,
+        93005063,
+        93005064,
+        93005065,
+        93005066,
+        93005067
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/deepseek-flash/d2/r0"
+    },
+    {
+      "config": "configs/baseline__deepseek-flash__d2__r1.json",
+      "opponent": "baseline",
+      "model": "deepseek-flash",
+      "deckIndex": 2,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005068,
+        93005069,
+        93005070,
+        93005071,
+        93005072,
+        93005073,
+        93005074
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/deepseek-flash/d2/r1"
+    },
+    {
+      "config": "configs/random__deepseek-flash__d2__r1.json",
+      "opponent": "random",
+      "model": "deepseek-flash",
+      "deckIndex": 2,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005075,
+        93005076,
+        93005077,
+        93005078,
+        93005079,
+        93005080,
+        93005081
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/deepseek-flash/d2/r1"
+    },
+    {
+      "config": "configs/baseline__deepseek-flash__d2__r2.json",
+      "opponent": "baseline",
+      "model": "deepseek-flash",
+      "deckIndex": 2,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005082,
+        93005083,
+        93005084,
+        93005085,
+        93005086,
+        93005087,
+        93005088
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/deepseek-flash/d2/r2"
+    },
+    {
+      "config": "configs/random__deepseek-flash__d2__r2.json",
+      "opponent": "random",
+      "model": "deepseek-flash",
+      "deckIndex": 2,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005089,
+        93005090,
+        93005091,
+        93005092,
+        93005093,
+        93005094,
+        93005095
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/deepseek-flash/d2/r2"
+    },
+    {
+      "config": "configs/baseline__deepseek-flash__d3__r0.json",
+      "opponent": "baseline",
+      "model": "deepseek-flash",
+      "deckIndex": 3,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005096,
+        93005097,
+        93005098,
+        93005099,
+        93005100,
+        93005101,
+        93005102
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/deepseek-flash/d3/r0"
+    },
+    {
+      "config": "configs/random__deepseek-flash__d3__r0.json",
+      "opponent": "random",
+      "model": "deepseek-flash",
+      "deckIndex": 3,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005103,
+        93005104,
+        93005105,
+        93005106,
+        93005107,
+        93005108,
+        93005109
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/deepseek-flash/d3/r0"
+    },
+    {
+      "config": "configs/baseline__deepseek-flash__d3__r1.json",
+      "opponent": "baseline",
+      "model": "deepseek-flash",
+      "deckIndex": 3,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005110,
+        93005111,
+        93005112,
+        93005113,
+        93005114,
+        93005115,
+        93005116
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/deepseek-flash/d3/r1"
+    },
+    {
+      "config": "configs/random__deepseek-flash__d3__r1.json",
+      "opponent": "random",
+      "model": "deepseek-flash",
+      "deckIndex": 3,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005117,
+        93005118,
+        93005119,
+        93005120,
+        93005121,
+        93005122,
+        93005123
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/deepseek-flash/d3/r1"
+    },
+    {
+      "config": "configs/baseline__deepseek-flash__d3__r2.json",
+      "opponent": "baseline",
+      "model": "deepseek-flash",
+      "deckIndex": 3,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005124,
+        93005125,
+        93005126,
+        93005127,
+        93005128,
+        93005129,
+        93005130
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/deepseek-flash/d3/r2"
+    },
+    {
+      "config": "configs/random__deepseek-flash__d3__r2.json",
+      "opponent": "random",
+      "model": "deepseek-flash",
+      "deckIndex": 3,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005131,
+        93005132,
+        93005133,
+        93005134,
+        93005135,
+        93005136,
+        93005137
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/deepseek-flash/d3/r2"
+    },
+    {
+      "config": "configs/baseline__qwen3.8-flash__d0__r0.json",
+      "opponent": "baseline",
+      "model": "qwen3.8-flash",
+      "deckIndex": 0,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005138,
+        93005139,
+        93005140,
+        93005141,
+        93005142,
+        93005143,
+        93005144
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/qwen3.8-flash/d0/r0"
+    },
+    {
+      "config": "configs/random__qwen3.8-flash__d0__r0.json",
+      "opponent": "random",
+      "model": "qwen3.8-flash",
+      "deckIndex": 0,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005145,
+        93005146,
+        93005147,
+        93005148,
+        93005149,
+        93005150,
+        93005151
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/qwen3.8-flash/d0/r0"
+    },
+    {
+      "config": "configs/baseline__qwen3.8-flash__d0__r1.json",
+      "opponent": "baseline",
+      "model": "qwen3.8-flash",
+      "deckIndex": 0,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005152,
+        93005153,
+        93005154,
+        93005155,
+        93005156,
+        93005157,
+        93005158
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/qwen3.8-flash/d0/r1"
+    },
+    {
+      "config": "configs/random__qwen3.8-flash__d0__r1.json",
+      "opponent": "random",
+      "model": "qwen3.8-flash",
+      "deckIndex": 0,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005159,
+        93005160,
+        93005161,
+        93005162,
+        93005163,
+        93005164,
+        93005165
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/qwen3.8-flash/d0/r1"
+    },
+    {
+      "config": "configs/baseline__qwen3.8-flash__d0__r2.json",
+      "opponent": "baseline",
+      "model": "qwen3.8-flash",
+      "deckIndex": 0,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005166,
+        93005167,
+        93005168,
+        93005169,
+        93005170,
+        93005171,
+        93005172
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/qwen3.8-flash/d0/r2"
+    },
+    {
+      "config": "configs/random__qwen3.8-flash__d0__r2.json",
+      "opponent": "random",
+      "model": "qwen3.8-flash",
+      "deckIndex": 0,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005173,
+        93005174,
+        93005175,
+        93005176,
+        93005177,
+        93005178,
+        93005179
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/qwen3.8-flash/d0/r2"
+    },
+    {
+      "config": "configs/baseline__qwen3.8-flash__d1__r0.json",
+      "opponent": "baseline",
+      "model": "qwen3.8-flash",
+      "deckIndex": 1,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005180,
+        93005181,
+        93005182,
+        93005183,
+        93005184,
+        93005185,
+        93005186
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/qwen3.8-flash/d1/r0"
+    },
+    {
+      "config": "configs/random__qwen3.8-flash__d1__r0.json",
+      "opponent": "random",
+      "model": "qwen3.8-flash",
+      "deckIndex": 1,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005187,
+        93005188,
+        93005189,
+        93005190,
+        93005191,
+        93005192,
+        93005193
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/qwen3.8-flash/d1/r0"
+    },
+    {
+      "config": "configs/baseline__qwen3.8-flash__d1__r1.json",
+      "opponent": "baseline",
+      "model": "qwen3.8-flash",
+      "deckIndex": 1,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005194,
+        93005195,
+        93005196,
+        93005197,
+        93005198,
+        93005199,
+        93005200
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/qwen3.8-flash/d1/r1"
+    },
+    {
+      "config": "configs/random__qwen3.8-flash__d1__r1.json",
+      "opponent": "random",
+      "model": "qwen3.8-flash",
+      "deckIndex": 1,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005201,
+        93005202,
+        93005203,
+        93005204,
+        93005205,
+        93005206,
+        93005207
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/qwen3.8-flash/d1/r1"
+    },
+    {
+      "config": "configs/baseline__qwen3.8-flash__d1__r2.json",
+      "opponent": "baseline",
+      "model": "qwen3.8-flash",
+      "deckIndex": 1,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005208,
+        93005209,
+        93005210,
+        93005211,
+        93005212,
+        93005213,
+        93005214
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/qwen3.8-flash/d1/r2"
+    },
+    {
+      "config": "configs/random__qwen3.8-flash__d1__r2.json",
+      "opponent": "random",
+      "model": "qwen3.8-flash",
+      "deckIndex": 1,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005215,
+        93005216,
+        93005217,
+        93005218,
+        93005219,
+        93005220,
+        93005221
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/qwen3.8-flash/d1/r2"
+    },
+    {
+      "config": "configs/baseline__qwen3.8-flash__d2__r0.json",
+      "opponent": "baseline",
+      "model": "qwen3.8-flash",
+      "deckIndex": 2,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005222,
+        93005223,
+        93005224,
+        93005225,
+        93005226,
+        93005227,
+        93005228
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/qwen3.8-flash/d2/r0"
+    },
+    {
+      "config": "configs/random__qwen3.8-flash__d2__r0.json",
+      "opponent": "random",
+      "model": "qwen3.8-flash",
+      "deckIndex": 2,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005229,
+        93005230,
+        93005231,
+        93005232,
+        93005233,
+        93005234,
+        93005235
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/qwen3.8-flash/d2/r0"
+    },
+    {
+      "config": "configs/baseline__qwen3.8-flash__d2__r1.json",
+      "opponent": "baseline",
+      "model": "qwen3.8-flash",
+      "deckIndex": 2,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005236,
+        93005237,
+        93005238,
+        93005239,
+        93005240,
+        93005241,
+        93005242
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/qwen3.8-flash/d2/r1"
+    },
+    {
+      "config": "configs/random__qwen3.8-flash__d2__r1.json",
+      "opponent": "random",
+      "model": "qwen3.8-flash",
+      "deckIndex": 2,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005243,
+        93005244,
+        93005245,
+        93005246,
+        93005247,
+        93005248,
+        93005249
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/qwen3.8-flash/d2/r1"
+    },
+    {
+      "config": "configs/baseline__qwen3.8-flash__d2__r2.json",
+      "opponent": "baseline",
+      "model": "qwen3.8-flash",
+      "deckIndex": 2,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005250,
+        93005251,
+        93005252,
+        93005253,
+        93005254,
+        93005255,
+        93005256
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/qwen3.8-flash/d2/r2"
+    },
+    {
+      "config": "configs/random__qwen3.8-flash__d2__r2.json",
+      "opponent": "random",
+      "model": "qwen3.8-flash",
+      "deckIndex": 2,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005257,
+        93005258,
+        93005259,
+        93005260,
+        93005261,
+        93005262,
+        93005263
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/qwen3.8-flash/d2/r2"
+    },
+    {
+      "config": "configs/baseline__qwen3.8-flash__d3__r0.json",
+      "opponent": "baseline",
+      "model": "qwen3.8-flash",
+      "deckIndex": 3,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005264,
+        93005265,
+        93005266,
+        93005267,
+        93005268,
+        93005269,
+        93005270
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/qwen3.8-flash/d3/r0"
+    },
+    {
+      "config": "configs/random__qwen3.8-flash__d3__r0.json",
+      "opponent": "random",
+      "model": "qwen3.8-flash",
+      "deckIndex": 3,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005271,
+        93005272,
+        93005273,
+        93005274,
+        93005275,
+        93005276,
+        93005277
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/qwen3.8-flash/d3/r0"
+    },
+    {
+      "config": "configs/baseline__qwen3.8-flash__d3__r1.json",
+      "opponent": "baseline",
+      "model": "qwen3.8-flash",
+      "deckIndex": 3,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005278,
+        93005279,
+        93005280,
+        93005281,
+        93005282,
+        93005283,
+        93005284
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/qwen3.8-flash/d3/r1"
+    },
+    {
+      "config": "configs/random__qwen3.8-flash__d3__r1.json",
+      "opponent": "random",
+      "model": "qwen3.8-flash",
+      "deckIndex": 3,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005285,
+        93005286,
+        93005287,
+        93005288,
+        93005289,
+        93005290,
+        93005291
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/qwen3.8-flash/d3/r1"
+    },
+    {
+      "config": "configs/baseline__qwen3.8-flash__d3__r2.json",
+      "opponent": "baseline",
+      "model": "qwen3.8-flash",
+      "deckIndex": 3,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005292,
+        93005293,
+        93005294,
+        93005295,
+        93005296,
+        93005297,
+        93005298
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/qwen3.8-flash/d3/r2"
+    },
+    {
+      "config": "configs/random__qwen3.8-flash__d3__r2.json",
+      "opponent": "random",
+      "model": "qwen3.8-flash",
+      "deckIndex": 3,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005299,
+        93005300,
+        93005301,
+        93005302,
+        93005303,
+        93005304,
+        93005305
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/qwen3.8-flash/d3/r2"
+    },
+    {
+      "config": "configs/baseline__glm-5.3-flash__d0__r0.json",
+      "opponent": "baseline",
+      "model": "glm-5.3-flash",
+      "deckIndex": 0,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005306,
+        93005307,
+        93005308,
+        93005309,
+        93005310,
+        93005311,
+        93005312
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/glm-5.3-flash/d0/r0"
+    },
+    {
+      "config": "configs/random__glm-5.3-flash__d0__r0.json",
+      "opponent": "random",
+      "model": "glm-5.3-flash",
+      "deckIndex": 0,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005313,
+        93005314,
+        93005315,
+        93005316,
+        93005317,
+        93005318,
+        93005319
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/glm-5.3-flash/d0/r0"
+    },
+    {
+      "config": "configs/baseline__glm-5.3-flash__d0__r1.json",
+      "opponent": "baseline",
+      "model": "glm-5.3-flash",
+      "deckIndex": 0,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005320,
+        93005321,
+        93005322,
+        93005323,
+        93005324,
+        93005325,
+        93005326
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/glm-5.3-flash/d0/r1"
+    },
+    {
+      "config": "configs/random__glm-5.3-flash__d0__r1.json",
+      "opponent": "random",
+      "model": "glm-5.3-flash",
+      "deckIndex": 0,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005327,
+        93005328,
+        93005329,
+        93005330,
+        93005331,
+        93005332,
+        93005333
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/glm-5.3-flash/d0/r1"
+    },
+    {
+      "config": "configs/baseline__glm-5.3-flash__d0__r2.json",
+      "opponent": "baseline",
+      "model": "glm-5.3-flash",
+      "deckIndex": 0,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005334,
+        93005335,
+        93005336,
+        93005337,
+        93005338,
+        93005339,
+        93005340
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/glm-5.3-flash/d0/r2"
+    },
+    {
+      "config": "configs/random__glm-5.3-flash__d0__r2.json",
+      "opponent": "random",
+      "model": "glm-5.3-flash",
+      "deckIndex": 0,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005341,
+        93005342,
+        93005343,
+        93005344,
+        93005345,
+        93005346,
+        93005347
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/glm-5.3-flash/d0/r2"
+    },
+    {
+      "config": "configs/baseline__glm-5.3-flash__d1__r0.json",
+      "opponent": "baseline",
+      "model": "glm-5.3-flash",
+      "deckIndex": 1,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005348,
+        93005349,
+        93005350,
+        93005351,
+        93005352,
+        93005353,
+        93005354
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/glm-5.3-flash/d1/r0"
+    },
+    {
+      "config": "configs/random__glm-5.3-flash__d1__r0.json",
+      "opponent": "random",
+      "model": "glm-5.3-flash",
+      "deckIndex": 1,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005355,
+        93005356,
+        93005357,
+        93005358,
+        93005359,
+        93005360,
+        93005361
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/glm-5.3-flash/d1/r0"
+    },
+    {
+      "config": "configs/baseline__glm-5.3-flash__d1__r1.json",
+      "opponent": "baseline",
+      "model": "glm-5.3-flash",
+      "deckIndex": 1,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005362,
+        93005363,
+        93005364,
+        93005365,
+        93005366,
+        93005367,
+        93005368
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/glm-5.3-flash/d1/r1"
+    },
+    {
+      "config": "configs/random__glm-5.3-flash__d1__r1.json",
+      "opponent": "random",
+      "model": "glm-5.3-flash",
+      "deckIndex": 1,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005369,
+        93005370,
+        93005371,
+        93005372,
+        93005373,
+        93005374,
+        93005375
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/glm-5.3-flash/d1/r1"
+    },
+    {
+      "config": "configs/baseline__glm-5.3-flash__d1__r2.json",
+      "opponent": "baseline",
+      "model": "glm-5.3-flash",
+      "deckIndex": 1,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005376,
+        93005377,
+        93005378,
+        93005379,
+        93005380,
+        93005381,
+        93005382
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/glm-5.3-flash/d1/r2"
+    },
+    {
+      "config": "configs/random__glm-5.3-flash__d1__r2.json",
+      "opponent": "random",
+      "model": "glm-5.3-flash",
+      "deckIndex": 1,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005383,
+        93005384,
+        93005385,
+        93005386,
+        93005387,
+        93005388,
+        93005389
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/glm-5.3-flash/d1/r2"
+    },
+    {
+      "config": "configs/baseline__glm-5.3-flash__d2__r0.json",
+      "opponent": "baseline",
+      "model": "glm-5.3-flash",
+      "deckIndex": 2,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005390,
+        93005391,
+        93005392,
+        93005393,
+        93005394,
+        93005395,
+        93005396
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/glm-5.3-flash/d2/r0"
+    },
+    {
+      "config": "configs/random__glm-5.3-flash__d2__r0.json",
+      "opponent": "random",
+      "model": "glm-5.3-flash",
+      "deckIndex": 2,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005397,
+        93005398,
+        93005399,
+        93005400,
+        93005401,
+        93005402,
+        93005403
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/glm-5.3-flash/d2/r0"
+    },
+    {
+      "config": "configs/baseline__glm-5.3-flash__d2__r1.json",
+      "opponent": "baseline",
+      "model": "glm-5.3-flash",
+      "deckIndex": 2,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005404,
+        93005405,
+        93005406,
+        93005407,
+        93005408,
+        93005409,
+        93005410
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/glm-5.3-flash/d2/r1"
+    },
+    {
+      "config": "configs/random__glm-5.3-flash__d2__r1.json",
+      "opponent": "random",
+      "model": "glm-5.3-flash",
+      "deckIndex": 2,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005411,
+        93005412,
+        93005413,
+        93005414,
+        93005415,
+        93005416,
+        93005417
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/glm-5.3-flash/d2/r1"
+    },
+    {
+      "config": "configs/baseline__glm-5.3-flash__d2__r2.json",
+      "opponent": "baseline",
+      "model": "glm-5.3-flash",
+      "deckIndex": 2,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005418,
+        93005419,
+        93005420,
+        93005421,
+        93005422,
+        93005423,
+        93005424
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/glm-5.3-flash/d2/r2"
+    },
+    {
+      "config": "configs/random__glm-5.3-flash__d2__r2.json",
+      "opponent": "random",
+      "model": "glm-5.3-flash",
+      "deckIndex": 2,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005425,
+        93005426,
+        93005427,
+        93005428,
+        93005429,
+        93005430,
+        93005431
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/glm-5.3-flash/d2/r2"
+    },
+    {
+      "config": "configs/baseline__glm-5.3-flash__d3__r0.json",
+      "opponent": "baseline",
+      "model": "glm-5.3-flash",
+      "deckIndex": 3,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005432,
+        93005433,
+        93005434,
+        93005435,
+        93005436,
+        93005437,
+        93005438
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/glm-5.3-flash/d3/r0"
+    },
+    {
+      "config": "configs/random__glm-5.3-flash__d3__r0.json",
+      "opponent": "random",
+      "model": "glm-5.3-flash",
+      "deckIndex": 3,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005439,
+        93005440,
+        93005441,
+        93005442,
+        93005443,
+        93005444,
+        93005445
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/glm-5.3-flash/d3/r0"
+    },
+    {
+      "config": "configs/baseline__glm-5.3-flash__d3__r1.json",
+      "opponent": "baseline",
+      "model": "glm-5.3-flash",
+      "deckIndex": 3,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005446,
+        93005447,
+        93005448,
+        93005449,
+        93005450,
+        93005451,
+        93005452
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/glm-5.3-flash/d3/r1"
+    },
+    {
+      "config": "configs/random__glm-5.3-flash__d3__r1.json",
+      "opponent": "random",
+      "model": "glm-5.3-flash",
+      "deckIndex": 3,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005453,
+        93005454,
+        93005455,
+        93005456,
+        93005457,
+        93005458,
+        93005459
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/glm-5.3-flash/d3/r1"
+    },
+    {
+      "config": "configs/baseline__glm-5.3-flash__d3__r2.json",
+      "opponent": "baseline",
+      "model": "glm-5.3-flash",
+      "deckIndex": 3,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005460,
+        93005461,
+        93005462,
+        93005463,
+        93005464,
+        93005465,
+        93005466
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/glm-5.3-flash/d3/r2"
+    },
+    {
+      "config": "configs/random__glm-5.3-flash__d3__r2.json",
+      "opponent": "random",
+      "model": "glm-5.3-flash",
+      "deckIndex": 3,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005467,
+        93005468,
+        93005469,
+        93005470,
+        93005471,
+        93005472,
+        93005473
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/glm-5.3-flash/d3/r2"
+    },
+    {
+      "config": "configs/baseline__mimo-v2.6-flash__d0__r0.json",
+      "opponent": "baseline",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 0,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005474,
+        93005475,
+        93005476,
+        93005477,
+        93005478,
+        93005479,
+        93005480
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/mimo-v2.6-flash/d0/r0"
+    },
+    {
+      "config": "configs/random__mimo-v2.6-flash__d0__r0.json",
+      "opponent": "random",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 0,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005481,
+        93005482,
+        93005483,
+        93005484,
+        93005485,
+        93005486,
+        93005487
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/mimo-v2.6-flash/d0/r0"
+    },
+    {
+      "config": "configs/baseline__mimo-v2.6-flash__d0__r1.json",
+      "opponent": "baseline",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 0,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005488,
+        93005489,
+        93005490,
+        93005491,
+        93005492,
+        93005493,
+        93005494
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/mimo-v2.6-flash/d0/r1"
+    },
+    {
+      "config": "configs/random__mimo-v2.6-flash__d0__r1.json",
+      "opponent": "random",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 0,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005495,
+        93005496,
+        93005497,
+        93005498,
+        93005499,
+        93005500,
+        93005501
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/mimo-v2.6-flash/d0/r1"
+    },
+    {
+      "config": "configs/baseline__mimo-v2.6-flash__d0__r2.json",
+      "opponent": "baseline",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 0,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005502,
+        93005503,
+        93005504,
+        93005505,
+        93005506,
+        93005507,
+        93005508
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/mimo-v2.6-flash/d0/r2"
+    },
+    {
+      "config": "configs/random__mimo-v2.6-flash__d0__r2.json",
+      "opponent": "random",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 0,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005509,
+        93005510,
+        93005511,
+        93005512,
+        93005513,
+        93005514,
+        93005515
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/mimo-v2.6-flash/d0/r2"
+    },
+    {
+      "config": "configs/baseline__mimo-v2.6-flash__d1__r0.json",
+      "opponent": "baseline",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 1,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005516,
+        93005517,
+        93005518,
+        93005519,
+        93005520,
+        93005521,
+        93005522
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/mimo-v2.6-flash/d1/r0"
+    },
+    {
+      "config": "configs/random__mimo-v2.6-flash__d1__r0.json",
+      "opponent": "random",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 1,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005523,
+        93005524,
+        93005525,
+        93005526,
+        93005527,
+        93005528,
+        93005529
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/mimo-v2.6-flash/d1/r0"
+    },
+    {
+      "config": "configs/baseline__mimo-v2.6-flash__d1__r1.json",
+      "opponent": "baseline",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 1,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005530,
+        93005531,
+        93005532,
+        93005533,
+        93005534,
+        93005535,
+        93005536
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/mimo-v2.6-flash/d1/r1"
+    },
+    {
+      "config": "configs/random__mimo-v2.6-flash__d1__r1.json",
+      "opponent": "random",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 1,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005537,
+        93005538,
+        93005539,
+        93005540,
+        93005541,
+        93005542,
+        93005543
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/mimo-v2.6-flash/d1/r1"
+    },
+    {
+      "config": "configs/baseline__mimo-v2.6-flash__d1__r2.json",
+      "opponent": "baseline",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 1,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005544,
+        93005545,
+        93005546,
+        93005547,
+        93005548,
+        93005549,
+        93005550
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/mimo-v2.6-flash/d1/r2"
+    },
+    {
+      "config": "configs/random__mimo-v2.6-flash__d1__r2.json",
+      "opponent": "random",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 1,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005551,
+        93005552,
+        93005553,
+        93005554,
+        93005555,
+        93005556,
+        93005557
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/mimo-v2.6-flash/d1/r2"
+    },
+    {
+      "config": "configs/baseline__mimo-v2.6-flash__d2__r0.json",
+      "opponent": "baseline",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 2,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005558,
+        93005559,
+        93005560,
+        93005561,
+        93005562,
+        93005563,
+        93005564
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/mimo-v2.6-flash/d2/r0"
+    },
+    {
+      "config": "configs/random__mimo-v2.6-flash__d2__r0.json",
+      "opponent": "random",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 2,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005565,
+        93005566,
+        93005567,
+        93005568,
+        93005569,
+        93005570,
+        93005571
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/mimo-v2.6-flash/d2/r0"
+    },
+    {
+      "config": "configs/baseline__mimo-v2.6-flash__d2__r1.json",
+      "opponent": "baseline",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 2,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005572,
+        93005573,
+        93005574,
+        93005575,
+        93005576,
+        93005577,
+        93005578
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/mimo-v2.6-flash/d2/r1"
+    },
+    {
+      "config": "configs/random__mimo-v2.6-flash__d2__r1.json",
+      "opponent": "random",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 2,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005579,
+        93005580,
+        93005581,
+        93005582,
+        93005583,
+        93005584,
+        93005585
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/mimo-v2.6-flash/d2/r1"
+    },
+    {
+      "config": "configs/baseline__mimo-v2.6-flash__d2__r2.json",
+      "opponent": "baseline",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 2,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005586,
+        93005587,
+        93005588,
+        93005589,
+        93005590,
+        93005591,
+        93005592
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/mimo-v2.6-flash/d2/r2"
+    },
+    {
+      "config": "configs/random__mimo-v2.6-flash__d2__r2.json",
+      "opponent": "random",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 2,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005593,
+        93005594,
+        93005595,
+        93005596,
+        93005597,
+        93005598,
+        93005599
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/mimo-v2.6-flash/d2/r2"
+    },
+    {
+      "config": "configs/baseline__mimo-v2.6-flash__d3__r0.json",
+      "opponent": "baseline",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 3,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005600,
+        93005601,
+        93005602,
+        93005603,
+        93005604,
+        93005605,
+        93005606
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/mimo-v2.6-flash/d3/r0"
+    },
+    {
+      "config": "configs/random__mimo-v2.6-flash__d3__r0.json",
+      "opponent": "random",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 3,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005607,
+        93005608,
+        93005609,
+        93005610,
+        93005611,
+        93005612,
+        93005613
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/mimo-v2.6-flash/d3/r0"
+    },
+    {
+      "config": "configs/baseline__mimo-v2.6-flash__d3__r1.json",
+      "opponent": "baseline",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 3,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005614,
+        93005615,
+        93005616,
+        93005617,
+        93005618,
+        93005619,
+        93005620
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/mimo-v2.6-flash/d3/r1"
+    },
+    {
+      "config": "configs/random__mimo-v2.6-flash__d3__r1.json",
+      "opponent": "random",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 3,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005621,
+        93005622,
+        93005623,
+        93005624,
+        93005625,
+        93005626,
+        93005627
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/mimo-v2.6-flash/d3/r1"
+    },
+    {
+      "config": "configs/baseline__mimo-v2.6-flash__d3__r2.json",
+      "opponent": "baseline",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 3,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005628,
+        93005629,
+        93005630,
+        93005631,
+        93005632,
+        93005633,
+        93005634
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/mimo-v2.6-flash/d3/r2"
+    },
+    {
+      "config": "configs/random__mimo-v2.6-flash__d3__r2.json",
+      "opponent": "random",
+      "model": "mimo-v2.6-flash",
+      "deckIndex": 3,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005635,
+        93005636,
+        93005637,
+        93005638,
+        93005639,
+        93005640,
+        93005641
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/mimo-v2.6-flash/d3/r2"
+    },
+    {
+      "config": "configs/baseline__minimax-m3.1-flash__d0__r0.json",
+      "opponent": "baseline",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 0,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005642,
+        93005643,
+        93005644,
+        93005645,
+        93005646,
+        93005647,
+        93005648
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/minimax-m3.1-flash/d0/r0"
+    },
+    {
+      "config": "configs/random__minimax-m3.1-flash__d0__r0.json",
+      "opponent": "random",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 0,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005649,
+        93005650,
+        93005651,
+        93005652,
+        93005653,
+        93005654,
+        93005655
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/minimax-m3.1-flash/d0/r0"
+    },
+    {
+      "config": "configs/baseline__minimax-m3.1-flash__d0__r1.json",
+      "opponent": "baseline",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 0,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005656,
+        93005657,
+        93005658,
+        93005659,
+        93005660,
+        93005661,
+        93005662
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/minimax-m3.1-flash/d0/r1"
+    },
+    {
+      "config": "configs/random__minimax-m3.1-flash__d0__r1.json",
+      "opponent": "random",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 0,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005663,
+        93005664,
+        93005665,
+        93005666,
+        93005667,
+        93005668,
+        93005669
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/minimax-m3.1-flash/d0/r1"
+    },
+    {
+      "config": "configs/baseline__minimax-m3.1-flash__d0__r2.json",
+      "opponent": "baseline",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 0,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005670,
+        93005671,
+        93005672,
+        93005673,
+        93005674,
+        93005675,
+        93005676
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/minimax-m3.1-flash/d0/r2"
+    },
+    {
+      "config": "configs/random__minimax-m3.1-flash__d0__r2.json",
+      "opponent": "random",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 0,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005677,
+        93005678,
+        93005679,
+        93005680,
+        93005681,
+        93005682,
+        93005683
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/minimax-m3.1-flash/d0/r2"
+    },
+    {
+      "config": "configs/baseline__minimax-m3.1-flash__d1__r0.json",
+      "opponent": "baseline",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 1,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005684,
+        93005685,
+        93005686,
+        93005687,
+        93005688,
+        93005689,
+        93005690
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/minimax-m3.1-flash/d1/r0"
+    },
+    {
+      "config": "configs/random__minimax-m3.1-flash__d1__r0.json",
+      "opponent": "random",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 1,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005691,
+        93005692,
+        93005693,
+        93005694,
+        93005695,
+        93005696,
+        93005697
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/minimax-m3.1-flash/d1/r0"
+    },
+    {
+      "config": "configs/baseline__minimax-m3.1-flash__d1__r1.json",
+      "opponent": "baseline",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 1,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005698,
+        93005699,
+        93005700,
+        93005701,
+        93005702,
+        93005703,
+        93005704
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/minimax-m3.1-flash/d1/r1"
+    },
+    {
+      "config": "configs/random__minimax-m3.1-flash__d1__r1.json",
+      "opponent": "random",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 1,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005705,
+        93005706,
+        93005707,
+        93005708,
+        93005709,
+        93005710,
+        93005711
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/minimax-m3.1-flash/d1/r1"
+    },
+    {
+      "config": "configs/baseline__minimax-m3.1-flash__d1__r2.json",
+      "opponent": "baseline",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 1,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005712,
+        93005713,
+        93005714,
+        93005715,
+        93005716,
+        93005717,
+        93005718
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/minimax-m3.1-flash/d1/r2"
+    },
+    {
+      "config": "configs/random__minimax-m3.1-flash__d1__r2.json",
+      "opponent": "random",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 1,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005719,
+        93005720,
+        93005721,
+        93005722,
+        93005723,
+        93005724,
+        93005725
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/minimax-m3.1-flash/d1/r2"
+    },
+    {
+      "config": "configs/baseline__minimax-m3.1-flash__d2__r0.json",
+      "opponent": "baseline",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 2,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005726,
+        93005727,
+        93005728,
+        93005729,
+        93005730,
+        93005731,
+        93005732
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/minimax-m3.1-flash/d2/r0"
+    },
+    {
+      "config": "configs/random__minimax-m3.1-flash__d2__r0.json",
+      "opponent": "random",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 2,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005733,
+        93005734,
+        93005735,
+        93005736,
+        93005737,
+        93005738,
+        93005739
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/minimax-m3.1-flash/d2/r0"
+    },
+    {
+      "config": "configs/baseline__minimax-m3.1-flash__d2__r1.json",
+      "opponent": "baseline",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 2,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005740,
+        93005741,
+        93005742,
+        93005743,
+        93005744,
+        93005745,
+        93005746
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/minimax-m3.1-flash/d2/r1"
+    },
+    {
+      "config": "configs/random__minimax-m3.1-flash__d2__r1.json",
+      "opponent": "random",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 2,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005747,
+        93005748,
+        93005749,
+        93005750,
+        93005751,
+        93005752,
+        93005753
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/minimax-m3.1-flash/d2/r1"
+    },
+    {
+      "config": "configs/baseline__minimax-m3.1-flash__d2__r2.json",
+      "opponent": "baseline",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 2,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005754,
+        93005755,
+        93005756,
+        93005757,
+        93005758,
+        93005759,
+        93005760
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/minimax-m3.1-flash/d2/r2"
+    },
+    {
+      "config": "configs/random__minimax-m3.1-flash__d2__r2.json",
+      "opponent": "random",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 2,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005761,
+        93005762,
+        93005763,
+        93005764,
+        93005765,
+        93005766,
+        93005767
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/minimax-m3.1-flash/d2/r2"
+    },
+    {
+      "config": "configs/baseline__minimax-m3.1-flash__d3__r0.json",
+      "opponent": "baseline",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 3,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005768,
+        93005769,
+        93005770,
+        93005771,
+        93005772,
+        93005773,
+        93005774
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/minimax-m3.1-flash/d3/r0"
+    },
+    {
+      "config": "configs/random__minimax-m3.1-flash__d3__r0.json",
+      "opponent": "random",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 3,
+      "round": 0,
+      "games": 14,
+      "seeds": [
+        93005775,
+        93005776,
+        93005777,
+        93005778,
+        93005779,
+        93005780,
+        93005781
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/minimax-m3.1-flash/d3/r0"
+    },
+    {
+      "config": "configs/baseline__minimax-m3.1-flash__d3__r1.json",
+      "opponent": "baseline",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 3,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005782,
+        93005783,
+        93005784,
+        93005785,
+        93005786,
+        93005787,
+        93005788
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/minimax-m3.1-flash/d3/r1"
+    },
+    {
+      "config": "configs/random__minimax-m3.1-flash__d3__r1.json",
+      "opponent": "random",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 3,
+      "round": 1,
+      "games": 14,
+      "seeds": [
+        93005789,
+        93005790,
+        93005791,
+        93005792,
+        93005793,
+        93005794,
+        93005795
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/minimax-m3.1-flash/d3/r1"
+    },
+    {
+      "config": "configs/baseline__minimax-m3.1-flash__d3__r2.json",
+      "opponent": "baseline",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 3,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005796,
+        93005797,
+        93005798,
+        93005799,
+        93005800,
+        93005801,
+        93005802
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/baseline/minimax-m3.1-flash/d3/r2"
+    },
+    {
+      "config": "configs/random__minimax-m3.1-flash__d3__r2.json",
+      "opponent": "random",
+      "model": "minimax-m3.1-flash",
+      "deckIndex": 3,
+      "round": 2,
+      "games": 14,
+      "seeds": [
+        93005803,
+        93005804,
+        93005805,
+        93005806,
+        93005807,
+        93005808,
+        93005809
+      ],
+      "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/anchors/random/minimax-m3.1-flash/d3/r2"
+    }
+  ]
+}

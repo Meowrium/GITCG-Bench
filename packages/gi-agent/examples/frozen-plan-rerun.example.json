@@ -1,0 +1,154 @@
+{
+  "schema": "frozen-plan-rerun/1",
+  "frozenPlan": {
+    "planId": "3385a1492548",
+    "planSha256": "b62541eb3831ca3201e06d1d469b9ba3376ce854f0d530fc079de5c74c49a8da",
+    "model": "deepseek-flash",
+    "round": 1
+  },
+  "evidencePoolId": "E1",
+  "ratingPoolId": "V1",
+  "rows": [
+    {
+      "pool": "evidence",
+      "seed": 175000000,
+      "planId": "3385a1492548",
+      "planSha256": "b62541eb3831ca3201e06d1d469b9ba3376ce854f0d530fc079de5c74c49a8da",
+      "planRound": 1,
+      "cell": {
+        "matchup": "d0-vs-d0",
+        "planSide": "side0",
+        "seat": 0,
+        "opponentModel": "qwen3.8-flash",
+        "opponentRound": 1,
+        "opponentPlanId": "9daf0d575263",
+        "gameVersion": "v4.0.0"
+      },
+      "outcome": 1
+    },
+    {
+      "pool": "evidence",
+      "seed": 175000000,
+      "planId": "3385a1492548",
+      "planSha256": "b62541eb3831ca3201e06d1d469b9ba3376ce854f0d530fc079de5c74c49a8da",
+      "planRound": 1,
+      "cell": {
+        "matchup": "d0-vs-d0",
+        "planSide": "side1",
+        "seat": 1,
+        "opponentModel": "qwen3.8-flash",
+        "opponentRound": 1,
+        "opponentPlanId": "9daf0d575263",
+        "gameVersion": "v4.0.0"
+      },
+      "outcome": 1
+    },
+    {
+      "pool": "evidence",
+      "seed": 175000001,
+      "planId": "3385a1492548",
+      "planSha256": "b62541eb3831ca3201e06d1d469b9ba3376ce854f0d530fc079de5c74c49a8da",
+      "planRound": 1,
+      "cell": {
+        "matchup": "d0-vs-d0",
+        "planSide": "side0",
+        "seat": 0,
+        "opponentModel": "qwen3.8-flash",
+        "opponentRound": 1,
+        "opponentPlanId": "9daf0d575263",
+        "gameVersion": "v4.0.0"
+      },
+      "outcome": 0
+    },
+    {
+      "pool": "evidence",
+      "seed": 175000001,
+      "planId": "3385a1492548",
+      "planSha256": "b62541eb3831ca3201e06d1d469b9ba3376ce854f0d530fc079de5c74c49a8da",
+      "planRound": 1,
+      "cell": {
+        "matchup": "d0-vs-d0",
+        "planSide": "side1",
+        "seat": 1,
+        "opponentModel": "qwen3.8-flash",
+        "opponentRound": 1,
+        "opponentPlanId": "9daf0d575263",
+        "gameVersion": "v4.0.0"
+      },
+      "outcome": 0
+    },
+    {
+      "pool": "rating",
+      "seed": 175000010,
+      "planId": "3385a1492548",
+      "planSha256": "b62541eb3831ca3201e06d1d469b9ba3376ce854f0d530fc079de5c74c49a8da",
+      "planRound": 1,
+      "cell": {
+        "matchup": "d0-vs-d0",
+        "planSide": "side0",
+        "seat": 0,
+        "opponentModel": "qwen3.8-flash",
+        "opponentRound": 1,
+        "opponentPlanId": "9daf0d575263",
+        "gameVersion": "v4.0.0"
+      },
+      "outcome": 0
+    },
+    {
+      "pool": "rating",
+      "seed": 175000010,
+      "planId": "3385a1492548",
+      "planSha256": "b62541eb3831ca3201e06d1d469b9ba3376ce854f0d530fc079de5c74c49a8da",
+      "planRound": 1,
+      "cell": {
+        "matchup": "d0-vs-d0",
+        "planSide": "side1",
+        "seat": 1,
+        "opponentModel": "qwen3.8-flash",
+        "opponentRound": 1,
+        "opponentPlanId": "9daf0d575263",
+        "gameVersion": "v4.0.0"
+      },
+      "outcome": 1
+    },
+    {
+      "pool": "rating",
+      "seed": 175000011,
+      "planId": "3385a1492548",
+      "planSha256": "b62541eb3831ca3201e06d1d469b9ba3376ce854f0d530fc079de5c74c49a8da",
+      "planRound": 1,
+      "cell": {
+        "matchup": "d0-vs-d0",
+        "planSide": "side0",
+        "seat": 0,
+        "opponentModel": "qwen3.8-flash",
+        "opponentRound": 1,
+        "opponentPlanId": "9daf0d575263",
+        "gameVersion": "v4.0.0"
+      },
+      "outcome": 1
+    },
+    {
+      "pool": "rating",
+      "seed": 175000011,
+      "planId": "3385a1492548",
+      "planSha256": "b62541eb3831ca3201e06d1d469b9ba3376ce854f0d530fc079de5c74c49a8da",
+      "planRound": 1,
+      "cell": {
+        "matchup": "d0-vs-d0",
+        "planSide": "side1",
+        "seat": 1,
+        "opponentModel": "qwen3.8-flash",
+        "opponentRound": 1,
+        "opponentPlanId": "9daf0d575263",
+        "gameVersion": "v4.0.0"
+      },
+      "outcome": 1
+    }
+  ],
+  "bootstrap": {
+    "replicates": 2000,
+    "seed": 20261104,
+    "confidence": 0.95
+  }
+}

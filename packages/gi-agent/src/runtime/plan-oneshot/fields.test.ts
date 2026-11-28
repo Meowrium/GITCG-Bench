@@ -15,6 +15,8 @@
 
 import { describe, expect, it } from "vitest"
 import { isKnownPlanField, resolvePlanField, type PlanFieldContext, type PbViewState } from "./fields.js"
+import { evaluateWhenAll, evaluateWhenCondition } from "./fields.js"
+import type { SimpleWhenConditionV1, WhenConditionV1 } from "./game-plan-v1.js"
 
 function ctxWithSatiety(entityDefIds: number[]): PlanFieldContext {
   const state = {
@@ -137,6 +139,48 @@ describe("plan field: satied（饱腹）", () => {
     expect(resolvePlanField("opp.hand.hasCardP.300000", ctx)).toBeUndefined()
     expect(resolvePlanField("opp.hand.hasCardP.332001", ctxWithSatiety([]))).toBeUndefined()
   })
+
+  it("opp.estimate.* 白名单与求值（opp-estimate.ts 快照注入口径）", () => {
+    // 白名单
+    expect(isKnownPlanField("opp.estimate.revealed")).toBe(true)
+    expect(isKnownPlanField("opp.estimate.unseen")).toBe(true)
+    expect(isKnownPlanField("opp.estimate.remaining.event")).toBe(true)
+    expect(isKnownPlanField("opp.estimate.remaining.resonance")).toBe(true)
+    expect(isKnownPlanField("opp.estimate.remaining.foo")).toBe(false)
+    expect(isKnownPlanField("opp.estimate.response.heal")).toBe(true)
+    expect(isKnownPlanField("opp.estimate.response.burst")).toBe(true)
+    expect(isKnownPlanField("opp.estimate.response.foo")).toBe(false)
+    expect(isKnownPlanField("opp.estimate.holdP.332001")).toBe(true)
+    expect(isKnownPlanField("opp.estimate.holdP.foo")).toBe(false)
+    expect(isKnownPlanField("opponent.estimate.revealed")).toBe(false)
+
+    const ctx = ctxWithSatiety([])
+    // 对手手牌 3（夹具缺省）+ 牌库 27
+    ctx.state.player[1].pileCard = Array(27).fill({}) as never
+    ctx.opponentEstimate = {
+      remaining: { event: 10, equipment: 8, support: 6, food: 4, resonance: 2 },
+      response: { heal: 0.31, diceFix: 0.31, swap: 0.31, burst: 0.31 },
+      revealed: 2,
+      unseen: 30,
+      remainingCopies: new Map([[332001, 2]]),
+    }
+    expect(resolvePlanField("opp.estimate.revealed", ctx)).toBe(2)
+    expect(resolvePlanField("opp.estimate.unseen", ctx)).toBe(30)
+    expect(resolvePlanField("opp.estimate.remaining.event", ctx)).toBe(10)
+    expect(resolvePlanField("opp.estimate.remaining.resonance", ctx)).toBe(2)
+    expect(resolvePlanField("opp.estimate.response.heal", ctx)).toBe(0.31)
+    // holdP：k=2, U=30, h=3 → 与 opp.hand.hasCardP 同公式（0.193）
+    expect(resolvePlanField("opp.estimate.holdP.332001", ctx)).toBeCloseTo(0.193, 3)
+    // 卡不在牌表（remainingCopies 无此键）→ undefined
+    expect(resolvePlanField("opp.estimate.holdP.300000", ctx)).toBeUndefined()
+
+    // 未注入快照 ⇒ 全组 undefined（条件恒假）
+    const bare = ctxWithSatiety([])
+    expect(resolvePlanField("opp.estimate.revealed", bare)).toBeUndefined()
+    expect(resolvePlanField("opp.estimate.remaining.event", bare)).toBeUndefined()
+    expect(resolvePlanField("opp.estimate.response.heal", bare)).toBeUndefined()
+    expect(resolvePlanField("opp.estimate.holdP.332001", bare)).toBeUndefined()
+  })
 })
 
 describe("plan field: characters.<defId>.aura（后台角色附着）", () => {
@@ -152,5 +196,600 @@ describe("plan field: characters.<defId>.aura（后台角色附着）", () => {
     expect(resolvePlanField("self.characters.1602.aura", ctx)).toBe("none")
     ;(ctx.state.player[0].character[0] as { aura: number }).aura = 3
     expect(resolvePlanField("self.characters.1602.aura", ctx)).toBe("pyro")
+  })
+})
+
+// ── 序列设施字段（F1/F2/F3/F4）─────────────────────────────────────────────
+
+/** 一条原子条件（简写） */
+const atom = (field: string, op: SimpleWhenConditionV1["op"], value: number | string | boolean): SimpleWhenConditionV1 =>
+  ({ field, op, value })
+
+/** 带序列设施状态的合成 ctx（角色实体/召唤物/支援/战斗状态 + flag 与动作史） */
+function seqCtx(overrides: Partial<PlanFieldContext> = {}): PlanFieldContext {
+  const state = {
+    roundNumber: 3,
+    currentTurn: 0,
+    player: [
+      {
+        activeCharacterId: -500000,
+        character: [
+          {
+            id: -500000,
+            definitionId: 1602,
+            health: 5,
+            energy: 1,
+            maxEnergy: 2,
+            aura: 0,
+            defeated: false,
+            // 两条附着实体：状态 303300（饱腹，无 shield）+ 装备 311305（weapon tag + shield 2）
+            entity: [
+              { id: -100, definitionId: 303300 },
+              { id: -101, definitionId: 311305, shield: 2 },
+            ],
+          },
+          {
+            id: -500001,
+            definitionId: 1605,
+            health: 8,
+            energy: 0,
+            maxEnergy: 2,
+            aura: 0,
+            defeated: false,
+            entity: [{ id: -102, definitionId: 311305, shield: 4 }],
+          },
+        ],
+        dice: [],
+        handCard: [],
+        summon: [{ id: -200, definitionId: 303210 }],
+        support: [{ id: -201, definitionId: 321001 }],
+        combatStatus: [{ id: -300, definitionId: 111031, shield: 3 }],
+        declaredEnd: false,
+      },
+      {
+        activeCharacterId: -600000,
+        character: [
+          {
+            id: -600000,
+            definitionId: 1103,
+            health: 9,
+            energy: 0,
+            maxEnergy: 3,
+            aura: 1,
+            defeated: false,
+            entity: [{ id: -400, definitionId: 311305, shield: 5 }],
+          },
+        ],
+        dice: [0, 0],
+        handCard: [],
+        summon: [{ id: -500, definitionId: 303210 }],
+        support: [],
+        combatStatus: [],
+        declaredEnd: false,
+      },
+    ],
+  } as unknown as PbViewState
+  const gameData = {
+    entities: new Map([
+      [311305, { tags: ["weapon"] }],
+      [211031, { tags: ["talent"] }],
+    ]),
+  } as unknown as PlanFieldContext["gameData"]
+  return { state, side: 0, phaseId: null, actionsTakenThisTurn: 1, gameData, ...overrides }
+}
+
+describe("plan field: F1 计划侧 flag（plan.flag / plan.turnFlag）", () => {
+  it("白名单：接受合法 charset，拒绝非法名与未知拼法（on 态）", () => {
+    expect(isKnownPlanField("plan.flag.foo")).toBe(true)
+    expect(isKnownPlanField("plan.turnFlag.buff_fed")).toBe(true)
+    expect(isKnownPlanField("plan.flag.A_1")).toBe(true)
+    expect(isKnownPlanField("plan.flag.1bad")).toBe(false)
+    expect(isKnownPlanField(`plan.flag.${"a".repeat(40)}`)).toBe(false)
+    expect(isKnownPlanField("plan.flags.foo")).toBe(false)
+    expect(isKnownPlanField("flag.foo")).toBe(false)
+    // off 态（F5 控制臂）：整批按未知字段
+    expect(isKnownPlanField("plan.flag.foo", { sequenceFields: false })).toBe(false)
+    expect(isKnownPlanField("self.lastActionCase", { sequenceFields: false })).toBe(false)
+  })
+
+  it("未设置 = false；game/turn 两域独立；ctx 缺省集合同样落 false", () => {
+    const ctx = seqCtx({ gameFlags: new Set(["combo_ready"]), turnFlags: new Set(["buff_fed"]) })
+    expect(resolvePlanField("plan.flag.combo_ready", ctx)).toBe(true)
+    expect(resolvePlanField("plan.flag.never_set", ctx)).toBe(false)
+    expect(resolvePlanField("plan.turnFlag.buff_fed", ctx)).toBe(true)
+    // 分域：game flag 不会让同名 turnFlag 为真，反之亦然
+    expect(resolvePlanField("plan.turnFlag.combo_ready", ctx)).toBe(false)
+    expect(resolvePlanField("plan.flag.buff_fed", ctx)).toBe(false)
+    // 静态回放等场景不注入集合 → 恒 false（下界口径）
+    const bare = seqCtx()
+    expect(resolvePlanField("plan.flag.combo_ready", bare)).toBe(false)
+    expect(resolvePlanField("plan.turnFlag.buff_fed", bare)).toBe(false)
+  })
+})
+
+describe("plan field: F2 回合内动作史", () => {
+  it("lastActionCase：缺省 'none'（回合首动），设置后为动作种类", () => {
+    expect(isKnownPlanField("self.lastActionCase")).toBe(true)
+    expect(isKnownPlanField("self.lastActionCase2")).toBe(false)
+    expect(resolvePlanField("self.lastActionCase", seqCtx())).toBe("none")
+    expect(resolvePlanField("self.lastActionCase", seqCtx({ lastActionCase: "useSkill" }))).toBe("useSkill")
+  })
+
+  it("skillUsedThisTurn.<type>：三类型白名单 + 集合求值", () => {
+    expect(isKnownPlanField("self.skillUsedThisTurn.normal_attack")).toBe(true)
+    expect(isKnownPlanField("self.skillUsedThisTurn.elemental_skill")).toBe(true)
+    expect(isKnownPlanField("self.skillUsedThisTurn.burst")).toBe(true)
+    expect(isKnownPlanField("self.skillUsedThisTurn.technique")).toBe(false)
+    expect(isKnownPlanField("self.skillUsedThisTurn.normal")).toBe(false)
+    const ctx = seqCtx({ skillUsedThisTurn: new Set(["normal_attack"]) })
+    expect(resolvePlanField("self.skillUsedThisTurn.normal_attack", ctx)).toBe(true)
+    expect(resolvePlanField("self.skillUsedThisTurn.burst", ctx)).toBe(false)
+    expect(resolvePlanField("self.skillUsedThisTurn.normal_attack", seqCtx())).toBe(false)
+  })
+
+  it("cardPlayedThisTurn.<defId>：本回合是否打过该卡", () => {
+    expect(isKnownPlanField("self.cardPlayedThisTurn.332001")).toBe(true)
+    expect(isKnownPlanField("self.cardPlayedThisTurn.foo")).toBe(false)
+    const ctx = seqCtx({ cardPlayedThisTurn: new Set([332001]) })
+    expect(resolvePlanField("self.cardPlayedThisTurn.332001", ctx)).toBe(true)
+    expect(resolvePlanField("self.cardPlayedThisTurn.332002", ctx)).toBe(false)
+    expect(resolvePlanField("self.cardPlayedThisTurn.332001", seqCtx())).toBe(false)
+  })
+})
+
+describe("plan field: F3 实体可观察性", () => {
+  it("hasStatus：出战/后台、己方/对手两侧", () => {
+    expect(isKnownPlanField("self.active.hasStatus.303300")).toBe(true)
+    expect(isKnownPlanField("opponent.characters.1103.hasStatus.303300")).toBe(true)
+    expect(isKnownPlanField("self.active.hasStatus.foo")).toBe(false)
+    const ctx = seqCtx()
+    expect(resolvePlanField("self.active.hasStatus.303300", ctx)).toBe(true)
+    expect(resolvePlanField("self.active.hasStatus.999999", ctx)).toBe(false)
+    expect(resolvePlanField("self.characters.1605.hasStatus.303300", ctx)).toBe(false)
+    expect(resolvePlanField("opponent.characters.1103.hasStatus.303300", ctx)).toBe(false)
+    // 引用不存在的角色 → false（不是 undefined；存在性闸在 validate 侧）
+    expect(resolvePlanField("self.characters.9999.hasStatus.303300", ctx)).toBe(false)
+  })
+
+  it("summons.has / supports.has：身份（而非数量）", () => {
+    expect(isKnownPlanField("self.summons.has.303210")).toBe(true)
+    expect(isKnownPlanField("opponent.supports.has.321001")).toBe(true)
+    expect(isKnownPlanField("self.summons.has.foo")).toBe(false)
+    const ctx = seqCtx()
+    expect(resolvePlanField("self.summons.has.303210", ctx)).toBe(true)
+    expect(resolvePlanField("self.summons.has.303211", ctx)).toBe(false)
+    expect(resolvePlanField("opponent.summons.has.303210", ctx)).toBe(true)
+    expect(resolvePlanField("self.supports.has.321001", ctx)).toBe(true)
+    expect(resolvePlanField("opponent.supports.has.321001", ctx)).toBe(false)
+  })
+
+  it("equipped.<tag>：附着实体的 definition tags（与 hand.countWithTag 同源）", () => {
+    expect(isKnownPlanField("self.active.equipped.weapon")).toBe(true)
+    expect(isKnownPlanField("opponent.characters.1103.equipped.weapon")).toBe(true)
+    expect(isKnownPlanField("self.active.equipped.Weapon")).toBe(false)
+    const ctx = seqCtx()
+    expect(resolvePlanField("self.active.equipped.weapon", ctx)).toBe(true)
+    expect(resolvePlanField("self.active.equipped.talent", ctx)).toBe(false)
+    expect(resolvePlanField("self.characters.1605.equipped.weapon", ctx)).toBe(true)
+    expect(resolvePlanField("opponent.characters.1103.equipped.weapon", ctx)).toBe(true)
+    // 卡面无该实体（缺 gameData.entities 条目）→ false，不抛错
+    expect(resolvePlanField("self.active.equipped.food", ctx)).toBe(false)
+  })
+
+  it("shield：出战 = 角色实体 + 己方战斗状态；后台 = 仅角色实体", () => {
+    expect(isKnownPlanField("self.active.shield")).toBe(true)
+    expect(isKnownPlanField("opponent.characters.1103.shield")).toBe(true)
+    expect(isKnownPlanField("self.active.shields")).toBe(false)
+    const ctx = seqCtx()
+    // 出战：311305 的 2 加上 combatStatus 111031 的 3 = 5
+    expect(resolvePlanField("self.active.shield", ctx)).toBe(5)
+    // 后台：仅 311305 的 4（不含 combatStatus）
+    expect(resolvePlanField("self.characters.1605.shield", ctx)).toBe(4)
+    // 无 shield 变量的角色 → 0
+    expect(resolvePlanField("self.characters.9999.shield", ctx)).toBe(0)
+    expect(resolvePlanField("opponent.active.shield", ctx)).toBe(5)
+    expect(resolvePlanField("opponent.characters.1103.shield", ctx)).toBe(5)
+  })
+})
+
+describe("plan field: F3 手牌附着可观察性（handCard[].attachment，仅己方）", () => {
+  /** 己方手牌：332001 带 202（两张拷贝中一张）、312010 带 206+208；对手手牌也带 202（不该被读到） */
+  function attachCtx(): PlanFieldContext {
+    const ctx = seqCtx()
+    ctx.state.player[0].handCard = [
+      { id: -700, definitionId: 332001, attachment: [{ id: -710, definitionId: 202 }] },
+      { id: -701, definitionId: 332001, attachment: [] },
+      { id: -702, definitionId: 312010, attachment: [{ id: -720, definitionId: 206 }, { id: -721, definitionId: 208 }] },
+    ] as unknown as PbViewState["player"][number]["handCard"]
+    ctx.state.player[1].handCard = [
+      { id: -800, definitionId: 312010, attachment: [{ id: -810, definitionId: 202 }] },
+    ] as unknown as PbViewState["player"][number]["handCard"]
+    return ctx
+  }
+
+  it("白名单：三个新形态入 SEQUENCE 组（--sequence-fields off 整批拒收）", () => {
+    expect(isKnownPlanField("hand.attached.202")).toBe(true)
+    expect(isKnownPlanField("hand.312010.attached.206")).toBe(true)
+    expect(isKnownPlanField("hand.countAttached.208")).toBe(true)
+    expect(isKnownPlanField("hand.attached.202", { sequenceFields: false })).toBe(false)
+    expect(isKnownPlanField("hand.312010.attached.206", { sequenceFields: false })).toBe(false)
+    expect(isKnownPlanField("hand.countAttached.208", { sequenceFields: false })).toBe(false)
+    // 反例：非数字 defId / 缺段 / 语序错 / 对手侧形态（hide=true 物理不可见，不提供）
+    expect(isKnownPlanField("hand.attached.foo")).toBe(false)
+    expect(isKnownPlanField("hand.attached")).toBe(false)
+    expect(isKnownPlanField("hand.attached.202.count")).toBe(false)
+    expect(isKnownPlanField("hand.countAttached.202.1")).toBe(false)
+    expect(isKnownPlanField("hand.312010.attached")).toBe(false)
+    expect(isKnownPlanField("hand.attached.202.312010")).toBe(false)
+    expect(isKnownPlanField("opponent.hand.attached.202")).toBe(false)
+    expect(isKnownPlanField("opp.hand.countAttached.202")).toBe(false)
+  })
+
+  it("hand.attached.<defId>：己方任一手牌带该附着", () => {
+    const ctx = attachCtx()
+    expect(resolvePlanField("hand.attached.202", ctx)).toBe(true)
+    expect(resolvePlanField("hand.attached.208", ctx)).toBe(true)
+    expect(resolvePlanField("hand.attached.201", ctx)).toBe(false)
+  })
+
+  it("hand.<cardDefId>.attached.<defId>：指定卡的某张拷贝带该附着", () => {
+    const ctx = attachCtx()
+    // 332001 有两张拷贝，只有一张带 202 → 按「任一张带即真」
+    expect(resolvePlanField("hand.332001.attached.202", ctx)).toBe(true)
+    expect(resolvePlanField("hand.312010.attached.206", ctx)).toBe(true)
+    expect(resolvePlanField("hand.312010.attached.208", ctx)).toBe(true)
+    // 同卡的其他附着 / 该卡不存在 → false（不是 undefined）
+    expect(resolvePlanField("hand.332001.attached.208", ctx)).toBe(false)
+    expect(resolvePlanField("hand.999999.attached.202", ctx)).toBe(false)
+    // 对手手牌里 312010 带 202，但己方同卡不带 → 仍是 false（只读己方 handCard）
+    expect(resolvePlanField("hand.312010.attached.202", ctx)).toBe(false)
+  })
+
+  it("hand.countAttached.<defId>：按牌计数（不暴露层数）", () => {
+    const ctx = attachCtx()
+    expect(resolvePlanField("hand.countAttached.202", ctx)).toBe(1)
+    expect(resolvePlanField("hand.countAttached.206", ctx)).toBe(1)
+    expect(resolvePlanField("hand.countAttached.208", ctx)).toBe(1)
+    expect(resolvePlanField("hand.countAttached.201", ctx)).toBe(0)
+  })
+
+  it("无附着 / 手牌为空 / attachment 键缺失 = false / 0", () => {
+    expect(resolvePlanField("hand.attached.202", seqCtx())).toBe(false)
+    expect(resolvePlanField("hand.332001.attached.202", seqCtx())).toBe(false)
+    expect(resolvePlanField("hand.countAttached.202", seqCtx())).toBe(0)
+    const ctx = attachCtx()
+    // attachment 键整体缺失（旧/精简 state、测试桩）→ 按无附着计，不抛错
+    ctx.state.player[0].handCard = [
+      { id: -700, definitionId: 332001 },
+    ] as unknown as PbViewState["player"][number]["handCard"]
+    expect(resolvePlanField("hand.attached.202", ctx)).toBe(false)
+    expect(resolvePlanField("hand.332001.attached.202", ctx)).toBe(false)
+    expect(resolvePlanField("hand.countAttached.202", ctx)).toBe(0)
+  })
+
+  it("减费感知闸端到端：附着条件 + 较低骰闸（when 合取）", () => {
+    const ctx = attachCtx()
+    ctx.state.player[0].dice = [6, 6, 8]
+    expect(evaluateWhenAll([
+      atom("hand.332001.attached.202", "==", true),
+      atom("dice.geo+omni", ">=", 2),
+    ], ctx)).toBe(true)
+    expect(evaluateWhenAll([
+      atom("hand.312010.attached.202", "==", true),
+      atom("dice.geo+omni", ">=", 2),
+    ], ctx)).toBe(false)
+    // 无附着时条件恒假（静态回放同口径：直接读 state，无需降级）
+    expect(evaluateWhenAll([
+      atom("hand.332001.attached.202", "==", true),
+      atom("dice.geo+omni", ">=", 2),
+    ], seqCtx())).toBe(false)
+  })
+})
+
+describe("plan field: F4 anyOf 析取求值", () => {
+  it("anyOf：组内任一真即真；全假为假；外层仍是合取", () => {
+    const ctx = seqCtx({ gameFlags: new Set(["combo_ready"]) })
+    const group: WhenConditionV1 = {
+      anyOf: [atom("plan.flag.never_set", "==", true), atom("plan.flag.combo_ready", "==", true)],
+    }
+    expect(evaluateWhenCondition(group, ctx)).toBe(true)
+    const allFalse: WhenConditionV1 = {
+      anyOf: [atom("plan.flag.never_set", "==", true), atom("plan.turnFlag.never_set", "==", true)],
+    }
+    expect(evaluateWhenCondition(allFalse, ctx)).toBe(false)
+    // 外层合取：任一顶层原子为假 → 整条 when 为假
+    expect(evaluateWhenAll([atom("round", ">=", 1), group], ctx)).toBe(true)
+    expect(evaluateWhenAll([atom("round", ">=", 99), group], ctx)).toBe(false)
+    expect(evaluateWhenAll([group, allFalse], ctx)).toBe(false)
+    // 空 when 仍恒真
+    expect(evaluateWhenAll([], ctx)).toBe(true)
+    expect(evaluateWhenAll(undefined, ctx)).toBe(true)
+  })
+
+  it("$ 动态引用不受 anyOf 影响（组内成员同样支持）", () => {
+    const ctx = seqCtx()
+    const group: WhenConditionV1 = {
+      anyOf: [
+        atom("self.active.defId", "==", "$self.characters.1605.defId"),
+        atom("round", ">=", 99),
+      ],
+    }
+    expect(evaluateWhenCondition(group, ctx)).toBe(false)
+    expect(evaluateWhenCondition({ anyOf: [atom("self.active.defId", "==", 1602)] }, ctx)).toBe(true)
+    // 顶层原子 + $ 引用照旧
+    expect(evaluateWhenCondition(atom("self.active.defId", "==", "$self.characters.1602.defId"), ctx)).toBe(true)
+  })
+
+  it("undefined 边界：未设置字段参与的析取组按 false 计，不污染其他成员", () => {
+    const ctx = seqCtx()
+    // opponentDeckCards 未注入 → opp.hand.hasCardP 恒 undefined → false；另一成员为真
+    const group: WhenConditionV1 = {
+      anyOf: [atom("opp.hand.hasCardP.332001", ">=", 0.5), atom("round", "==", 3)],
+    }
+    expect(evaluateWhenCondition(group, ctx)).toBe(true)
+    expect(evaluateWhenCondition({ anyOf: [atom("opp.hand.hasCardP.332001", ">=", 0.5)] }, ctx)).toBe(false)
+  })
+})
+
+// ── P0-3：实体变量比较 / 夜魂快捷域 / maxHealth / combatStatus 存在性 ─────────
+
+/**
+ * P0-3 桩 PbView（数值与真实 @gi-tcg/data 定义一致，见各条注释）：
+ * - 己方出战 1602（Noelle，maxHealth 12）：entity[] 带 112141 夜魂加持（nightsoul=3）
+ *   与 311305 装备（shield 2）；己方后台 1707 无夜魂加持（entity 只有 303300 饱腹）。
+ * - 己方 summon：[114081 杀生樱]（真实可见变量 = usage，因为 usageCanAppend 在
+ *   variable("atk") 之后声明且 visible 默认 true ⇒ 覆盖 visibleVarName；
+ *   atk 是多变量实体的**非暴露**变量，正是"单 visible 变量"限制的样本）。
+ * - 己方 support：[322003 蒂玛乌斯]（visible 变量 = material，入场 2；其
+ *   usagePerRound 是 visible:false 的内部变量，不覆盖 visibleVarName）。
+ * - 己方 combatStatus：[111031]；对手出战 1103 带 nightsoul=1，对手 support 322003 为 0。
+ */
+function p03Ctx(): PlanFieldContext {
+  const state = {
+    roundNumber: 3,
+    currentTurn: 0,
+    player: [
+      {
+        activeCharacterId: -500000,
+        character: [
+          {
+            id: -500000,
+            definitionId: 1602,
+            health: 5,
+            maxHealth: 12,
+            energy: 1,
+            maxEnergy: 2,
+            aura: 0,
+            defeated: false,
+            entity: [
+              { id: -100, definitionId: 112141, variableName: "nightsoul", variableValue: 3 },
+              { id: -101, definitionId: 311305, shield: 2 },
+            ],
+          },
+          {
+            id: -500001,
+            definitionId: 1707,
+            health: 8,
+            maxHealth: 10,
+            energy: 0,
+            maxEnergy: 2,
+            aura: 0,
+            defeated: false,
+            entity: [{ id: -102, definitionId: 303300 }],
+          },
+        ],
+        dice: [],
+        handCard: [],
+        summon: [{ id: -200, definitionId: 114081, variableName: "usage", variableValue: 3 }],
+        support: [{ id: -201, definitionId: 322003, variableName: "material", variableValue: 2 }],
+        combatStatus: [{ id: -300, definitionId: 111031, shield: 3 }],
+        declaredEnd: false,
+      },
+      {
+        activeCharacterId: -600000,
+        character: [
+          {
+            id: -600000,
+            definitionId: 1103,
+            health: 9,
+            maxHealth: 10,
+            energy: 0,
+            maxEnergy: 3,
+            aura: 1,
+            defeated: false,
+            entity: [{ id: -400, definitionId: 112141, variableName: "nightsoul", variableValue: 1 }],
+          },
+        ],
+        dice: [0, 0],
+        handCard: [],
+        summon: [],
+        support: [{ id: -601, definitionId: 322003, variableName: "material", variableValue: 0 }],
+        combatStatus: [],
+        declaredEnd: false,
+      },
+    ],
+  } as unknown as PbViewState
+  return { state, side: 0, phaseId: null, actionsTakenThisTurn: 1, gameData: {} as PlanFieldContext["gameData"] }
+}
+
+describe("plan field: P0-3 实体变量比较（(self|opponent).(summons|supports).<defId>.var.<name>）", () => {
+  it("白名单：四个新形态入 SEQUENCE 组（off 态整批拒收），非法拼法仍拒收", () => {
+    expect(isKnownPlanField("self.supports.322003.var.material")).toBe(true)
+    expect(isKnownPlanField("opponent.summons.114081.var.usage")).toBe(true)
+    expect(isKnownPlanField("self.summons.114081.var.usagePerRound12")).toBe(true)
+    expect(isKnownPlanField("self.supports.322003.var.material", { sequenceFields: false })).toBe(false)
+    // 非法拼法（语序 / 缺段 / 变量名 charset / 区名）
+    expect(isKnownPlanField("self.supports.322003.var")).toBe(false)
+    expect(isKnownPlanField("self.supports.322003.var.material.1")).toBe(false)
+    expect(isKnownPlanField("self.supports.var.material")).toBe(false)
+    expect(isKnownPlanField("self.supports.322003.variable.material")).toBe(false)
+    expect(isKnownPlanField("self.supports.322003.var.1material")).toBe(false)
+    expect(isKnownPlanField("self.supports.322003.var.material-2")).toBe(false)
+    expect(isKnownPlanField("self.support.322003.var.material")).toBe(false)
+    expect(isKnownPlanField("self.characters.1602.var.material")).toBe(false)
+  })
+
+  it("蒂玛乌斯：variableName === 'material' 时取值（真实可见变量）", () => {
+    const ctx = p03Ctx()
+    expect(resolvePlanField("self.supports.322003.var.material", ctx)).toBe(2)
+    expect(resolvePlanField("opponent.supports.322003.var.material", ctx)).toBe(0)
+    // 阈值形态（P0-3 的动机样例）
+    expect(evaluateWhenAll([atom("self.supports.322003.var.material", ">=", 2)], ctx)).toBe(true)
+    expect(evaluateWhenAll([atom("self.supports.322003.var.material", ">=", 3)], ctx)).toBe(false)
+  })
+
+  it("变量名不匹配 / 实体不存在 ⇒ undefined（条件恒假，不是 0）", () => {
+    const ctx = p03Ctx()
+    // 322003 的暴露变量是 material：按其他名字读 → undefined
+    expect(resolvePlanField("self.supports.322003.var.usage", ctx)).toBeUndefined()
+    expect(resolvePlanField("self.supports.322003.var.progress", ctx)).toBeUndefined()
+    // 实体不在场 → undefined
+    expect(resolvePlanField("self.supports.999999.var.material", ctx)).toBeUndefined()
+    expect(resolvePlanField("self.summons.322003.var.material", ctx)).toBeUndefined()
+    // undefined 在 when 里落 false（不是"缺失即 0"的字段）
+    expect(evaluateWhenAll([atom("self.supports.322003.var.usage", ">=", 0)], ctx)).toBe(false)
+  })
+
+  it("单 visible 变量限制（引擎口径）：杀生樱 atk 读不到，usage 可读", () => {
+    const ctx = p03Ctx()
+    // 114081 = 杀生樱：`.variable("atk", 1)` 之后 `.usageCanAppend(3, 6)`（visible 默认 true）
+    // ⇒ visibleVarName = "usage"（io.ts:524-527 只暴露这一个变量）
+    expect(resolvePlanField("self.summons.114081.var.usage", ctx)).toBe(3)
+    expect(evaluateWhenAll([atom("self.summons.114081.var.usage", ">=", 3)], ctx)).toBe(true)
+    // atk 虽是真实变量，但不是暴露变量 ⇒ undefined（引擎口径，非 bug）
+    expect(resolvePlanField("self.summons.114081.var.atk", ctx)).toBeUndefined()
+  })
+
+  it("$ 动态引用可指向实体变量字段", () => {
+    const ctx = p03Ctx()
+    expect(evaluateWhenCondition(atom("self.summons.114081.var.usage", "==", "$self.supports.322003.var.material"), ctx)).toBe(false)
+    ctx.state.player[0].support[0].variableValue = 3
+    expect(evaluateWhenCondition(atom("self.summons.114081.var.usage", "==", "$self.supports.322003.var.material"), ctx)).toBe(true)
+  })
+})
+
+describe("plan field: P0-3 夜魂快捷域（nightsoul）", () => {
+  it("白名单：active/characters 两形态、双方；off 态拒收；拼错拒收", () => {
+    expect(isKnownPlanField("self.active.nightsoul")).toBe(true)
+    expect(isKnownPlanField("self.characters.1602.nightsoul")).toBe(true)
+    expect(isKnownPlanField("opponent.characters.1103.nightsoul")).toBe(true)
+    expect(isKnownPlanField("self.active.nightsoul", { sequenceFields: false })).toBe(false)
+    expect(isKnownPlanField("opponent.characters.1103.nightsoul", { sequenceFields: false })).toBe(false)
+    expect(isKnownPlanField("self.nightsoul")).toBe(false)
+    expect(isKnownPlanField("self.active.nightsouls")).toBe(false)
+    expect(isKnownPlanField("self.active.nightsoul.1")).toBe(false)
+    expect(isKnownPlanField("self.supports.322003.nightsoul")).toBe(false)
+  })
+
+  it("出战/后台、己方/对手：取 entity[] 里 variableName === 'nightsoul' 的值", () => {
+    const ctx = p03Ctx()
+    expect(resolvePlanField("self.active.nightsoul", ctx)).toBe(3)
+    expect(resolvePlanField("self.characters.1602.nightsoul", ctx)).toBe(3)
+    expect(resolvePlanField("opponent.active.nightsoul", ctx)).toBe(1)
+    expect(resolvePlanField("opponent.characters.1103.nightsoul", ctx)).toBe(1)
+    // 后台角色不带夜魂加持
+    expect(resolvePlanField("self.characters.1707.nightsoul", ctx)).toBe(0)
+  })
+
+  it("夜魂加持不在场 = 0（不是 undefined）：语义安全，可直接写阈值", () => {
+    const ctx = p03Ctx()
+    // 引用不存在的角色 / 对手无夜魂加持的角色 → 0
+    expect(resolvePlanField("self.characters.9999.nightsoul", ctx)).toBe(0)
+    // 夜魂加持离场（entity 里删掉）→ 0
+    ctx.state.player[0].character[0].entity = [{ id: -101, definitionId: 311305, shield: 2 }] as never
+    expect(resolvePlanField("self.active.nightsoul", ctx)).toBe(0)
+    expect(evaluateWhenAll([atom("self.active.nightsoul", ">=", 2)], ctx)).toBe(false)
+  })
+})
+
+describe("plan field: P0-3 maxHealth（角色 HP 上限）", () => {
+  it("白名单：两条角色正则都收 maxHealth；且属基础组（--sequence-fields off 仍合法）", () => {
+    expect(isKnownPlanField("self.active.maxHealth")).toBe(true)
+    expect(isKnownPlanField("opponent.active.maxHealth")).toBe(true)
+    expect(isKnownPlanField("self.characters.1602.maxHealth")).toBe(true)
+    expect(isKnownPlanField("opponent.characters.1103.maxHealth")).toBe(true)
+    expect(isKnownPlanField("self.active.maxHealth", { sequenceFields: false })).toBe(true)
+    expect(isKnownPlanField("self.characters.1602.maxHealth", { sequenceFields: false })).toBe(true)
+    expect(isKnownPlanField("self.active.maxhealth")).toBe(false)
+    expect(isKnownPlanField("self.active.maxHp")).toBe(false)
+    expect(isKnownPlanField("self.characters.1602.health")).toBe(false)
+  })
+
+  it("求值：读 c.maxHealth（出战 / 后台 / 双方）", () => {
+    const ctx = p03Ctx()
+    expect(resolvePlanField("self.active.maxHealth", ctx)).toBe(12)
+    expect(resolvePlanField("self.characters.1602.maxHealth", ctx)).toBe(12)
+    expect(resolvePlanField("self.characters.1707.maxHealth", ctx)).toBe(10)
+    expect(resolvePlanField("opponent.active.maxHealth", ctx)).toBe(10)
+    expect(resolvePlanField("opponent.characters.1103.maxHealth", ctx)).toBe(10)
+    // 引用不存在的角色 → undefined（与其余角色字段同口径）
+    expect(resolvePlanField("self.characters.9999.maxHealth", ctx)).toBeUndefined()
+    // 常见的"按上限比例判断危险"写法
+    expect(evaluateWhenAll([
+      atom("self.active.hp", "<=", 6),
+      atom("self.active.maxHealth", ">=", 11),
+    ], ctx)).toBe(true)
+  })
+})
+
+describe("plan field: P0-3 combatStatus 存在性谓词", () => {
+  it("白名单：与 summons/supports.has 同构；off 态拒收；区名拼错拒收", () => {
+    expect(isKnownPlanField("self.combatStatus.has.111031")).toBe(true)
+    expect(isKnownPlanField("opponent.combatStatus.has.111031")).toBe(true)
+    expect(isKnownPlanField("self.combatStatus.has.111031", { sequenceFields: false })).toBe(false)
+    expect(isKnownPlanField("self.combatStatus.has.foo")).toBe(false)
+    expect(isKnownPlanField("self.combatStatuses.has.111031")).toBe(false)
+    expect(isKnownPlanField("self.combatStatus.has")).toBe(false)
+    expect(isKnownPlanField("self.combatStatus.111031")).toBe(false)
+  })
+
+  it("求值：该侧 combatStatuses 区是否有该 defId（双方）", () => {
+    const ctx = p03Ctx()
+    expect(resolvePlanField("self.combatStatus.has.111031", ctx)).toBe(true)
+    expect(resolvePlanField("self.combatStatus.has.999999", ctx)).toBe(false)
+    expect(resolvePlanField("opponent.combatStatus.has.111031", ctx)).toBe(false)
+    // combatStatus 区缺失（精简 state / 测试桩）→ false，不抛错
+    delete (ctx.state.player[0] as { combatStatus?: unknown }).combatStatus
+    expect(resolvePlanField("self.combatStatus.has.111031", ctx)).toBe(false)
+  })
+})
+
+
+
+describe("plan field: self.canActAgainThisTurn（D1 行动窗口下界）", () => {
+  function ctxWithTempo(input: { dice: number[]; selfEnded: boolean; oppEnded: boolean }) {
+    const ctx = ctxWithSatiety([])
+    const state = ctx.state as unknown as { player: Array<{ dice: number[]; declaredEnd: boolean }> }
+    state.player[0]!.dice = input.dice
+    state.player[0]!.declaredEnd = input.selfEnded
+    state.player[1]!.declaredEnd = input.oppEnded
+    return ctx
+  }
+
+  it("白名单接受该字段；静态字段不受 --sequence-fields off 影响；拼错仍拒收", () => {
+    expect(isKnownPlanField("self.canActAgainThisTurn")).toBe(true)
+    expect(isKnownPlanField("self.canActAgainThisTurn", { sequenceFields: false })).toBe(true)
+    expect(isKnownPlanField("self.canActAgain")).toBe(false)
+    expect(isKnownPlanField("canActAgainThisTurn")).toBe(false)
+  })
+
+  it("双方未宣布结束且骰池非空 ⇒ true", () => {
+    const ctx = ctxWithTempo({ dice: [3], selfEnded: false, oppEnded: false })
+    expect(resolvePlanField("self.canActAgainThisTurn", ctx)).toBe(true)
+  })
+
+  it("我方已宣布结束 ⇒ false（回合已关）", () => {
+    const ctx = ctxWithTempo({ dice: [3], selfEnded: true, oppEnded: false })
+    expect(resolvePlanField("self.canActAgainThisTurn", ctx)).toBe(false)
+  })
+
+  it("对手已宣布结束 ⇒ false（本回合不再轮到我）", () => {
+    const ctx = ctxWithTempo({ dice: [3], selfEnded: false, oppEnded: true })
+    expect(resolvePlanField("self.canActAgainThisTurn", ctx)).toBe(false)
+  })
+
+  it("骰池为空 ⇒ false（余骰可达性下界）", () => {
+    const ctx = ctxWithTempo({ dice: [], selfEnded: false, oppEnded: false })
+    expect(resolvePlanField("self.canActAgainThisTurn", ctx)).toBe(false)
   })
 })

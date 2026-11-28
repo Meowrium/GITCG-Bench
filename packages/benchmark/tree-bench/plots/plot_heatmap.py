@@ -26,7 +26,7 @@ Cells with n == 0 games are grey + hatched (never read as a 0.5 tie), every
 played cell is annotated with win rate and n, and coverage (played pairs /
 total pairs) is shown in the title.
 
-Usage: ``uv run plot_heatmap.py --data <heatmap.json> --out <dir>``
+Usage: ``uv run plot_heatmap.py --data <heatmap.json> --out <dir> [--generation N] [--labels labels.json]``
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ from _common import (
     load_json,
     save_figure,
 )
+from plot_labels import apply_player_labels, coverage_from_games, filter_generation, load_player_labels
 
 import matplotlib.pyplot as plt
 
@@ -50,9 +51,14 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Full-history by-model win-rate heatmap")
     ap.add_argument("--data", required=True, help="path to heatmap.json (by-model view)")
     ap.add_argument("--out", default="plots", help="output directory (default: ./plots)")
+    ap.add_argument("--generation", type=int, default=None, help="plot only this generation rN (default: complete input pool)")
+    ap.add_argument("--labels", default=None, help="explicit player/deck labels JSON")
     args = ap.parse_args()
 
-    check_inputs({"heatmap.json": args.data})
+    inputs = {"heatmap.json": args.data}
+    if args.labels is not None:
+        inputs["labels.json"] = args.labels
+    check_inputs(inputs)
     data = load_json(args.data)
     ids = data.get("agents")
     win = data.get("winProbMatrix")
@@ -63,6 +69,9 @@ def main() -> None:
     if not games:
         games = games_matrix_from_pairs(data.get("pairs", []), ids)
 
+    ids, win, games = filter_generation(ids, win, games, args.generation)
+    labels = load_player_labels(args.labels)
+
     # Model x generation block ordering.
     order = sorted(range(len(ids)), key=lambda i: generation_key(ids[i]))
     ids = [ids[i] for i in order]
@@ -70,19 +79,21 @@ def main() -> None:
     games = [[games[i][j] for j in order] for i in order]
 
     n = len(ids)
+    display_ids = apply_player_labels(ids, labels)
     fig, ax = plt.subplots(figsize=(max(9, n * 0.55), max(8, n * 0.5)))
-    draw_winrate_heatmap(ax, ids, win, games)
+    draw_winrate_heatmap(ax, display_ids, win, games)
     fig.colorbar(ax.images[0], ax=ax, shrink=0.75, label="row player win rate")
 
-    title = "Pairwise win rate — all generations (rows ordered model x generation)"
-    coverage = data.get("coverage")
-    if coverage:
-        title += (
-            f"\ncoverage: {coverage.get('pairsPlayed', '?')}/{coverage.get('pairsTotal', '?')}"
-            f" pairs played ({coverage.get('ratio', 0) * 100:.1f}%) — hatched = never played"
-        )
+    generation = args.generation if args.generation is not None else data.get("generation")
+    scope = f"generation r{generation}" if isinstance(generation, int) else "all generations (input pool)"
+    title = f"Pairwise win rate — by model, {scope} (rows ordered model x generation)"
+    coverage = coverage_from_games(games)
+    title += (
+        f"\ncoverage: {coverage['pairsPlayed']}/{coverage['pairsTotal']}"
+        f" pairs played ({coverage['ratio'] * 100:.1f}%) — hatched n=0 = never played"
+    )
     ax.set_title(title, fontsize=11)
-    save_figure(fig, args.out, "heatmap-full.png")
+    save_figure(fig, args.out, f"heatmap-r{generation}.png" if isinstance(generation, int) else "heatmap-full.png")
 
 
 if __name__ == "__main__":

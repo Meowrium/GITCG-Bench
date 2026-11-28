@@ -97,7 +97,6 @@ export class BoundedSearcher {
               result.exposedMutations,
               this.config.perspective,
               isFast,
-              node.state,
             );
 
             // Add dice cost to delta
@@ -190,7 +189,6 @@ export class BoundedSearcher {
           result.exposedMutations,
           opp,
           isFast,
-          state,
         );
         const ctx = this.buildScoreContext(state);
         const oppScore = this.eval.score(delta, ctx);

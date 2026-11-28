@@ -58,13 +58,13 @@ per-side 配置、每局 P0/P1 隔离沙箱和保留的 replay/log 之上。
 
 ## 4. 实验矩阵
 
-令 `M` 为候选对局模型，`A` 为固定锚点模型，`S` 为沙箱分析模型。所有未说明的字段都从同一个基线配置继承。
+令 `M` 为候选对局模型，`A` 为固定锚点模型，`S` 为沙箱分析模型。所有未说明的字段都从同一个参照配置继承。
 
 | 实验 ID | P0 | P1 | 沙箱 | 回答的问题 |
 | --- | --- | --- | --- | --- |
 | `strength/M/p0` | M | A | 两侧关闭 | M 作为 P0 的相对强度 |
 | `strength/M/p1` | A | M | 两侧关闭 | M 作为 P1 的相对强度 |
-| `ablation/M/off` | M | A | 两侧关闭 | 无分析基线 |
+| `ablation/M/off` | M | A | 两侧关闭 | 无分析参照读数 |
 | `ablation/M/on` | M | A | M 仅在 M 一侧开启 | 同模型的沙箱净增益 |
 | `generator/M/S` | M | A | M 一侧使用 S | S 为 M 提供策略锚点的价值 |
 | `fairness/M` | M | M | 两侧同配置、同状态 | 是否存在未解释的 seat 偏差 |
@@ -148,7 +148,7 @@ bootstrap 的重采样单位是 `(batch, matchup, seat)` cluster，而不是每�
 | 完成率 | `summary.json.error`、winner | ≥ 98% |
 | 沙箱可用率 | `strategy.json` 存在且可解析 / 请求数 | ≥ 95% |
 | 异常率 | agent crash、runner 未启动、60 回合超限 | ≤ 2% |
-| 每局耗时 | `elapsedMs` | 同基线增加不超过 25%（同时报告绝对值） |
+| 每局耗时 | `elapsedMs` | 相对参照读数增加不超过 25%（同时报告绝对值） |
 | 回合数、非法/重试动作、工具调用 | `game_replay.json` 与 agent log | 只作诊断，按 matchup 列表输出 |
 | 沙箱成本 | `generation_log.jsonl` | 请求数、重试次数、input/output tokens（若供应商返回） |
 

@@ -185,19 +185,21 @@ export class SkillExecutor {
     skillInfo: SkillInfo,
     arg: GeneralSkillArg,
   ): Promise<void> {
+    // 技能执行**之前**对局是否已经收官。用于区分两种「收官」：
+    // - 本次技能执行把对局打成收官（打空对方血条的收官一击）——技能确实生效了，
+    //   必须补记 round skill log；
+    // - 对局早已收官、本次技能被 `executeSkill` 开头的 `ended()` 直接跳过——技能未生效，
+    //   保持原语义不记录。
+    const endedBeforeExecute = this.ended();
     const { emittedEvents, causeDefeated } = this.executeSkill(skillInfo, arg);
-    if (this.ended()) {
-      return;
-    }
-    if (
+    const isInitiativeCharacterSkill =
       skillInfo.caller.definition.type === "character" &&
-      skillInfo.definition.triggerOn === "initiative"
-    ) {
-      // 增加此回合技能计数
-      const ch = getEntityById(
-        this.state,
-        skillInfo.caller.id,
-      ) as CharacterState;
+      skillInfo.definition.triggerOn === "initiative";
+    // 回合技能计数必须在 `ended()` 检查**之前**记录：收官一击会在技能自身效果结算期间
+    // 把 phase 置为 gameEnd（`builder/context/skill.ts` 的 damage 处理里
+    // `changePhase → gameEnd`），若先 `return` 就会漏掉这条技能归属，
+    // 使收官斩杀在日志里没有 skillId（见 engine-bugfix-proposals-20260925 附录 B）。
+    if (isInitiativeCharacterSkill && !endedBeforeExecute) {
       this.mutate({
         type: "pushRoundSkillLog",
         // intentional bug here: 使用技能发起时的定义 id 而非当前的定义 id
@@ -205,6 +207,15 @@ export class SkillExecutor {
         caller: /* ch */ skillInfo.caller as CharacterState,
         skillId: skillInfo.definition.id,
       });
+    }
+    if (this.ended()) {
+      return;
+    }
+    if (isInitiativeCharacterSkill) {
+      const ch = getEntityById(
+        this.state,
+        skillInfo.caller.id,
+      ) as CharacterState;
       // 增加充能
       if (skillInfo.definition.initiativeSkillConfig.gainEnergy) {
         if (ch.variables.alive && !ch.definition.specialEnergy) {

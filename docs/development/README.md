@@ -1,31 +1,63 @@
 # 开发文档
 
+## 文档索引
+
+- 引擎与对局
+  - [state.md](./state.md) — 核心数据结构（`GameState` / `CharacterState` / `EntityState` / `AttachmentState`）
+  - [process.md](./process.md) — 结算流程设计
+  - [io.md](./io.md) — 玩家 IO 与 RPC
+  - [log.md](./log.md) — 日志导入导出
+  - [random-seeds.md](./random-seeds.md) — 随机种子合法范围、派生算法、域与产物字段
+- 实体查询
+  - [query/](./query/README.md) — 实体查询系统（s-expr 新体系）：[s_expr_syntax.md](./query/s_expr_syntax.md) 语法、[s_expr_schema.md](./query/s_expr_schema.md) 非终结符参考、[fluent_api.md](./query/fluent_api.md) `$` 对象、[internal.md](./query/internal.md) 实现细节
+  - [query-legacy.md](./query-legacy.md) — 旧版字符串 DSL
+- 卡牌数据（入口：[data/README.md](./data/README.md)）
+  - [character.md](./data/character.md) 定义角色和角色技能 / [card.md](./data/card.md) 定义行动牌 / [entity.md](./data/entity.md) 实体通用行为 / [events.md](./data/events.md) 事件列表 / [operations.md](./data/operations.md) 操作与上下文 API / [custom_events.md](./data/custom_events.md) 用户自定义事件 / [extensions.md](./data/extensions.md) 扩展点 / [version.md](./data/version.md) 游戏版本管理 / [generator.md](./data/generator.md) 官方卡牌定义的维护
+
 本项目目前使用 monorepo 划分和管理包，共有如下包：
 
 - **核心部分**
   - `@gi-tcg/core` 核心逻辑与游戏流程
   - `@gi-tcg/data` 官方卡牌数据表示
+  - `@gi-tcg/typings` 定义基本数据类型前后端通信格式
+  - `@gi-tcg/utils` 实用工具集合
+  - `@gi-tcg/test` 核心与卡牌数据测试框架
+  - `@gi-tcg/assets-manager` 获取官方静态数据
+  - `@gi-tcg/config` 构建工具链（`gnx` 与共享构建配置）
 - **界面部分**
   - `@gi-tcg/web-ui-core` 基于 Solid 的 Web 用户界面组件
   - `@gi-tcg/web-ui` 基于 Web Component 的用户界面包装
   - `@gi-tcg/deck-builder` Web 端组牌器组件
   - `@gi-tcg/detail-log-viewer` Web 端核心结算细节日志查看组件
   - `@gi-tcg/standalone` 用于调试的集成 Web 用户界面
+  - `@gi-tcg/card-data-viewer` 卡牌数据查看组件
+  - `@gi-tcg/state-editor` 状态图标编辑器
+  - `@gi-tcg/data-vscode-ext` 卡牌数据源码的 VS Code 装饰扩展
 - **对战平台相关**
   - `@gi-tcg/server` 对战平台服务器实现
   - `@gi-tcg/web-client` 对战平台客户端（Web 版）实现
+- **AI 与学习**
+  - `@gi-tcg/agent`（`packages/gi-agent`）对战 AI 实验工作区
+  - `@gi-tcg/ml`（`packages/gi-ml`）学习子系统工作区
+  - `@gi-tcg/llm-deck-analyzer` LLM 卡组分析器
+  - `@gi-tcg/eval-char-comb` 角色组合评估
+  - `@gi-tcg/benchmark` 评测集（世界知识 / 卡组分析 / 对战 benchmark）
+- **MCP 与战术**
+  - `@gi-tcg/mcp` MCP 服务实现
+  - `@gi-tcg/tactic-mcp` 战术 MCP
+  - `@gi-tcg/tactic-search` 基于模拟的连招发现与评估
 - **跨语言绑定**
   - `@gi-tcg/cbinding` 提供核心模拟器+官方卡牌数据的 C 接口
   - `@gi-tcg/pybinding` 基于 C 接口的 Python 接口实现
-- **其它**
-  - `@gi-tcg/assets-manager` 获取官方静态数据
-  - `@gi-tcg/typings` 定义基本数据类型前后端通信格式
-  - `@gi-tcg/utils` 实用工具集合
-  - `@gi-tcg/test` 核心与卡牌数据测试框架
+- **数据工具**
+  - `@gi-tcg/custom-data-loader` 自定义数据加载
+  - `@gi-tcg/data-code-analyzer` 卡牌数据版本赋值分析工具
+
+另有若干不含 `package.json` 的目录：`card_images/`、`ui_assets/`（静态资源）、`csbinding/`、`csbinding-gen/`（C# 绑定与生成器）、`gitcg-theory/`（理论工作区与文献笔记）、`to-gather/`。
 
 下一步……
 - 如果你需要在你的程序中**使用这些项目组件**，请参阅下方[使用接口](#使用接口)以及对应包的 `README.md`了解使用方式；
-- 如果你需要**参与本项目的开发**，请参阅下方[参与开发](#参与开发)，其中的例子可供参考；如有疑问可邮件联系或在 [Discussion](https://github.com/piovium/genius-invokation/discussions) 中发起讨论。
+- 如果你需要**参与本项目的开发**，请参阅下方[参与开发](#参与开发)，其中的例子可供参考；如有疑问可邮件联系或在 [Discussion](https://github.com/Meowrium/GITCG-Bench/discussions) 中发起讨论。
 
 ## 使用接口
 
@@ -127,6 +159,6 @@ pnpm dev # 查看效果
 
 ### 例：修改前后端通信数据格式
 
-修改 `@gi-tcg/typings` 中定义的数据结构后，请使用 `pnpm build` 生成对应的 JSON Schema 文件。（否则核心可能会校验失败，切记！）
+修改 `@gi-tcg/typings` 中定义的数据结构（根目录 `proto/*.proto`）后，请使用 `pnpm build` 重新生成 `typings/src/gen/`（否则核心可能会校验失败，切记！）
 
 核心库中的 `src/io.ts` 中存在翻译 `GameState` 到对应数据格式的代码，你可能也要一并修改。

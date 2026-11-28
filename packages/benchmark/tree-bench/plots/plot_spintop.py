@@ -28,9 +28,11 @@ Input: ``spin-top.json`` (tree-bench analyze). Three panels:
    mean transitive strength, kind).
 
 When the report was computed on a dense sub-tournament (``usedSubset``), the
-figure title states the threshold and subset size.
+figure title states the threshold and subset size. Generation scoping is read
+from analyze's metadata; filter games with ``analyze --generation N`` before
+computing this report rather than filtering the finished decomposition.
 
-Usage: ``uv run plot_spintop.py --data <spin-top.json> --out <dir>``
+Usage: ``uv run plot_spintop.py --data <spin-top.json> --out <dir> [--labels labels.json]``
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ import argparse
 import textwrap
 
 from _common import check_inputs, fail, load_json, save_figure
+from plot_labels import apply_player_labels, load_player_labels
 
 import matplotlib.pyplot as plt
 
@@ -47,9 +50,13 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Spinning-top diagnostics summary figure")
     ap.add_argument("--data", required=True, help="path to spin-top.json")
     ap.add_argument("--out", default="plots", help="output directory (default: ./plots)")
+    ap.add_argument("--labels", default=None, help="explicit player labels JSON")
     args = ap.parse_args()
 
-    check_inputs({"spin-top.json": args.data})
+    inputs = {"spin-top.json": args.data}
+    if args.labels is not None:
+        inputs["labels.json"] = args.labels
+    check_inputs(inputs)
     data = load_json(args.data)
     report = data.get("report")
     if not report:
@@ -61,6 +68,8 @@ def main() -> None:
     clusters = report.get("clusters", [])
     boot = data.get("bootstrap")
     used = data.get("usedSubset")
+    labels = load_player_labels(args.labels)
+    display_ids = apply_player_labels(ids, labels)
 
     fig = plt.figure(figsize=(13, 8))
     gs = fig.add_gridspec(2, 2, height_ratios=[1.15, 1], hspace=0.5, wspace=0.22)
@@ -97,7 +106,7 @@ def main() -> None:
         ax_nash.set_xticks([])
     else:
         ax_nash.set_xticks(range(len(ids)))
-        ax_nash.set_xticklabels(ids, rotation=45, ha="right", fontsize=8 if len(ids) <= 20 else 6)
+        ax_nash.set_xticklabels(display_ids, rotation=45, ha="right", fontsize=8 if len(ids) <= 20 else 6)
         for i, v in enumerate(vals):
             ax_nash.text(i, v + 1.5, f"{v:.0f}", ha="center", fontsize=7)
     ax_nash.set_ylim(0, max(100, max(vals, default=0) * 1.15))
@@ -111,7 +120,7 @@ def main() -> None:
         rows.append(
             [
                 str(c.get("rank", "")),
-                textwrap.fill(", ".join(c.get("members", [])), width=64),
+                textwrap.fill(", ".join(apply_player_labels(c.get("members", []), labels)), width=64),
                 f"{c.get('meanStrength', 0) * 100:.1f}%",
                 "cyclic" if c.get("cyclic") else "transitive",
             ]
@@ -125,11 +134,15 @@ def main() -> None:
     table.scale(1, 1.5)
     ax_tab.set_title("Response-graph clusters (rank 0 = strongest; cyclic members are not rankable internally)", fontsize=10)
 
-    suptitle = "Spinning-top structural diagnostics"
+    generation = data.get("generation")
+    scope = f"generation r{generation}" if isinstance(generation, int) else "complete input pool"
+    suptitle = f"Spinning-top structural diagnostics — {scope}"
+    if isinstance(data.get("nGames"), int):
+        suptitle += f", {data['nGames']} games"
     if used:
         suptitle += f" — dense subset: {len(used.get('players', []))} players (minGamesPerPair={used.get('threshold')})"
     fig.suptitle(suptitle, fontsize=13)
-    save_figure(fig, args.out, "spintop-summary.png")
+    save_figure(fig, args.out, f"spintop-r{generation}.png" if isinstance(generation, int) else "spintop-summary.png")
 
 
 if __name__ == "__main__":

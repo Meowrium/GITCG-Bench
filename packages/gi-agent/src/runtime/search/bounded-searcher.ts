@@ -13,6 +13,7 @@ import type { ActionInfoWithModification } from "../adapters/internal-types.js";
 import type {
   ActionDescription,
   SearchConfig,
+  SearchDiagnostics,
   SearchResult,
   StateDelta,
 } from "./types.js";
@@ -28,6 +29,35 @@ export class BoundedSearcher {
     this.config = config;
   }
 
+  /**
+   * 本次搜索的诊断累加器（`search()` 开始时重置）。
+   *
+   * 为什么要有它：搜索行为识别实验要求"转移失败和参照内部跳过动作均可诊断"。历史实现
+   * 用 `catch { /* skip *\/ }` 丢候选、用 `pruneActions` 静默剪枝，外部只看得到"根集合变小"。
+   * 这些都不是错误，但**必须可读**，否则 `scoreCoverage`、根保留集合都无法解释。
+   */
+  private diagnostics: SearchDiagnostics | null = null;
+
+  private diag(): SearchDiagnostics {
+    this.diagnostics ??= {
+      prunedOriginalIndices: [],
+      transitionErrors: [],
+      initiativeStealBonusCount: 0,
+      crossRoundFastBonusCount: 0,
+      fastActionsApplied: 0,
+      levelsExpanded: 0,
+    };
+    return this.diagnostics;
+  }
+
+  private noteTransitionError(actionIdx: number, stage: string, error: unknown): void {
+    this.diag().transitionErrors.push({
+      actionIdx,
+      stage,
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+
   setExpansionScorer(scorer: ((action: ActionInfoWithModification, actionIdx: number) => number) | undefined): void {
     this.config = { ...this.config, expansionScorer: scorer };
   }
@@ -38,6 +68,13 @@ export class BoundedSearcher {
     const feasibilityFloor = this.config.feasibilityFloor ?? 0.01;
     const maxOppDepth = this.config.maxOpponentDepth ?? 2;
     const crossRound = this.config.crossRoundSearch ?? (this.config.maxDepth >= 5);
+    // 显式配置的开关（缺省 = 历史行为，逐字节不变）。
+    const fastActionExtension = this.config.fastActionExtension !== false;
+    const crossRoundInitiativeExpansion = this.config.crossRoundInitiativeExpansion ?? crossRound;
+    const initiativeStealBonusValue = this.config.initiativeStealBonus ?? 2.0;
+    const crossRoundFastBonusValue = this.config.crossRoundFastBonus ?? 1.5;
+    const crossRoundFastBonusMinDepth = this.config.crossRoundFastBonusMinDepth ?? 3;
+    this.diagnostics = null;
 
     let beam: BeamNode[] = [{
       state,
@@ -145,8 +182,9 @@ export class BoundedSearcher {
             }
 
             // ── Initiative-steal bonus for declareEnd + fast followup ──
+            // 取值显式配置（`initiativeStealBonus`，缺省 2.0 = 历史行为；设 0 关闭）。
             let initiativeBonus = 0;
-            if (action.type === "declareEnd" && crossRound) {
+            if (action.type === "declareEnd" && crossRound && initiativeStealBonusValue !== 0) {
               // Check if we have a fast-switch capable character (e.g., Mona)
               const myChars = result.newState.players[this.config.perspective].characters;
               const hasFastSwitch = myChars.some(c => {
@@ -155,15 +193,19 @@ export class BoundedSearcher {
                 return statuses.length > 0;
               });
               if (hasFastSwitch) {
-                initiativeBonus = 2.0; // Reward ending turn when we can fast-switch next
+                initiativeBonus = initiativeStealBonusValue;
+                this.diag().initiativeStealBonusCount++;
               }
             }
 
             // ── Cross-round fast-action bonus ──
+            // 取值与门限显式配置（`crossRoundFastBonus` / `crossRoundFastBonusMinDepth`）。
             let crossRoundBonus = 0;
-            if (crossRound && isFast && node.totalDepth > 3) {
+            if (crossRound && isFast && node.totalDepth > crossRoundFastBonusMinDepth
+              && crossRoundFastBonusValue !== 0) {
               // Fast actions deep in the search tree = likely initiative-steal
-              crossRoundBonus = 1.5;
+              crossRoundBonus = crossRoundFastBonusValue;
+              this.diag().crossRoundFastBonusCount++;
             }
 
             candidates.push({
@@ -175,8 +217,9 @@ export class BoundedSearcher {
               fastActionDepth: nextFastDepth,
               totalDepth: node.totalDepth + 1,
             });
-          } catch {
-            // skip failed actions
+          } catch (error) {
+            // 转移失败不再静默：记入诊断，外部据此判断"预算跑满但根集合变小"。
+            this.noteTransitionError(actionIdx, "expand", error);
           }
         }
       }
@@ -185,16 +228,20 @@ export class BoundedSearcher {
       beam = candidates.slice(0, this.config.beamWidth);
       if (beam.length === 0) break;
 
-      // Fast-action extension at this depth
-      const fastOnlyBeam = await this.extendFastActions(beam, maxFastActionDepth, feasibilityFloor);
-      beam = fastOnlyBeam;
+      // Fast-action extension at this depth（显式开关；默认开 = 历史行为）
+      if (fastActionExtension) {
+        const fastOnlyBeam = await this.extendFastActions(beam, maxFastActionDepth, feasibilityFloor);
+        beam = fastOnlyBeam;
+      }
     }
 
     // ── Post-processing: cross-round initiative detection ──
-    if (crossRound) {
+    if (crossRound && crossRoundInitiativeExpansion) {
       beam = await this.expandCrossRoundInitiative(beam, feasibilityFloor);
     }
 
+    const diagnostics = this.diag();
+    diagnostics.levelsExpanded = this.config.maxDepth;
     return beam
       .sort((a, b) => b.accScore - a.accScore)
       .slice(0, k)
@@ -204,6 +251,11 @@ export class BoundedSearcher {
         score: node.accScore,
         deltas: node.deltas,
         feasibility: node.feasibility,
+        diagnostics: {
+          ...diagnostics,
+          prunedOriginalIndices: [...diagnostics.prunedOriginalIndices],
+          transitionErrors: [...diagnostics.transitionErrors],
+        },
       }));
   }
 
@@ -255,7 +307,7 @@ export class BoundedSearcher {
               fastActionDepth: (action.fast ?? false) ? n.fastActionDepth + 1 : 0,
               totalDepth: n.totalDepth + 1,
             });
-          } catch { /* skip */ }
+          } catch (error) { this.noteTransitionError(actionIdx, "opponent-light", error); }
         }
 
         // Always include "opponent stopped" as a possibility
@@ -294,7 +346,7 @@ export class BoundedSearcher {
     const results: BeamNode[] = [];
 
     // Simulate top-2 opponent actions only
-    for (const { action, actionIdx } of pruned.slice(0, 2)) {
+    for (const { action, actionIdx } of pruned.slice(0, this.config.fastActionTopK ?? 2)) {
       try {
         const result = await this.sim.step(node.state, actionIdx, actions);
         const delta = this.eval.extractDelta(result.exposedMutations, opp, action.fast ?? false);
@@ -312,7 +364,7 @@ export class BoundedSearcher {
           fastActionDepth: (action.fast ?? false) ? node.fastActionDepth + 1 : 0,
           totalDepth: node.totalDepth + 1,
         });
-      } catch { /* skip */ }
+      } catch (error) { this.noteTransitionError(actionIdx, "opponent-deep", error); }
     }
 
     // Always include the "opponent passed" option
@@ -343,7 +395,7 @@ export class BoundedSearcher {
         .map((a, idx) => ({ action: a, actionIdx: idx }))
         .filter(({ action }) => action.fast === true);
 
-      for (const { action, actionIdx } of fastActions.slice(0, 2)) {
+      for (const { action, actionIdx } of fastActions.slice(0, this.config.fastActionTopK ?? 2)) {
         try {
           const result = await this.sim.step(node.state, actionIdx, actions);
           const delta = this.eval.extractDelta(result.exposedMutations, this.config.perspective, true);
@@ -365,7 +417,7 @@ export class BoundedSearcher {
             fastActionDepth: node.fastActionDepth + 1,
             totalDepth: node.totalDepth + 1,
           });
-        } catch { /* skip */ }
+        } catch (error) { this.noteTransitionError(actionIdx, "fast-extension", error); }
       }
     }
 
@@ -435,7 +487,7 @@ export class BoundedSearcher {
             fastActionDepth: node.fastActionDepth + 1,
             totalDepth: node.totalDepth + 1,
           });
-        } catch { /* skip */ }
+        } catch (error) { this.noteTransitionError(actionIdx, "cross-round-initiative", error); }
       }
 
       extended.push(node);
@@ -489,14 +541,31 @@ export class BoundedSearcher {
         }
 
         bestOppScore = Math.max(bestOppScore, oppScore + deeperScore);
-      } catch { /* skip failed actions */ }
+      } catch (error) { this.noteTransitionError(actionIdx, "minimax-response", error); }
     }
 
     return bestOppScore === -Infinity ? 0 : bestOppScore;
   }
 
+  /**
+   * 身份剪枝（同技能只留首个目标、调和只留一个）。
+   *
+   * 这是**具体的根剪枝规则**，不是"通用 Beam 的固有行为"：搜索行为识别实验要求完整根
+   * 动作空间时必须设 `identityPruning: false`，并且被剪掉的下标要能读出（诊断里累计）。
+   * 缺省 `true` 保持历史行为逐字节不变。
+   */
   private pruneActions(actions: ActionInfoWithModification[]): PrunedAction[] {
     const result: PrunedAction[] = [];
+    if (this.config.identityPruning === false) {
+      for (let i = 0; i < actions.length; i++) result.push({ action: actions[i], actionIdx: i });
+      result.sort((a, b) => {
+        const aFast = a.action.fast ? 0 : 1;
+        const bFast = b.action.fast ? 0 : 1;
+        if (aFast !== bFast) return aFast - bFast;
+        return actionTypePriority(a.action.type) - actionTypePriority(b.action.type);
+      });
+      return result;
+    }
     const seenSkills = new Set<number>();
     const seenSwitchTargets = new Set<number>();
 
@@ -510,7 +579,10 @@ export class BoundedSearcher {
       switch (a.type) {
         case "useSkill": {
           const skillId = a.skill.definition.id;
-          if (seenSkills.has(skillId)) continue;
+          if (seenSkills.has(skillId)) {
+            this.diag().prunedOriginalIndices.push(i);
+            continue;
+          }
           seenSkills.add(skillId);
           result.push({ action: a, actionIdx: i });
           break;
@@ -520,7 +592,10 @@ export class BoundedSearcher {
           break;
         case "switchActive": {
           const targetId = a.to.definition.id;
-          if (seenSwitchTargets.has(targetId)) continue;
+          if (seenSwitchTargets.has(targetId)) {
+            this.diag().prunedOriginalIndices.push(i);
+            continue;
+          }
           seenSwitchTargets.add(targetId);
           result.push({ action: a, actionIdx: i });
           break;
@@ -529,6 +604,8 @@ export class BoundedSearcher {
           if (!seenSkills.has(-1)) {
             seenSkills.add(-1);
             result.push({ action: a, actionIdx: i });
+          } else {
+            this.diag().prunedOriginalIndices.push(i);
           }
           break;
       }

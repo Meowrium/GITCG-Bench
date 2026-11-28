@@ -1,6 +1,6 @@
 # PlanV1 契约（任务包 D）
 
-本文件定义 Standalone MCP 开局计划对象 `PlanV1` 的最小字段集合与落盘约定。
+本文件定义 Standalone MCP 开局计划对象 `PlanV1` 的最小字段集合与写入文件约定。
 
 ## 目标
 

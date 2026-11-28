@@ -1,6 +1,6 @@
 # Genius Invokation TCG Simulator
 
-[中文版](./README.md)  | [English Version](./README.en.md) | [日本語版](./README.jp.md)
+[中文版](./README.md)  | [English Version](./README.en.md)
 
 Sample deployments are available at following links:
 https://standalone.piovium.org
@@ -37,5 +37,3 @@ The above link provides access to (possibly outdated) development documentation 
 If you are interested in our project or want to have more infomation, welcome to join our [Discord server](https://discord.gg/vGjh6XAKqk).
 
 All English content should refer to the Chinese content.
-
-

@@ -6,60 +6,59 @@
 // License, or (at your option) any later version.
 
 import { describe, expect, test } from "vitest"
-import { deriveGameSeeds, shardTasks, type Matchup } from "./run-ismcts-self-play.js"
+import { RANDOM_SEED_MAX, RANDOM_SEED_MIN } from "@gi-tcg/core"
+import { deriveSelfPlaySeeds, shardTasks, type Matchup } from "./run-ismcts-self-play.js"
 
-describe("deriveGameSeeds", () => {
-  test("worker 0 reproduces the historical sequential seeds", () => {
-    // Historical formula in run-ismcts-self-play.ts main():
-    //   shuffleSeed = args.seed + g * 101 + mu.id.length
-    //   decisionSeedBase = args.seed   (shared across all games per worker)
+const LEGAL = (seed: number) => seed >= RANDOM_SEED_MIN && seed <= RANDOM_SEED_MAX
+
+describe("deriveSelfPlaySeeds", () => {
+  test("raw seed keeps the historical linear ladder", () => {
     const baseSeed = 20260203
     const matchupId = "pyroke-vs-cryohe"
     for (let g = 0; g < 10; g++) {
-      const { shuffleSeed, decisionSeedBase, gameId } = deriveGameSeeds(
-        baseSeed,
-        matchupId,
-        g,
-        0,
-      )
-      expect(shuffleSeed).toBe(baseSeed + g * 101 + matchupId.length)
-      expect(decisionSeedBase).toBe(baseSeed)
-      expect(gameId).toBe(`${matchupId}-${g + 1}-${shuffleSeed}`)
+      const { rawSeed, gameId } = deriveSelfPlaySeeds(baseSeed, matchupId, g, 0)
+      const expectedRaw = baseSeed + g * 101 + matchupId.length
+      expect(rawSeed).toBe(expectedRaw)
+      expect(gameId).toBe(`${matchupId}-${g + 1}-${expectedRaw}`)
     }
   })
 
-  test("different worker ids produce disjoint shuffle seeds", () => {
-    const seeds = new Set<number>()
-    for (let w = 0; w < 8; w++) {
-      for (let g = 0; g < 20; g++) {
-        const { shuffleSeed } = deriveGameSeeds(42, "match-x", g, w)
-        seeds.add(shuffleSeed)
-      }
+  test("engine seeds are derived by domain and stay in the legal range", () => {
+    const { derivation } = deriveSelfPlaySeeds(42, "match-x", 3, 0)
+    const { dice, shuffle, search, policy } = derivation.seeds
+    expect(derivation.deriveVersion).toBeGreaterThanOrEqual(1)
+    for (const seed of [dice, ...shuffle, search, ...policy]) {
+      expect(Number.isInteger(seed)).toBe(true)
+      expect(LEGAL(seed)).toBe(true)
     }
-    // 8 workers × 20 games = 160 unique seeds expected.
-    expect(seeds.size).toBe(8 * 20)
+    // 两副牌、骰流、搜索、策略五路互不相同
+    expect(new Set([dice, ...shuffle, search, ...policy]).size).toBe(6)
   })
 
-  test("different worker ids produce disjoint decision-seed bases", () => {
-    const seeds = new Set<number>()
+  test("different worker ids produce disjoint raw and shuffle seeds", () => {
+    const rawSeeds = new Set<number>()
+    const shuffleSeeds = new Set<number>()
     for (let w = 0; w < 8; w++) {
       for (let g = 0; g < 20; g++) {
-        const { decisionSeedBase } = deriveGameSeeds(42, "match-x", g, w)
-        seeds.add(decisionSeedBase)
+        const { rawSeed, derivation } = deriveSelfPlaySeeds(42, "match-x", g, w)
+        rawSeeds.add(rawSeed)
+        shuffleSeeds.add(derivation.seeds.shuffle[0]!)
+        shuffleSeeds.add(derivation.seeds.shuffle[1]!)
       }
     }
-    // worker 0 collapses to baseSeed for all g, hence 7 * 20 + 1 = 141 expected.
-    expect(seeds.size).toBe(7 * 20 + 1)
+    expect(rawSeeds.size).toBe(8 * 20)
+    // 160 局 × 2 副牌 = 320 个互不相同的牌序种子
+    expect(shuffleSeeds.size).toBe(8 * 20 * 2)
   })
 
   test("gameId for worker > 0 carries the worker suffix", () => {
-    const { gameId } = deriveGameSeeds(1, "m1", 0, 3)
+    const { gameId } = deriveSelfPlaySeeds(1, "m1", 0, 3)
     expect(gameId.endsWith("-w3")).toBe(true)
   })
 
   test("derivation is deterministic", () => {
-    const a = deriveGameSeeds(123, "m", 5, 2)
-    const b = deriveGameSeeds(123, "m", 5, 2)
+    const a = deriveSelfPlaySeeds(123, "m", 5, 2)
+    const b = deriveSelfPlaySeeds(123, "m", 5, 2)
     expect(a).toEqual(b)
   })
 })

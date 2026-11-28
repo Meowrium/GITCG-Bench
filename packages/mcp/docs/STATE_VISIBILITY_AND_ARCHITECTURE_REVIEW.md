@@ -57,7 +57,7 @@ core 的 `exposeEntity(state, card, hide=true)` 对隐藏牌会设置：
 
 可接受的短期补丁：
 
-- `get_card_info` 如果命中 `state.players[1 - currentWho].hands` 或 `pile`，直接拒绝。
+- `get_card_info` 如果查询目标落在 `state.players[1 - currentWho].hands` 或 `pile`，直接拒绝。
 - 对 `definition_id=0` 的隐藏实体 id 不做原始状态反查。
 
 ### 回归测试建议
@@ -172,7 +172,7 @@ core 的最终校验仍应保留为权威防线，但 MCP/standalone 的前置�
 - `ping`
 - 错误响应
 
-两个 server 只提供不同的 handler、server name 和 session 初始化钩子。
+两个 server 只提供不同的 handler、server name 和 session 初始化回调。
 
 ### 5. 明确 direct-action 与 fragmented-decision 的权限模型
 

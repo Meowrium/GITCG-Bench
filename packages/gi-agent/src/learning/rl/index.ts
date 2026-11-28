@@ -49,6 +49,14 @@ export {
   buildDerivedFeatures,
 } from "./observation-exporter.js"
 export {
+  cardInHandProbabilityUpperBound,
+  batchCardProbabilities,
+  classifyCardCategory,
+  buildEnhancedHiddenEstimate,
+  type OpponentDeckProfile,
+  type CardCategory,
+} from "./hidden-info-estimator.js"
+export {
   buildDecisionPointV1FromActionInfos,
   buildDecisionPointV1FromRpcRequest,
 } from "./candidate-exporter.js"

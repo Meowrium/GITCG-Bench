@@ -1,0 +1,1 @@
+- **Multi-step setups**: when a rule's purpose is to enable a later action (equip → attack, buff-food → burst, apply-aura → reaction), link them explicitly: the setup rule `sets`/`setsTurn` a flag and the payoff rule requires it. A payoff rule whose precondition you cannot observe is a dead rule.

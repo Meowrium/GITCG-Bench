@@ -23,10 +23,17 @@
  *   ——k=1 现行，k≥2 由 schedule.chainGap>1 追加（隔代链，弥合 G6）；
  * - 跨模型跨代：schedule.crossGeneration="vs-previous" 时每代 r≥1、每有序模型对 X≠Y、
  *   每 s<r、每 (di,dj)，X@r vs Y@s（isChain=false）——仅新代打旧代的有界切片，不是
- *   r×s 全方阵（弥合 G1；全方阵随代次平方膨胀，无必要）。
+ *   r×s 全方阵（弥合 G1；全方阵随代次平方膨胀，无必要）；
+ * - 同模型同代跨卡组：schedule.selfCross=true 时每代 r、每模型 X、每 di≠dj，
+ *   X@r 持 di vs X@r 持 dj（isChain=false）——单模型锦标赛的交叉卡组矩阵（8 卡组 →
+ *   8×7=56 批/代）。同卡组镜像格（di=dj）不排：它既是同一名选手自对局（export 的
+ *   by-model 视图无法表达、tree-bench 拒绝 p1===p2），在 own-generations 证据里也会
+ *   同时命中 plan 侧与 opponent 侧判定而产生重复局。单模型配置若不显式给出
+ *   selfCross（true/false）由 tournament-config fail-fast 拦下，避免静默跑出空 r0。
  *
  * 顺序契约（默认输出必须与旧内联循环逐元素一致）：
  *   env 外层 → 代 r 升序 → [同代矩阵 → 同模型链 k=1 → 隔代链 k=2..chainGap → 跨模型跨代]
+ *   → 同模型同代跨卡组（selfCross，按代升序追加在该 env 其余维度之后）
  * 追加维度一律排在现行维度之后，故缺省/显式缺省时输出是旧输出的原样前缀+同序。
  *
  * 本模块零依赖（不读 config/文件系统），供 model-tournament 与离线单测直接调用。
@@ -59,6 +66,12 @@ export interface TournamentSchedule {
    * 缺省 1 时输出与现行赛程逐元素一致。
    */
   chainGap?: number
+  /**
+   * 同模型同代跨卡组（缺省 false）：每代 r、每模型 X、每 di≠dj 追加
+   * X@r 持 di vs X@r 持 dj 的批——单模型锦标赛的交叉卡组矩阵（含 r0）。
+   * 缺省 false 时输出与现行赛程逐元素一致；di=dj 镜像格不排（见文件头）。
+   */
+  selfCross?: boolean
 }
 
 /** 单个环境的赛程入参（只用到标签与卡组数——赛程枚举不需要牌表内容） */
@@ -92,6 +105,7 @@ function range(from: number, to: number): number[] {
 export function enumerateSchedule(input: ScheduleInput): BatchSpec[] {
   const crossGeneration = input.schedule?.crossGeneration ?? "none"
   const chainGap = Math.max(1, input.schedule?.chainGap ?? 1)
+  const selfCross = input.schedule?.selfCross ?? false
   const specs: BatchSpec[] = []
   const rounds = input.roundFilter !== undefined ? [input.roundFilter] : range(0, input.rounds)
   for (const env of input.envs) {
@@ -147,6 +161,27 @@ export function enumerateSchedule(input: ScheduleInput): BatchSpec[] {
                   })
                 }
               }
+            }
+          }
+        }
+      }
+    }
+    // 同模型同代跨卡组（selfCross）：X@r 持 di vs X@r 持 dj（di≠dj）——单模型锦标赛的
+    // 交叉卡组矩阵；作为追加维度排在全部现行维度之后（保「缺省输出 = 旧输出原样前缀」契约）。
+    // di=dj 镜像格不排（见文件头：同选手自对局 export/tree-bench 拒绝，且 own-generations
+    // 证据会同时命中 plan 侧与 opponent 侧判定而重复计局）。
+    if (selfCross) {
+      for (const r of rounds) {
+        for (const X of input.models) {
+          for (let di = 0; di < D; di++) {
+            for (let dj = 0; dj < D; dj++) {
+              if (di === dj) continue
+              specs.push({
+                round: r, envLabel: env.label,
+                planModel: X, planRound: r, di,
+                oppModel: X, oppRound: r, dj,
+                isChain: false,
+              })
             }
           }
         }

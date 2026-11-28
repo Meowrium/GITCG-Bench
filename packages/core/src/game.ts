@@ -73,7 +73,7 @@ import {
 } from "./utils";
 import type { GameData } from "./builder/registry";
 import { optionalConsole } from "./console";
-import { nextRandom } from "./random";
+import { isLegalRandomSeed, nextRandom, RANDOM_SEED_MAX, RANDOM_SEED_MIN } from "./random";
 import {
   ActionEventArg,
   type ActionInfo,
@@ -129,6 +129,27 @@ class IdIter {
   get id() {
     return this.#id--;
   }
+}
+
+/**
+ * Fail-fast range check for seeds that reach the engine's minstd LCG.
+ *
+ * `randomSeed` and `DeckConfig.shuffleSeed` must be integers in
+ * `[RANDOM_SEED_MIN, RANDOM_SEED_MAX]`. 0 is excluded structurally (it is a
+ * fixed point of `nextRandom`, freezing every subsequent draw) and `M` is
+ * excluded because the LCG is defined modulo `M`. The historical acceptance
+ * of seed 0 is a deliberate compatibility break.
+ */
+function assertSeedInLegalRange(value: number, label: string): void {
+  if (isLegalRandomSeed(value)) {
+    return;
+  }
+  throw new GiTcgDataError(
+    `Invalid ${label}: ${String(value)}. Engine random seeds must be integers in ` +
+      `[${RANDOM_SEED_MIN}, ${RANDOM_SEED_MAX}]. Seed 0 is a fixed point of the engine ` +
+      `LCG and would freeze all randomness; it was accepted by older versions and is ` +
+      `now rejected on purpose.`,
+  );
 }
 
 /** 根据 deck 初始化玩家状态 */
@@ -299,6 +320,12 @@ export class Game {
       }))
       .toArray();
     const config = mergeGameConfigWithDefault(partialConfig);
+    assertSeedInLegalRange(config.randomSeed, "config.randomSeed");
+    for (const [index, deck] of decks.entries()) {
+      if (deck.shuffleSeed !== undefined) {
+        assertSeedInLegalRange(deck.shuffleSeed, `decks[${index}].shuffleSeed`);
+      }
+    }
     const behavior =
       typeof versionBehavior === "string"
         ? getVersionBehavior(versionBehavior)
@@ -485,7 +512,7 @@ export class Game {
         type: "changePhase",
         newPhase: "gameEnd",
       });
-      if (winner && winner !== this.state.winner) {
+      if (winner !== null && winner !== this.state.winner) {
         this.mutate({
           type: "setWinner",
           winner,

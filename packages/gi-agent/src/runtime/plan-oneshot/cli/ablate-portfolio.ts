@@ -30,7 +30,8 @@
  *   预计算）；无命中组 → 返回 skipped 说明。
  * - aggregateGroupMetrics：General claim 的跨组汇总口径（D4 层键化后 perRuleThenMiss
  *   自然带层，但跨对手聚合口径要定义——G7 建议：General claim 用多对手证据组汇总，
- *   Single claim 只看本组）。胜率/coverage/fallback 按局数加权，thenMiss 计数直接求和。
+ *   Single claim 只看本组）。胜率/coverage/fallback 按局数加权，thenMiss 计数直接求和
+ *   （2026-09-13 起汇总两份：constraint 供首要判据、总量供 note 对照）。
  * - portfolioFromPatched：applyPlanPatch 输出（PatchPlanTarget）映射回 ResolvedPortfolio
  *   （manifest 原样保留、singles 按 label 回溯 opponentDeckCode/planRef、portfolioId 重算）。
  *
@@ -146,6 +147,12 @@ export function buildPortfolioAblationArms(input: BuildArmsInput): PortfolioAbla
     }
     if (!parsed.layer) {
       arms.push({ armId: "", ruleRef: claim.ruleRef, verdict: claim.verdict, falsifiableClaim: claim.falsifiableClaim, layer: { kind: "general" }, refKey: claim.ruleRef, patched: baseTarget, skipped: "ruleRef 缺少层前缀（portfolio 模式须 general:… / single:<label>:…）" })
+      continue
+    }
+    // intent 层键（`intent:<id>:global:<p>`）不是 portfolio 的层：intent 维度的消融臂
+    // 不在 P1 scope（§7.3 的 claim 形态归 P3），显式跳过而不是误配到 general 层。
+    if (parsed.layer.kind === "intent") {
+      arms.push({ armId: "", ruleRef: claim.ruleRef, verdict: claim.verdict, falsifiableClaim: claim.falsifiableClaim, layer: { kind: "general" }, refKey: claim.ruleRef, patched: baseTarget, skipped: "intent 层规则（intent:<id>:global:<p>）不在 portfolio 消融臂 scope 内" })
       continue
     }
     const layer: AblationLayer = parsed.layer
@@ -268,7 +275,10 @@ export interface GroupMetricsInput {
   wins: number
   coverage: number
   fallbackRate: number
-  /** 本组该规则键的 thenMiss 计数（臂侧按 refKey 取） */
+  /**
+   * 本组该规则键的 thenMiss 计数（臂侧按 refKey 取）。
+   * 2026-09-13 起有两份快照：constraint（首要判据取数）与 total（note 对照）。
+   */
   thenMiss: number
 }
 
@@ -311,13 +321,19 @@ export interface PortfolioGroupResult {
     winRate: number
     coverage?: number
     fallbackRate?: number
+    /** constraint-miss（2026-09-13 起的首要判据取数；legacy 产物 = 总量） */
     thenMiss: number
+    /** thenMiss 总量（note 对照；2026-09-13 起） */
+    thenMissTotal?: number
   }
   arm: {
     winRate: number
     coverage?: number
     fallbackRate?: number
+    /** constraint-miss（同上） */
     thenMiss: number
+    /** thenMiss 总量（note 对照；2026-09-13 起） */
+    thenMissTotal?: number
     games: number
   }
 }
@@ -341,6 +357,12 @@ export interface PortfolioArmReport {
   refKey: string
   status: "supported" | "refuted" | "inconclusive" | "skipped"
   note: string
+  /**
+   * thenMiss 首要判据口径（2026-09-13）："constraint" = constraint 子集（总量 −
+   * availability − preview-filtered）；"legacy-total" = 基线组产物无子集字段，
+   * 首要判据回落总量（note 已标注）。skipped 臂不带该字段。
+   */
+  thenMissBasis?: "constraint" | "legacy-total"
   groups: PortfolioGroupResult[]
   summary: PortfolioArmSummaryResult | null
 }

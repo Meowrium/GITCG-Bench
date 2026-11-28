@@ -20,6 +20,7 @@ import type {
 } from "../../mcts/state-snapshot.js";
 import { buildMctsAction } from "../../mcts/state-snapshot.js";
 import { diceVectorFromArray, diceCanAfford } from "../../mcts/dice-vector.js";
+import { mulberry32 } from "../io/seeded-rng.js";
 
 export interface MctsPolicyOptions extends BaselinePolicyOptions {
   /** MCTS search iterations per decision (default: 100). */
@@ -32,6 +33,14 @@ export interface MctsPolicyOptions extends BaselinePolicyOptions {
   mctsExploration?: number;
   /** If true, fall back to parent policy when MCTS has too few actions. */
   fallbackToGreedy?: boolean;
+  /**
+   * Deterministic seed for MCTS `selectBest` temperature sampling. Omitted ⇒
+   * `Math.random()` (legacy non-reproducible mode). `PolicyPlayerIO` injects
+   * `derivedSeeds.search` through `setSearchSeed` when a manifest is supplied.
+   */
+  mctsSeed?: number;
+  /** Explicit MCTS selection RNG; takes precedence over `mctsSeed`. */
+  mctsRng?: () => number;
 }
 
 // ── Conversion: PolicyCandidateAction → EngineActionInfo ──
@@ -137,17 +146,31 @@ function buildSnapshotFromGameState(state: GameState, who: 0 | 1): ActionPhaseSn
 export class MctsPolicy extends BaselinePolicy {
   private mctsConfig: MctsConfig;
   private fallbackToGreedy: boolean;
+  /** Persistent selection RNG so successive decisions advance one deterministic stream. */
+  private mctsRandom: (() => number) | undefined;
 
   constructor(options: MctsPolicyOptions = {}) {
     super(options);
+    this.mctsRandom = options.mctsRng
+      ?? (options.mctsSeed !== undefined ? mulberry32(options.mctsSeed) : undefined);
     this.mctsConfig = {
       iterations: options.mctsIterations ?? 100,
       maxDepth: options.mctsMaxDepth ?? 3,
       temperature: options.mctsTemperature ?? 0.5,
       explorationConstant: options.mctsExploration ?? 1.4,
       priorWeight: 0.3,
+      ...(this.mctsRandom !== undefined ? { rng: this.mctsRandom } : {}),
     };
     this.fallbackToGreedy = options.fallbackToGreedy ?? true;
+  }
+
+  /**
+   * Inject/replace the MCTS selection RNG from a derived seed. `PolicyPlayerIO`
+   * calls this with `derivedSeeds.search` when a seed manifest is supplied.
+   */
+  setSearchSeed(seed: number): void {
+    this.mctsRandom = mulberry32(seed)
+    this.mctsConfig = { ...this.mctsConfig, rng: this.mctsRandom }
   }
 
   override choose(

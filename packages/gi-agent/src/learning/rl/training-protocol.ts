@@ -127,6 +127,11 @@ export function buildDecisionPointLogV1(
     selected_candidate_id: input.selectedCandidateId ?? null,
     selected_route: selectedRoute,
     reward_breakdown: input.rewardBreakdown ?? null,
+    // W4.4（归因管线技术债）— 无生产者：本仓唯一调用点 `SelfPlayRlRecorder.settlePending`
+    // 从不传 `valuePrediction`，`DecisionPointLogBuildInputV1.valuePrediction` 全仓零引用
+    // ⇒ 该字段恒为 `null`。保留 = 跨语言契约占位（`@gi-tcg/ml/contracts` 的
+    // `DecisionPointLogV1`，rl-implementation-spec.md 已声明该键，删除需契约版本升级）。
+    // 归因管线的 per-decision 价值读数改由 Φ（potential-based）承担，不走此键。
     value_prediction: input.valuePrediction ?? null,
     terminal_outcome: input.terminalOutcome ?? null,
     model_version: input.modelVersion,

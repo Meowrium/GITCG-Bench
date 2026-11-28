@@ -1,0 +1,10 @@
+{
+  "schema": "recovery-reflect-turns/1",
+  "approvedAt": "2026-11-27T18:05:00.000Z",
+  "approvedBy": "user",
+  "rounds": [1],
+  "turns": 16,
+  "scope": "missing-only",
+  "configSha256Before": "79dec67e5b6d05153cff5a600ba2bd2756c5cc1d92a4db4f8fa3ed74fed7bce0",
+  "note": "Final capped recovery attempt for the four failed MiniMax r1 units. Increase only missing r1 reflect turns from 12 to 16 after read-only diagnosis showed decreasing scoped ruleVerdicts omissions. Retain two attempts, existing seed derivation, E_r isolation, model, decks and all completed artifacts. Do not rerun completed units or modify the frozen tournament config. If this fails, stop increasing turns and use the audited keep-parent fallback."
+}

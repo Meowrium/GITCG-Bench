@@ -1,0 +1,46 @@
+{
+  "version": "PlanTreeViewerDatasetsV1",
+  "note": [
+    "数据集发现的**人工裁定**清单（唯一来源）。扫描器的自动规则见 build-manifest.mjs 的",
+    "resolveDiscovery()：命名布局探针（portfolios > plans > battles|batches）→ 本文件的",
+    "exclude → 嵌套实验根（子目录带 plans/）→ **内容探针**（目录里 ≤4 层裸放着合法",
+    "GamePlanV1 ⇒ 当作 plans 布局，根锚 = 该目录）。",
+    "",
+    "exclude 只作用于**内容探针的候选目录**：已有命名布局（plans/ portfolios/ battles/",
+    "batches/）的目录一律照旧入索引，不受本表影响——所以像 mesh-v2-p2-smoke-20260915、",
+    "tournament-smoke-3m 这些已经入索引的 smoke 数据集不会被误伤。",
+    "",
+    "expectContentProbe 是**正面台账**：内容探针的命中集合必须与它逐字一致。多出一个",
+    "（新实验落了新形态的裸树）或少了（目录被删/改名/退化成 plan.side 归档）都会让",
+    "smoke.mjs 失败、并在重建日志里打一行提示，等你裁定「入索引」还是「加进 exclude」。",
+    "这就是「不再出现静默盲区」的机械保证——见 README §6 的接入规范。"
+  ],
+  "exclude": [
+    {
+      "id": "tool-audit-scratch",
+      "why": "CLI 自检的裸 run 目录：含故意畸形的 plan 样本（plan-bad-*.json / plan-no-declared-version.json）与伪造端点脚本，索引进来只会污染侧栏"
+    },
+    {
+      "id": "qwen-harness-verify-20260913",
+      "why": "单文件冒烟残留（d1.r0.json）——§4.4 ③ 的既有裁定，落成机器可读条目"
+    },
+    {
+      "id": "i18n-smoke-20260913",
+      "why": "单文件冒烟残留（author/ reflect/ 各一棵）——§4.4 ③ 的既有裁定，落成机器可读条目"
+    },
+    {
+      "id": "k1b-*-smoke-*",
+      "why": "L1 键覆盖冒烟的单次运行残留（1 棵树），与正式 L1 批次数据集重复"
+    },
+    {
+      "id": "l1-*-smoke-*",
+      "why": "L1 键覆盖冒烟的单次运行残留（每个 1–4 棵树），与正式 L1 批次数据集重复"
+    }
+  ],
+  "expectContentProbe": [
+    {
+      "id": "offpolicy-reflect-probe-20261011",
+      "why": "off-policy 反思探针：树裸放在 control|treatment|negative/run<N>/ 与 loop/<模型>/gen<N>/ 以及 models/<模型>/{control,treatment,negative}/run<N>/，全树没有 plans/ 目录（60 棵树 / 60 个唯一 planId）"
+    }
+  ]
+}

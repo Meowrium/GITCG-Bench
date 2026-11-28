@@ -61,6 +61,8 @@ interface SelfPlayRlSmokeCliConfig {
     cardPoolVersion?: string
     rulesetVersion?: string
     contractVersion?: string
+    /** hidden_estimate 估计模式（"estimated" 缺省 / "placeholder" 旧行为控制臂） */
+    hiddenEstimateMode?: "placeholder" | "estimated"
   }
   dataset: {
     outputPath?: string
@@ -177,6 +179,7 @@ async function main() {
       cardPoolVersion: config.rlCapture.cardPoolVersion,
       rulesetVersion: config.rlCapture.rulesetVersion,
       contractVersion: config.rlCapture.contractVersion,
+      hiddenEstimateMode: config.rlCapture.hiddenEstimateMode,
     },
     onGameComplete: ({ rlCapturePath }) => {
       if (rlCapturePath) {

@@ -17,7 +17,7 @@
 - `PortfolioSnapshot` 已开始读取实体变量，并把 option 分成 active、progressing、readyToCash、available、blocked。
 - reward contract 已升级到 `reward.v3`，相关导出和训练协议测试通过。
 - `gi-agent` 已通过公开 `@gi-tcg/ml/*` exports 使用 runtime/ranker/value 类型，不再是 `../../../../gi-ml/src` 深路径导入。
-- `gi-ml` 的 concept scope 已把旧的 `window` 语义改名为 `aggregate_candidate`，避免误称为真实窗口模型。
+- `gi-ml` 的 concept scope 已把旧的 `window` 含义改名为 `aggregate_candidate`，避免误称为真实窗口模型。
 
 但这些改动仍未解决最关键的决策瓶颈：
 
@@ -32,7 +32,7 @@
 不要继续把主要精力放在 `finalScore = signal1 + signal2 + ...` 上。线性叠加已经足够表达许多局部启发，但它不能解决七圣召唤的主要困难：
 
 - 一步动作的价值高度依赖后续窗口。
-- 同一动作在不同卡组中语义不同。
+- 同一动作在不同卡组中含义不同。
 - declareEnd、元素调谐、切人、支援铺场都带有强约束，不是普通动作。
 - 支援格、骰子元素、行动权和元素附着的机会成本常常大于即时收益。
 

@@ -92,7 +92,7 @@ transitionContribution = confidence * gate(S,a) * w_T * normalizedDelta
 要求：
 - 低置信度 transition 不能压过高置信度的硬斩杀/硬防守
 - 如果 `S.source.confidence < threshold`，某些高影响 gate（如 lethal_gate）应强制走 engine exact 或 fallback 到静态评估
-- 给出 threshold 的设定逻辑（数据驱动？理论推导？）
+- 给出 threshold 的设定逻辑（以数据为输入？理论推导？）
 
 #### 1.2 门控函数设计
 

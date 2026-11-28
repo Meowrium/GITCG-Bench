@@ -4,9 +4,10 @@
     "lib": [
       "ESNext"
     ],
+    "types": ["node"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "customConditions": ["bun"],
+    "customConditions": ["development"],
 
     "useDefineForClassFields": true,
     "esModuleInterop": true,
@@ -16,6 +17,16 @@
     "strict": true,
     "skipLibCheck": true,
     "noFallthroughCasesInSwitch": true,
+    // tsup@8.3 的 dts 流程会给编译器塞已废弃的 `baseUrl`，TS 6 直接以 TS5101 报错，
+    // 导致 `pnpm build` 只剩 js、产不出 index.d.ts。这里放行 6.0 代废弃项。
+    "ignoreDeprecations": "6.0",
+
+    // 测试文件沿用仓内约定写 `import { … } from "bun:test"`（runner 实为 vitest：
+    // 根 vitest.config.ts 的 alias 把 `bun:test` 指到 `vitest`）。TypeScript 侧没有
+    // 该模块的类型，这里用同一映射补上，勿改成安装 bun 类型。
+    "paths": {
+      "bun:test": ["../../node_modules/vitest"]
+    },
   },
   "include": [
     "src/**/*.ts"

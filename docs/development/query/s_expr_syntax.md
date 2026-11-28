@@ -56,7 +56,7 @@
 - **PrimaryQuery**：直接表达一项过滤条件，如 `(who my)`、`(type character)` 等。
 - **CompositeQuery**：将多个子查询组合，如 `(intersection ...)` 取交集、`(union ...)` 取并集、`(not ...)` 取反等。
 
-多个基本查询通过 `intersection` 组合实现"同时满足多项条件"的语义。实际上，Fluent API 的链式调用就是在内部构建 `intersection` 表达式。
+多个基本查询通过 `intersection` 组合实现"同时满足多项条件"的含义。实际上，Fluent API 的链式调用就是在内部构建 `intersection` 表达式。
 
 ## OrderedQuery（有序查询）
 

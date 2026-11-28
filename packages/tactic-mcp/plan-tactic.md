@@ -16,26 +16,26 @@
 4. Regression tests: 验证 `create_opening_plan_v1` 与 `ensurePlanV1BeforeAction()` 行为不回归。
 
 **Relevant files**
-- `<repo-root>/packages/tactic-mcp/README.md` - 同步运行时校验层与导出 API 说明。
-- `<repo-root>/packages/tactic-mcp/schemas/mcp/tool-contracts.index.json` - 作为工具契约索引加载入口。
-- `<repo-root>/packages/tactic-mcp/schemas/mcp/create-opening-plan-v2.request.schema.json` - `create_opening_plan_v2` 请求校验源。
-- `<repo-root>/packages/tactic-mcp/schemas/mcp/create-opening-plan-v2.response.schema.json` - `create_opening_plan_v2` 响应校验源。
-- `<repo-root>/packages/tactic-mcp/schemas/mcp/create-decision-shard-v1.request.schema.json` - `create_decision_shard_v1` 请求校验源。
-- `<repo-root>/packages/tactic-mcp/schemas/mcp/create-decision-shard-v1.response.schema.json` - `create_decision_shard_v1` 响应校验源。
-- `<repo-root>/packages/tactic-mcp/schemas/mcp/critic-evaluate-v1.request.schema.json` - `critic_evaluate_v1` 请求校验源。
-- `<repo-root>/packages/tactic-mcp/schemas/mcp/critic-evaluate-v1.response.schema.json` - `critic_evaluate_v1` 响应校验源。
-- `<repo-root>/packages/mcp/src/mcp/StandaloneMcpToolHandler.ts` - 新工具定义、dispatch、工具桩处理器、落盘路径对齐。
-- `<repo-root>/packages/mcp/src/mcp/StandaloneMCPServer.ts` - 工具调用链路保持兼容（通常无需改动，仅验证）。
-- `<repo-root>/packages/mcp/src/mcp/MCPProtocol.ts` - 复用 `buildToolCallResultJson` / error envelope（通常无需改动）。
-- `d:/AI/GTCG/runtime-plans/` - 文件落盘兼容目录（验证路径规则）。
-- `<repo-root>/packages/mcp/prompt.txt` - 若需要，补充新工具调用时机提示并保持 v1 语义。
+- `packages/tactic-mcp/README.md` - 同步运行时校验层与导出 API 说明。
+- `packages/tactic-mcp/schemas/mcp/tool-contracts.index.json` - 作为工具契约索引加载入口。
+- `packages/tactic-mcp/schemas/mcp/create-opening-plan-v2.request.schema.json` - `create_opening_plan_v2` 请求校验源。
+- `packages/tactic-mcp/schemas/mcp/create-opening-plan-v2.response.schema.json` - `create_opening_plan_v2` 响应校验源。
+- `packages/tactic-mcp/schemas/mcp/create-decision-shard-v1.request.schema.json` - `create_decision_shard_v1` 请求校验源。
+- `packages/tactic-mcp/schemas/mcp/create-decision-shard-v1.response.schema.json` - `create_decision_shard_v1` 响应校验源。
+- `packages/tactic-mcp/schemas/mcp/critic-evaluate-v1.request.schema.json` - `critic_evaluate_v1` 请求校验源。
+- `packages/tactic-mcp/schemas/mcp/critic-evaluate-v1.response.schema.json` - `critic_evaluate_v1` 响应校验源。
+- `packages/mcp/src/mcp/StandaloneMcpToolHandler.ts` - 新工具定义、dispatch、工具桩处理器、写入文件路径对齐。
+- `packages/mcp/src/mcp/StandaloneMCPServer.ts` - 工具调用链路保持兼容（通常无需改动，仅验证）。
+- `packages/mcp/src/mcp/MCPProtocol.ts` - 复用 `buildToolCallResultJson` / error envelope（通常无需改动）。
+- `packages/mcp/runtime-plans/` - 文件写入兼容目录（验证路径规则）。
+- `packages/mcp/prompt.txt` - 若需要，补充新工具调用时机提示并保持 v1 行为。
 
 **Verification**
 1. 在 `packages/tactic-mcp` 运行 schema validator 单测：合法样例全部通过、非法样例全部失败并产出一致错误码。
 2. 在 `packages/mcp` 运行类型检查与测试：确认新增工具无 TS 报错且原工具回归通过。
 3. 通过 MCP list tools 验证可发现 3 个新工具且 schema 入参声明存在。
 4. 分别调用 3 个工具的最小请求样例，验证 request/response 双向校验生效。
-5. 检查 `runtime-plans` 实际文件：v1 文件仍按原名，v2/shard/critic 文件按新增命名落盘且 JSON 结构合法。
+5. 检查 `runtime-plans` 实际文件：v1 文件仍按原名，v2/shard/critic 文件按新增命名写入文件且 JSON 结构合法。
 6. 跑一次 E2E 流程：`create_opening_plan_v2 -> create_decision_shard_v1 -> choose_action -> critic_evaluate_v1`，在 `should_replan=true` 时验证可触发 replan 分支。
 
 **Decisions**

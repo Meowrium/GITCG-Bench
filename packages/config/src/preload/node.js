@@ -15,7 +15,8 @@
 
 // tsx/esbuild generates __name helper for class name inference.
 // Polyfill it before tsx registration to fix "TypeError: __name is not a function".
+// A static import would be evaluated before these assignments.
 globalThis.__name = (fn, name) => { Object.defineProperty(fn, 'name', { value: name }); return fn; };
 globalThis.__esm = (fn, mod) => () => (fn(mod), mod.exports);
 
-import "tsx";
+await import("tsx");

@@ -16,7 +16,7 @@
 1. `get_turn_digest_v1`
    - 读取当前时点的摘要，而不是完整游戏状态
 2. `submit_decision_fragment_v1`
-   - 提交语义化决策片段
+   - 提交描述意图的决策片段
 3. `get_execution_feedback_v1`
    - 获取本地执行结果与偏差信息
 4. `auto_select_skills`
@@ -64,7 +64,7 @@ AI 不再进入“读状态 -> 直接动作工具”的循环，而是进入：
 ## 对现有代码的影响
 
 1. `prompt.txt` 需要改写，不再要求 AI 直接执行动作工具
-2. MCP tool registry 需要支持按客户端模式裁剪工具暴露面
+2. MCP tool registry 需要支持按客户端模式精简工具暴露面
 3. `tactic-e2e.ts` 需要从“chooseReasonedAction”切换为“submit fragment -> local resolve -> execute”
 
 ## 验收标准

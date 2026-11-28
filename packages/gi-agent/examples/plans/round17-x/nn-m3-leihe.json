@@ -1,0 +1,11 @@
+{
+  "planFile": "../../output/plan-oneshot/round17-nniter/plans/m3-leihe.n1.json",
+  "opponent": {
+    "type": "nn"
+  },
+  "games": 10,
+  "seedBase": 20271701,
+  "concurrency": 2,
+  "alternateFirstPlayer": true,
+  "outDir": "../../output/plan-oneshot/round17-nniter/games/nn-m3-leihe"
+}

@@ -16,8 +16,8 @@
 /**
  * portfolio-generation — 两层 portfolio（General + Single）代际循环 orchestrator
  * （G9，Phase 5）。只编排 CLI 调用（author → batch → reflect → [ablate]），不重新
- * 实现任何批跑/反思/消融逻辑；全部产物走既有 CLI 与存储约定（见
- * TEMP-two-layer-general-single-gap-analysis.md §5 与 §2-G9）。
+ * 实现任何批跑/反思/消融逻辑；全部产物走既有 CLI 与存储约定（存储布局见
+ * examples/plans/roundP1-portfolio/README.md，现行口径见 docs/records/implemented/feature/2026-10-26-two-layer-symmetric-portfolio-repair.md）。
  *
  * 用法（在 gi-agent 包目录内）：
  *   pnpm exec gnx scripts/ops/portfolio-generation.ts <config.json> [--dry-run]

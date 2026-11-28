@@ -33,7 +33,7 @@
 1. 新增 `get_turn_digest_v1`
 2. 新增 `submit_decision_fragment_v1`
 3. 新增 `get_execution_feedback_v1`
-4. 为 artifact 增加统一落盘路径
+4. 为 artifact 增加统一写入文件路径
 
 ### 验收
 

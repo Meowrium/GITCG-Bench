@@ -1,6 +1,7 @@
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
 import { readdir, readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   getContractPaths,
   getIndexPath,
@@ -47,7 +48,8 @@ export class TacticToolContractValidator {
   }
 
   static async create(options?: { schemasRoot?: string }): Promise<TacticToolContractValidator> {
-    const schemasRoot = options?.schemasRoot ?? resolve(import.meta.dir, "../schemas")
+    const schemasRoot =
+      options?.schemasRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), "../schemas")
     const indexPath = getIndexPath(schemasRoot)
 
     const index = await TacticToolContractValidator.readJsonFile<ToolContractsIndex>(indexPath)

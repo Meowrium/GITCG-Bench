@@ -20,6 +20,7 @@ packages/gi-ml/python/.venv/
 
 # Temp and scratch files
 .tmp/
+.scratch/
 *.stackdump
 bash.exe.stackdump
 
@@ -92,6 +93,8 @@ packages/benchmark/deck-analysis/data/.batch-progress.json
 runtime-plans/
 headless-logs/
 卡组收集/
+# Obsidian 编辑器布局状态（本地状态，每次打开都会变动）
+**/.obsidian/workspace.json
 
 # Backup archive（ai-bridge 组件本体在 "aibridge - 副本/" 目录）
 aibridge - 副本..7z
@@ -116,3 +119,13 @@ dsh-client-ui-duel/
 reasonix.toml
 kimi-export-session_*.md
 未命名.base
+
+# Agent 团队/本地 agent 运行期状态（本机产物，不入库）
+.agent-teams/
+.workbuddy/
+
+# Windows 误建的文件名（nul 是设备名，不应入库）
+nul
+
+# paper-scout 下载的论文 PDF（体积大，不入库；笔记/摘要/清单照常提交）
+packages/gitcg-theory/paper-scout/papers/**/*.pdf

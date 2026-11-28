@@ -10,10 +10,9 @@
  * - 复杂度 → 从源码文件统计 .if() / .do() / .on() 调用
  */
 
-import type { GameData } from "@gi-tcg/core";
+import type { GameData, InitiativeSkillDefinition } from "@gi-tcg/core";
 import type {
   CharacterDefinition,
-  InitiativeSkillDefinition,
   EntityDefinition,
 } from "@gi-tcg/core/builder";
 import { DiceType, DamageType } from "@gi-tcg/typings";
@@ -159,7 +158,7 @@ export class CharacterProfileExtractor {
       const config = initiativeSkill.initiativeSkillConfig;
       const cost = this.extractCost(config.requiredCost);
       const output = this.extractOutput(skillDef.id);
-      const skillType = this.mapSkillType(config.skillType, skillDef.id);
+      const skillType = this.mapSkillType(skillDef.skillType, skillDef.id);
 
       profiles.push({
         definitionId: skillDef.id,
@@ -444,11 +443,11 @@ export class CharacterProfileExtractor {
   }
 
   private mapSkillType(
-    engineType: string,
+    engineType: string | null,
     skillId: number,
   ): "normal" | "elemental" | "burst" | "technique" | "passive" {
-    // engineType from initiativeSkillConfig.skillType is unreliably undefined.
-    // Use the skill definition ID pattern instead: last digit 1=normal, 2=elemental, 3=burst
+    // engineType（`SkillDefinitionBase.skillType`，早期在 initiativeSkillConfig 上）
+    // 不可靠地可能是 null。改用技能定义 ID 的末位：1=normal 2=elemental 3=burst。
     const lastDigit = skillId % 10;
     switch (lastDigit) {
       case 1: return "normal";

@@ -34,6 +34,7 @@
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { DecisionRuleV1 } from "../game-plan-v1.js"
+import { simpleWhenConditions } from "../game-plan-v1.js"
 import { formatRuleKey } from "../rule-key.js"
 import type { PlanTraceFile } from "../trace.js"
 import type { NumericPairedHits } from "./ablate-criteria.js"
@@ -60,7 +61,8 @@ function numericValueOf(v: number | string | boolean): number | null {
 /** 规则中数值闸字段 → 数值（同字段多条时后者覆盖；检测只看数值不看算子） */
 function gateValuesOf(rule: DecisionRuleV1): Map<string, number> {
   const out = new Map<string, number>()
-  for (const c of rule.when ?? []) {
+  // F4：anyOf 组整组跳过（数值消融只处理顶层原子闸；组内成员不当独立闸比对）
+  for (const c of simpleWhenConditions(rule.when)) {
     if (!DICE_GATE_RE.test(c.field) && !HP_GATE_RE.test(c.field)) continue
     const v = numericValueOf(c.value)
     if (v !== null) out.set(c.field, v)

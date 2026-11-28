@@ -141,6 +141,8 @@ export interface SelfPlayCollectorConfig {
     cardPoolVersion?: string
     rulesetVersion?: string
     contractVersion?: string
+    /** hidden_estimate 估计模式（"estimated" 缺省 / "placeholder" 旧行为控制臂） */
+    hiddenEstimateMode?: "placeholder" | "estimated"
   }
   /**
    * V30 Stage 2.E — When provided, each collected sample also carries a
@@ -186,9 +188,25 @@ export interface SelfPlayCollectionResult {
   matchups: SelfPlayMatchupCollectionResult[]
 }
 
-interface PendingSample {
+/**
+ * @internal 归因 W4.1 — 导出供单测直接验证权重计算（不经整局采集）。
+ */
+export interface PendingSample {
   round: number
+  /**
+   * 行动方侧别（0/1），来自 `digest.turn` = core 的 `state.currentTurn`，
+   * **不是**回合计数、也不是行动序数。仅作记录，不参与权重计算。
+   */
   turn: number
+  /**
+   * 归因 W4.1 — 该 sample 在**整局**行动序列中的序号（per-game 单调递增，
+   * 双方共用一个计数器，从 0 开始）。
+   *
+   * 修复前 credit decay 用 `turn`（= 侧别）当"距终局的距离"，权重退化成侧别偏置
+   * （side 0 ≈ 0.22，side 1 = 1.0）。真正需要的是"该 sample 在整局样本序列中的
+   * 位置"，由本字段提供。
+   */
+  ordinal: number
   actionCase: string
   features: number[]
   /** V30 Stage 2.E — optional FeatureExtension flat array (preview + fingerprint). */
@@ -231,6 +249,8 @@ export class SelfPlayCollector {
                 cardPoolVersion: config.rlCapture.cardPoolVersion,
                 rulesetVersion: config.rlCapture.rulesetVersion,
                 contractVersion: config.rlCapture.contractVersion,
+                hiddenEstimateMode: config.rlCapture.hiddenEstimateMode,
+                opponentDeckDefinitionIds: [...(matchup.decks[1]?.cards ?? [])],
               })
             : undefined
           const rlRecorder1 = config.rlCapture
@@ -245,8 +265,11 @@ export class SelfPlayCollector {
                 cardPoolVersion: config.rlCapture.cardPoolVersion,
                 rulesetVersion: config.rlCapture.rulesetVersion,
                 contractVersion: config.rlCapture.contractVersion,
+                hiddenEstimateMode: config.rlCapture.hiddenEstimateMode,
+                opponentDeckDefinitionIds: [...(matchup.decks[0]?.cards ?? [])],
               })
             : undefined
+          const actionCounter = { next: 0 }
           const io0 = new RecordingPolicyPlayerIO({
             side: 0,
             policy: matchup.sideA.createPolicy(),
@@ -258,6 +281,7 @@ export class SelfPlayCollector {
             fingerprintLake: config.featureExtension?.fingerprintLake ?? null,
             stateObservationEnabled: config.stateObservation?.enabled ?? false,
             gameId,
+            actionCounter,
           })
           const io1 = new RecordingPolicyPlayerIO({
             side: 1,
@@ -270,6 +294,7 @@ export class SelfPlayCollector {
             fingerprintLake: config.featureExtension?.fingerprintLake ?? null,
             stateObservationEnabled: config.stateObservation?.enabled ?? false,
             gameId,
+            actionCounter,
           })
 
           const game = new Game(
@@ -481,6 +506,13 @@ class RecordingPolicyPlayerIO implements PlayerIO {
   /** SPL: Strategic Plan State Machine (null if SPL not used) */
   private readonly planStateMachine: StrategicPlanStateMachine | null = null
 
+  /**
+   * 归因 W4.1 — per-game 共享的行动序号计数器。io0/io1 持有同一个对象引用，
+   * 引擎顺序驱动 RPC（一次只有一侧行动），故 `next++` 得到的即是整局行动序列的
+   * 真实序号（跨侧交错也正确）。用于 credit decay 的 distFromEnd。
+   */
+  private readonly actionCounter: { next: number }
+
   constructor(options: {
     side: 0 | 1
     policy: PolicyLike
@@ -494,6 +526,8 @@ class RecordingPolicyPlayerIO implements PlayerIO {
     /** V30 Stage 3 — capture StateObservation per sample. */
     stateObservationEnabled?: boolean
     gameId?: string
+    /** 归因 W4.1 — per-game 共享行动序号计数器（io0/io1 传同一引用）。 */
+    actionCounter?: { next: number }
   }) {
     this.side = options.side
     this.policy = options.policy
@@ -504,6 +538,7 @@ class RecordingPolicyPlayerIO implements PlayerIO {
     this.fingerprintLake = options.fingerprintLake ?? null
     this.stateObservationEnabled = options.stateObservationEnabled ?? false
     this.gameId = options.gameId ?? "unknown"
+    this.actionCounter = options.actionCounter ?? { next: 0 }
     if (options.planPhases && options.planPhases.length > 0) {
       this.planStateMachine = new StrategicPlanStateMachine(options.planPhases)
     }
@@ -735,6 +770,8 @@ class RecordingPolicyPlayerIO implements PlayerIO {
       this.pendingSamples.push({
         round: digest.round,
         turn: digest.turn,
+        // 归因 W4.1 — 整局行动序数（双方共享计数器），供 credit decay 用。
+        ordinal: this.actionCounter.next++,
         actionCase: String(selectedCandidate.action_case ?? "unknown"),
         features,
         featuresExt,
@@ -882,7 +919,10 @@ class RecordingPolicyPlayerIO implements PlayerIO {
   }
 }
 
-function buildSampleRecords(args: {
+/**
+ * @internal 归因 W4.1 — 导出供单测直接验证权重计算（不经整局采集）。
+ */
+export function buildSampleRecords(args: {
   gameId: string
   winner: 0 | 1 | null
   sides: Array<{ side: 0 | 1; samples: PendingSample[] }>
@@ -904,7 +944,18 @@ function buildSampleRecords(args: {
   //      proximity to the terminal step. Decisions far from the end have
   //      weaker causal links to outcome; decisions near the end (lethal,
   //      cash-in burst, decisive declareEnd) carry the actual signal.
-  //      We use exponential decay credit = exp(-(1 - turn/maxTurn) * 1.5).
+  //      We use exponential decay credit = exp(-distFromEnd * 1.5), where
+  //      distFromEnd = 1 - ordinal / (totalActions - 1) ∈ [0, 1] is the
+  //      sample's normalized position in the **whole game's action
+  //      sequence** (0 = last action).
+  //
+  //      归因 W4.1 — 修复：原实现写的是 `1 - turn / maxTurn`，而 `turn` 来自
+  //      `digest.turn` = core 的 `state.currentTurn`，其类型是 `0 | 1`
+  //      **行动方侧别**、不是回合计数（见 packages/core/src/base/state.ts）。
+  //      于是 maxTurn 恒为 1、credit 退化成侧别偏置：side 0 → exp(-1.5) ≈ 0.223，
+  //      side 1 → 1.0（双方都有样本时）。现在改用 per-game 单调递增的行动序数
+  //      `sample.ordinal`（io0/io1 共享同一计数器，见 `actionCounter`），
+  //      以整局样本数为分母归一化 —— 这才是"距对局结束的行动序数"。
   //
   //   2. R1 PENALTY (against R1+R4a — coin flip + first-roll luck):
   //      Round 1 outcomes are dominated by the coin flip and initial roll.
@@ -920,12 +971,7 @@ function buildSampleRecords(args: {
   // Empirically the weight range 0.2-1.5 is similar to the legacy 0.3-1.5,
   // so trained intercept / scale don't drift drastically between formulations.
 
-  const samplesByGameTurn = allSamples
-    .map((s) => s.turn)
-    .sort((a, b) => a - b)
-  const maxTurn = samplesByGameTurn.length > 0
-    ? samplesByGameTurn[samplesByGameTurn.length - 1]
-    : 1
+  const totalActions = allSamples.length
 
   const records: SampleRecord[] = []
   for (const side of args.sides) {
@@ -934,10 +980,7 @@ function buildSampleRecords(args: {
       const roleFactor = isWinner ? 1.0 : 0.8
 
       // 1. credit decay: distance-from-end ∈ [0, 1], 0 = last action of game
-      const distFromEnd = maxTurn > 0
-        ? Math.max(0, 1 - sample.turn / maxTurn)
-        : 0
-      const credit = Math.exp(-distFromEnd * 1.5)
+      const credit = computeCreditDecay(sample.ordinal, totalActions)
 
       // 2. R1 penalty: coin flip dominates R1 outcomes
       const r1Penalty = sample.round === 1 ? 0.6 : 1.0
@@ -964,6 +1007,25 @@ function buildSampleRecords(args: {
 
 function clamp(value: number, min: number, max: number): number {
   return value < min ? min : value > max ? max : value
+}
+
+/**
+ * 归因 W4.1 — credit decay 权重（纯函数，便于单测）。
+ *
+ * `distFromEnd` = 该行动距终局的距离，按**整局行动序列**归一化：
+ *   distFromEnd = 1 - ordinal / (totalActions - 1)   ∈ [0, 1]
+ *   credit      = exp(-distFromEnd * 1.5)            ∈ [exp(-1.5), 1] ≈ [0.223, 1]
+ *
+ * 边界：`totalActions <= 1`（单样本/空局）时无从谈"距离"，恒返回 1；`ordinal`
+ * 越界或非有限值（旧数据、旁路样本）按端点夹取，不产生 NaN。
+ */
+export function computeCreditDecay(ordinal: number, totalActions: number): number {
+  if (!Number.isFinite(ordinal) || totalActions <= 1) {
+    return 1
+  }
+  const normalized = ordinal / (totalActions - 1)
+  const distFromEnd = clamp(1 - normalized, 0, 1)
+  return Math.exp(-distFromEnd * 1.5)
 }
 
 /**

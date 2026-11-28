@@ -68,7 +68,11 @@ function shuffled<T>(arr: readonly T[], rng: Rng): T[] {
 }
 
 export interface RandomizeOptions {
-  /** RNG to use; defaults to a fresh LCG seeded from `Date.now()`. */
+  /**
+   * RNG to use; omitting it seeds a fresh LCG from `Date.now()` — an explicit
+   * **non-reproducible mode**, not part of the seeded contract. Replay callers
+   * pass a seeded RNG (e.g. from `deriveGameSeeds(...).seeds.search`).
+   */
   rng?: Rng
   /**
    * When true (default), re-randomise the opponent's hand/pile split so the

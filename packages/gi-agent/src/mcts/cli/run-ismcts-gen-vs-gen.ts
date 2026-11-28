@@ -46,6 +46,11 @@ import type { LeafEvaluator, ActionPriorFn } from "../ismcts.js"
 import type { DecideActionFn } from "../engine-step.js"
 import type { StateObservation } from "../../learning/encoder/state-observation.js"
 import { visitsToPolicy } from "./self-play-sampling.js"
+import {
+  GEN_VS_GEN_SEARCH_SEED_SCHEME,
+  genVsGenSeedPlan,
+  type GenVsGenSeedPlan,
+} from "./gen-vs-gen-seeds.js"
 
 interface Matchup {
   id: string
@@ -283,19 +288,31 @@ async function playGame(
   agentNew: Agent,
   agentOld: Agent,
   cfg: SearchCfg,
-  shuffleSeed: number,
+  plan: GenVsGenSeedPlan,
   captureSink: GameDecisionSample[] | null,
   gameId: string,
 ): Promise<0 | 1 | null> {
-  const initial = Game.createInitialState({ data, decks: [deck0, deck1], shuffleSeed } as never)
+  // 两副牌各自使用 shuffle 域派生种子、骰流使用 dice 域；不再把 shuffleSeed
+  // 写在 CreateInitialStateConfig 顶层（引擎只读 deck.shuffleSeed，旧写法被忽略）。
+  const { derivation } = plan
+  const initial = Game.createInitialState({
+    data,
+    decks: [
+      { ...deck0, shuffleSeed: derivation.seeds.shuffle[0] },
+      { ...deck1, shuffleSeed: derivation.seeds.shuffle[1] },
+    ],
+    randomSeed: derivation.seeds.dice,
+  })
   const game = new Game(initial)
   const getState = () => game.state
   const oldSide = (1 - newSide) as 0 | 1
   const newCapture = captureSink ? { gameId, sink: captureSink, agentLabel: "new" as const } : null
   const oldCapture = captureSink ? { gameId, sink: captureSink, agentLabel: "old" as const } : null
   const firstPlayerLatch = new FirstPlayerLatch()
-  game.players[newSide].io = makeAgentIo(newSide, getState, agentNew, cfg, shuffleSeed * 2 + 1, newCapture, firstPlayerLatch) as never
-  game.players[oldSide].io = makeAgentIo(oldSide, getState, agentOld, cfg, shuffleSeed * 2 + 7, oldCapture, firstPlayerLatch) as never
+  // 两侧 ISMCTS 都走 search 域，再按物理侧 XOR 分离（与 self-play 同款）；
+  // policy 域只给 Baseline / Random / NN 策略玩家，不用于 ISMCTS。
+  game.players[newSide].io = makeAgentIo(newSide, getState, agentNew, cfg, plan.sideSearchSeeds[newSide], newCapture, firstPlayerLatch) as never
+  game.players[oldSide].io = makeAgentIo(oldSide, getState, agentOld, cfg, plan.sideSearchSeeds[oldSide], oldCapture, firstPlayerLatch) as never
   let winner: 0 | 1 | null = null
   try {
     winner = (await game.start()) as 0 | 1 | null
@@ -341,10 +358,11 @@ async function main() {
     let muNewWins = 0
     for (let g = 0; g < mu.games; g++) {
       const newSide: 0 | 1 = g % 2 === 0 ? 0 : 1
-      const shuffleSeed = args.seed + g * 101 + mu.id.length
-      const gameId = `${mu.id}-g${String(g + 1).padStart(3, "0")}-s${shuffleSeed}`
+      const rawSeed = args.seed + g * 101 + mu.id.length
+      const plan = genVsGenSeedPlan(rawSeed)
+      const gameId = `${mu.id}-g${String(g + 1).padStart(3, "0")}-s${rawSeed}`
       const sink: GameDecisionSample[] | null = captureDir ? [] : null
-      const winner = await playGame(data, d0, d1, newSide, agentNew, agentOld, cfg, shuffleSeed, sink, gameId)
+      const winner = await playGame(data, d0, d1, newSide, agentNew, agentOld, cfg, plan, sink, gameId)
       totalGames++
       if (winner == null) { draws++ }
       else {
@@ -359,7 +377,17 @@ async function main() {
         writeFileSync(path, JSON.stringify({
           matchup_id: mu.id,
           game_id: gameId,
-          shuffle_seed: shuffleSeed,
+          raw_seed: rawSeed,
+          derive_version: plan.derivation.deriveVersion,
+          seed_derivation: plan.derivation,
+          // 域契约核对：两侧 ISMCTS 都用 search 域 + 固定 side XOR，
+          // policy 域不参与本入口的搜索。
+          search_seed_scheme: GEN_VS_GEN_SEARCH_SEED_SCHEME,
+          search_seed_base: plan.derivation.seeds.search,
+          side_search_seeds: {
+            new: plan.sideSearchSeeds[newSide],
+            old: plan.sideSearchSeeds[(1 - newSide) as 0 | 1],
+          },
           new_side: newSide,
           old_side: 1 - newSide,
           winner,

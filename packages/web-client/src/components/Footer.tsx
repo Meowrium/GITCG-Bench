@@ -36,7 +36,7 @@ export function Footer() {
         <span>© 2026 Piovium Labs</span>
         <a
           class="text-blue-400"
-          href="https://github.com/piovium/genius-invokation"
+          href="https://github.com/Meowrium/GITCG-Bench"
           target="_blank"
         >
           GitHub
@@ -66,7 +66,7 @@ export function Footer() {
           <a
             title={versionInfo().revision.message}
             class="text-blue-400"
-            href={`https://github.com/piovium/genius-invokation/commit/${
+            href={`https://github.com/Meowrium/GITCG-Bench/commit/${
               versionInfo().revision.hash
             }`}
             target="_blank"

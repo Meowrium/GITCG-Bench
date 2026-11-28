@@ -16,7 +16,10 @@
 import type { SlotValue } from "../contracts/index.js"
 
 /** Lightweight observation contract for the ml runtime.
- *  gi-agent's ObservationV1 structurally satisfies this. */
+ *  gi-agent's ObservationV1 structurally satisfies this.
+ *  注：这是 `ObservationV1`（contracts/rl-types.ts）的结构性子集，供只需要少量字段的
+ *  runtime 消费者使用；价值特征构建（GiMlRuntimeBridge.predictObservationValue）需要完整
+ *  `ObservationV1`，因此那里直接用完整契约。 */
 export interface ModelObservationV1 {
   schema_version?: string
   point: {

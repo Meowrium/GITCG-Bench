@@ -13,7 +13,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-import type { StandaloneMcpClient } from "../StandaloneMcpClient";
+import type { StandaloneCommandContext, StandaloneMcpClient } from "../StandaloneMcpClient";
 import { checkDiceRequirement } from "./shared-utils";
 
 const ACTION_CASE_NAMES = ["useSkill", "playCard", "switchActive", "elementalTuning", "declareEnd"];
@@ -84,7 +84,11 @@ export class StandaloneActionExecutor {
     return null;
   }
 
-  private buildCommandContext(status: any, expectedMethod: string, skipStatePoll?: boolean) {
+  private buildCommandContext(
+    status: any,
+    expectedMethod: string,
+    skipStatePoll?: boolean,
+  ): StandaloneCommandContext {
     return {
       expectedPendingMethod: expectedMethod,
       expectedSnapshotUpdatedAt:

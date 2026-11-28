@@ -146,6 +146,7 @@ export const Ororon = character(1416)
   .health(10)
   .energy(2)
   .skills(SpiritvesselSnapshot, NightsSling, DarkVoicesEcho, NightshadeSynesthesia)
+  .associateNightsoul(NightsoulsBlessing)
   .done();
 
 /**

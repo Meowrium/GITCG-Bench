@@ -39,7 +39,7 @@
 
 - **`ai-decision-framework-v2.md`** (494 行) — 三层递进架构概念被 SPL 继承后，建议提取仍然有效的核心洞察（阶段转换触发器、Mulligan 策略逻辑）到 SPL 文档中，然后归档此文件
 - **`temporal-reasoning-solution.md`** (311 行) — PhaseStateMachine/DeckStrategy 已被 self-play+GBDT 替代，建议归档
-- **`opponent-modeling-gaps.md`** (253 行) — 10 个缺口清单的表格**大部分是空的**（未填写概率和信心等级），实际参考价值低。要么补全，要么归档
+- **`opponent-modeling-gaps.md`** (253 行) — 10 个差距清单的表格**大部分是空的**（未填写概率和信心等级），实际参考价值低。要么补全，要么归档
 
 ### 1.4 文档操作清单
 
@@ -207,7 +207,7 @@ pnpm run compare-artifacts output/ranker-eval.*.json
 
 V26 文档准确指出了问题：**不要继续在 `finalScore = signal1 + signal2 + ...` 上投入**。当前 `gi-ml-policy.ts` 有 20+ 个线性叠加信号，这不能解决：
 - 动作价值对后续窗口的高度依赖
-- 同一动作在不同卡组中语义不同
+- 同一动作在不同卡组中含义不同
 - `declareEnd`、元素调谐、切人等约束性动作的特殊性
 
 **建议的架构演进路径**（分 3 阶段）：

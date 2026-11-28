@@ -19,11 +19,18 @@
  * 输入 JSON 格式(数组):
  *   [
  *     { "p1": "agent-a", "p2": "agent-b", "winner": "p1" | "p2" | "draw",
- *       "period": 0 },   // period 可选:同一期内的对局合并为一个 Glicko-2 rating period
+ *       "period": 0,          // 可选:同一期内的对局合并为一个 Glicko-2 rating period
+ *       "seed": 101,          // 可选:原始局种子(局标识,不是引擎种子)
+ *       "seedCluster": "c0",  // 可选:显式 seed cluster;bootstrap 按整簇重采样
+ *       "matchup": "v6.3:0-vs-1", // 可选:卡组对位(plan 侧视角)
+ *       "planSide": 0 },      // 可选:plan 侧物理执舵侧
  *     ...
  *   ]
  *
  * winner 也可写 "result": "win" | "loss" | "draw"(相对 p1)。
+ *
+ * seed / seedCluster / matchup / planSide 是增量可选字段:旧输入没有它们仍可评级,
+ * 只是 seed-cluster bootstrap 与 seed 描述性稳健性会报 n/a,不会用局号推断。
  */
 
 export interface GameResult {
@@ -34,6 +41,14 @@ export interface GameResult {
   winner: "p1" | "p2" | "draw"
   /** 可选:Glicko-2 rating period 分组号(缺省时全部视为同一期) */
   period?: number
+  /** 可选:原始局种子(局标识,不是引擎种子) */
+  seed?: number
+  /** 可选:显式 seed cluster 标识;同簇的局共享随机源,必须整簇重采样 */
+  seedCluster?: string
+  /** 可选:matchup 标识(形如 `<env>:<di>-vs-<dj>`,plan 侧视角) */
+  matchup?: string
+  /** 可选:plan 侧在本局的物理执舵侧 0 / 1 */
+  planSide?: 0 | 1
 }
 
 export interface PairStats {
@@ -79,11 +94,43 @@ export function parseGameResult(raw: unknown, index: number): GameResult {
     )
   }
   const period = r.period
+  let seed: number | undefined
+  if (r.seed !== undefined) {
+    if (typeof r.seed !== "number" || !Number.isSafeInteger(r.seed)) {
+      throw new Error(`第 ${index} 条对局 seed 非法: ${JSON.stringify(r.seed)}(应为安全整数)`)
+    }
+    seed = r.seed
+  }
+  let seedCluster: string | undefined
+  if (r.seedCluster !== undefined) {
+    if (typeof r.seedCluster !== "string" || r.seedCluster.length === 0) {
+      throw new Error(`第 ${index} 条对局 seedCluster 非法: ${JSON.stringify(r.seedCluster)}(应为非空字符串)`)
+    }
+    seedCluster = r.seedCluster
+  }
+  let matchup: string | undefined
+  if (r.matchup !== undefined) {
+    if (typeof r.matchup !== "string" || r.matchup.length === 0) {
+      throw new Error(`第 ${index} 条对局 matchup 非法: ${JSON.stringify(r.matchup)}(应为非空字符串)`)
+    }
+    matchup = r.matchup
+  }
+  let planSide: 0 | 1 | undefined
+  if (r.planSide !== undefined) {
+    if (r.planSide !== 0 && r.planSide !== 1) {
+      throw new Error(`第 ${index} 条对局 planSide 非法: ${JSON.stringify(r.planSide)}(应为 0 或 1)`)
+    }
+    planSide = r.planSide
+  }
   return {
     p1,
     p2,
     winner,
     ...(typeof period === "number" && Number.isFinite(period) ? { period } : {}),
+    ...(seed !== undefined ? { seed } : {}),
+    ...(seedCluster !== undefined ? { seedCluster } : {}),
+    ...(matchup !== undefined ? { matchup } : {}),
+    ...(planSide !== undefined ? { planSide } : {}),
   }
 }
 

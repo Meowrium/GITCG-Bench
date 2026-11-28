@@ -292,7 +292,7 @@ function buildCandidateNumericSlots(
   let lethalBonus = 0;
   let reactionIsAmplifying = 0;
   if (isUseSkill && oppActive) {
-    const oppHP = oppActive.hp ?? oppActive.health ?? 10;
+    const oppHP = oppActive.health;
     const dmgEstimate = candidate.meta_effect_slots?.damage_estimate ?? 0;
     const totalDmg = dmgEstimate + reactionDamageBonus;
     lethalBonus = (totalDmg > 0 && totalDmg >= oppHP) ? 1 : 0;

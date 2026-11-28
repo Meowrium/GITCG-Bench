@@ -140,6 +140,16 @@ export interface SampleRecord {
    * (and the opponent's 1-round response), used to bootstrap the V(s) target
    * with `r + γ·V(s_next)` (TD(λ)). Absence falls back to the terminal-label
    * proxy in the Python trainer.
+   *
+   * @deprecated W4.4（归因管线技术债，2026-09）— **无生产者、无消费方**：
+   * `buildSampleRecords`（`learning/self-play/self-play-collector.ts`）从不设置本字段，
+   * 全仓无其它 `SampleRecord` 生产者 ⇒ `next_state_observation` 列恒为 NULL；
+   * `loadStateObservations().nextObservation` 的唯一调用方
+   * （`learning/encoder/export-dataset.ts`）也不读它。
+   *
+   * 保留而非删除的原因：列已在 SQLite 中持久化（`MIGRATION_ADD_NEXT_STATE_OBSERVATION`），
+   * 旧 DB 兼容 + v31 文档把它记为「为未来 online V(s_next) bootstrap 预留」，
+   * 真退役需一次 schema 迁移决策。**新代码不要依赖它。**
    */
   nextStateObservation?: StateObservation | null;
   label: number;
@@ -389,6 +399,9 @@ export class DataLake {
    * V30 Stage 3.B — Load all samples that have a `state_observation` column,
    * yielding `(observation, label, weight, gameId, sampleIndex)` tuples for
    * the encoder trainer.
+   *
+   * `nextObservation` 为 W4.4 已标注 deprecated 的死读数（无生产者 ⇒ 恒 null，
+   * 且当前唯一调用方 `learning/encoder/export-dataset.ts` 不读它）。
    */
   loadStateObservations(): Array<{
     gameId: string;
@@ -396,6 +409,7 @@ export class DataLake {
     turn: number;
     player: 0 | 1;
     observation: StateObservation;
+    /** @deprecated W4.4 — 恒 `null`（无生产者），当前无消费方。 */
     nextObservation: StateObservation | null;
     label: number;
     weight: number;
@@ -407,6 +421,7 @@ export class DataLake {
         turn: number;
         player: 0 | 1;
         observation: StateObservation;
+        /** @deprecated W4.4 — 恒 `null`（无生产者），当前无消费方。 */
         nextObservation: StateObservation | null;
         label: number;
         weight: number;

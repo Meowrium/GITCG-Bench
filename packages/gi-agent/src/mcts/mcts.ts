@@ -18,6 +18,7 @@ import {
 import type { EngineActionInfo } from "./engine-continuation.js"
 import type { GameState } from "@gi-tcg/core"
 import { engineBackedActionSnapshot } from "./engine-continuation.js"
+import { mulberry32 } from "../runtime/io/seeded-rng.js"
 
 // ── Tree node with parent pointer ──
 
@@ -59,6 +60,14 @@ export interface MctsConfig {
    * get fewer. Achieves per-node sim allocation without architectural changes.
    */
   temperatureWeightedSearch?: boolean
+  /**
+   * Deterministic seed for `selectBest` temperature sampling. Omitted ⇒
+   * `Math.random()` (legacy non-reproducible mode; not part of the seeded
+   * contract). Explicit seed ⇒ same seed, same selected action.
+   */
+  seed?: number
+  /** Explicit RNG for `selectBest`; takes precedence over `seed` and `Math.random`. */
+  rng?: () => number
 }
 
 const DEFAULT_CONFIG: MctsConfig = {
@@ -147,6 +156,8 @@ function computeTemperature(snap: ActionPhaseSnapshot, oppSnap: ActionPhaseSnaps
 
 export class MctsEngine {
   private config: MctsConfig
+  /** Seeded selection RNG; `Math.random` when no seed/rng was supplied. */
+  private readonly random: () => number
   private policyPrior: PolicyPriorFn
   private valueFn: ValueFn
   private generateActions: ActionGeneratorFn
@@ -164,6 +175,8 @@ export class MctsEngine {
     this.valueFn = valueFn
     this.generateActions = generateActions
     this.config = { ...DEFAULT_CONFIG, ...config }
+    this.random = this.config.rng
+      ?? (this.config.seed !== undefined ? mulberry32(this.config.seed) : Math.random)
   }
 
   clearCaches(): void {
@@ -497,7 +510,7 @@ export class MctsEngine {
     const temp = this.config.temperature
     const probs = visits.map((v) => Math.pow(Math.max(v, 0.01) / totalVisits, 1 / temp))
     const totalProb = probs.reduce((s, p) => s + p, 0)
-    const r = Math.random() * totalProb
+    const r = this.random() * totalProb
     let cum = 0
     for (let i = 0; i < probs.length; i++) {
       cum += probs[i]

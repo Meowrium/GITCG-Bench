@@ -35,6 +35,10 @@ export function cardImagesPlugin(): any {
   const EXTENSION = ".webp";
   const CONTENT_TYPE = "image/webp";
   const CACHE_MAX_AGE = 86400; // 1 day
+  /** Give the (often unavailable) remote API a short leash: a miss must not look like a stall. */
+  const DOWNLOAD_TIMEOUT_MS = 3000;
+  /** Ids whose remote download already failed — answer 404 immediately from now on. */
+  const unavailable = new Set<number>();
 
   function parseId(pathname: string): number | null {
     const parts = pathname.split("/").filter(Boolean);
@@ -74,8 +78,11 @@ export function cardImagesPlugin(): any {
     filePath: string,
   ): Promise<void> {
     try {
-      const response = await fetch(`${API_BASE}/image/${id}`);
+      const response = await fetch(`${API_BASE}/image/${id}`, {
+        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+      });
       if (!response.ok) {
+        unavailable.add(id);
         res.writeHead(404, { "Content-Type": "text/plain" });
         res.end("Image not found");
         return;
@@ -92,9 +99,12 @@ export function cardImagesPlugin(): any {
       });
       res.end(buffer);
     } catch (e: any) {
-      console.error(`[card-images] Download failed for ${id}: ${e.message}`);
-      res.writeHead(502, { "Content-Type": "text/plain" });
-      res.end("Failed to fetch image");
+      unavailable.add(id);
+      console.warn(
+        `[card-images] ${id} missing locally and remote fetch failed (${e.message}); serving 404`,
+      );
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("Image not available locally");
     }
   }
 
@@ -119,7 +129,14 @@ export function cardImagesPlugin(): any {
     const served = await serveFile(res, filePath);
     if (served) return true;
 
-    // Download from remote API
+    // Known-unavailable: don't wait for the remote API again
+    if (unavailable.has(id)) {
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("Image not available locally");
+      return true;
+    }
+
+    // Download from remote API (short timeout; the result is cached on disk)
     await downloadAndServe(res, id, filePath);
     return true;
   }

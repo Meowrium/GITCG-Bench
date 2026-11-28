@@ -17,6 +17,7 @@ import type { Draft } from "immer";
 import type { GameState } from "./base/state";
 import type { GameData } from "./builder";
 import { CORE_VERSION, StateSymbol } from "./index";
+import { findLogSerializer } from "./serialization";
 import type { SkillEnvironment } from "./base/skill";
 import type { Mutation } from "./base/mutation";
 
@@ -74,6 +75,22 @@ function serializeImpl(store: StoreEntry[], v: unknown): any {
     };
   }
   if (typeof v === "object") {
+    // 定制序列化器（见 ./serialization）：class 实例在落到下面的原型检查之前
+    // 先查注册表。store 以「原实例」为 key，故同一实例在 mutation 与
+    // players[w].phaseDamageLog / phaseReactionLog 两处只会序列化一次。
+    const customSerializer = findLogSerializer(v);
+    if (customSerializer !== undefined) {
+      const snapshot = customSerializer(v);
+      if (snapshot === null) {
+        return null;
+      }
+      const result: any = {};
+      for (const key in snapshot) {
+        result[key] = serializeImpl(store, snapshot[key]);
+      }
+      store.push({ key: v, value: result });
+      return { $: store.length - 1 };
+    }
     const proto = Object.getPrototypeOf(v);
     if (proto !== Object.prototype && proto !== null) {
       return null; // Non-plain objects are not serialized

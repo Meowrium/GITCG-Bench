@@ -14,29 +14,30 @@
 
 ## 发布文档
 
-- 兼容矩阵：`COMPATIBILITY.md`
-- 补丁指南：`PATCHING.md`
-- 贡献指南：`CONTRIBUTING.md`
-- 补丁目录说明：`patches/README.md`
-- Skills 发布指南：`../../../.opencode/skills/README.md`
-- 图片资源策略：`docs/ASSET_POLICY.md`
+- 兼容矩阵：[COMPATIBILITY.md](./COMPATIBILITY.md)
+- 补丁指南：[PATCHING.md](./PATCHING.md)
+- 贡献指南：[CONTRIBUTING.md](./CONTRIBUTING.md)
+- 补丁目录说明：[patches/README.md](./patches/README.md)
+- 图片资源策略：[docs/ASSET_POLICY.md](./docs/ASSET_POLICY.md)
 
 ## 项目结构
 
 ```
-MCPGTCG/
+packages/mcp/
 ├── src/
 │   ├── mcp/
-│   │   ├── MCPProtocol.ts    # MCP 协议常量和消息构建器
-│   │   ├── MCPServer.ts       # MCP 服务器实现
-│   │   └── MCPToolHandler.ts  # MCP 工具处理器
-│   ├── AIClientPlayerIO.ts    # AI 玩家 IO 实现
-│   ├── GameStateListener.ts   # 游戏状态监听器
-│   ├── GameStateSerializer.ts # 游戏状态序列化器
-│   ├── card-index/            # 卡牌索引构建与查询
+│   │   ├── MCPProtocol.ts             # MCP 协议常量和消息构建器
+│   │   ├── BaseMcpServer.ts           # MCP 服务器基类
+│   │   ├── StandaloneMCPServer.ts     # 独立 MCP 服务器实现
+│   │   └── StandaloneMcpToolHandler.ts # MCP 工具处理器
+│   ├── AIClientPlayerIO.ts     # AI 玩家 IO 实现
+│   ├── GameStateListener.ts    # 游戏状态监听器
+│   ├── GameStateSerializer.ts  # 游戏状态序列化器
+│   ├── card-index/             # 卡牌索引构建与查询
 │   └── index.ts                # 主入口文件
 ├── examples/
-│   └── integration.ts          # 集成示例
+│   └── start-game.ts           # 独立服务器启动示例
+├── standalone-mcp.ts           # CLI 入口（pnpm standalone）
 ├── package.json
 ├── tsconfig.json
 └── tsup.config.ts
@@ -47,10 +48,10 @@ MCPGTCG/
 ### 1. MCPProtocol
 定义了 MCP 协议的常量、接口和消息构建函数，支持 JSON-RPC 2.0 通信。
 
-### 2. MCPServer
-MCP 服务器的核心实现，使用标准输入/输出进行通信，处理来自客户端的请求。
+### 2. BaseMcpServer / StandaloneMCPServer
+MCP 服务器的核心实现：`BaseMcpServer` 提供 stdio 通信与请求分发生命周期（`start()`/`stop()`），`StandaloneMCPServer` 连接独立运行的模拟器 HTTP 服务并对外暴露 MCP 端点。
 
-### 3. MCPToolHandler
+### 3. StandaloneMcpToolHandler
 定义并处理所有可用的 MCP 工具，包括：
 - 状态查询：`get_game_state`, `get_screen_state`, `get_available_commands`
 - 信息查询：`get_character_info`, `get_card_info`
@@ -82,30 +83,41 @@ MCP 服务器的核心实现，使用标准输入/输出进行通信，处理来
 
 ### 1. 安装依赖
 
+本包是 monorepo 成员，在仓库根目录执行：
+
 ```bash
-cd MCPGTCG
-bun install
+pnpm install
 ```
 
 ### 2. 构建项目
 
+在本目录（`packages/mcp`）执行：
+
 ```bash
-bun run build
+pnpm build
 ```
 
 ### 3. 类型检查
 
 ```bash
-bun run check
+pnpm check
 ```
 
-### 4. 构建卡牌索引
+### 4. 单元测试
 
 ```bash
-bun run build:card-index
+pnpm test
 ```
 
-索引输出到 `packages/mcp/.cache/card_index.latest.json`。
+用例写在源码旁（`src/**/*.test.ts`），跑在根 `vitest.config.ts` 上（含 `bun:test` → `vitest` 别名），不需要先 `pnpm build`。
+
+### 5. 构建卡牌索引
+
+```bash
+pnpm build:card-index
+```
+
+该命令运行构建产物（`dist/card-index/buildCardIndex.js`），需先完成第 2 步。索引输出到 `packages/mcp/.cache/card_index.latest.json`。
 
 ## 与七圣召唤集成
 
@@ -120,25 +132,18 @@ bash packages/mcp/scripts/apply-standalone-patch.sh packages/mcp/patches/<patch-
 ### 基本集成示例
 
 ```typescript
-import { setupMCPGame, startMCPServerAndGame } from "@gi-tcg/mcp";
-import { Version } from "@gi-tcg/core";
+import { StandaloneMCPServer } from "@gi-tcg/mcp";
 
-// 设置游戏
-const { game, cleanup } = await setupMCPGame(
-  deck0Code,  // 玩家0的牌组代码
-  deck1Code,  // 玩家1的牌组代码
-  Version.V6_3_0,  // 游戏版本
-  0  // AI 玩家位置
+// 启动独立 MCP 服务器，连接运行中的模拟器 HTTP 服务
+const server = new StandaloneMCPServer(
+  "http://localhost:3901",  // 模拟器 baseUrl
+  0,                        // AI 玩家位置
+  "direct-action",          // 工具暴露模式
 );
-
-// 或者同时启动 MCP 服务器和游戏
-await startMCPServerAndGame(
-  deck0Code,
-  deck1Code,
-  Version.V6_3_0,
-  0
-);
+await server.start();
 ```
+
+完整示例见 [examples/start-game.ts](./examples/start-game.ts)；命令行入口为 `pnpm standalone`（`standalone-mcp.ts`）。
 
 ## 可用工具
 
@@ -169,14 +174,27 @@ await startMCPServerAndGame(
 ## 技术栈
 
 - TypeScript 5.x
-- Bun 1.x
+- pnpm（monorepo 包管理；本仓禁用 bun）
 - tsup (构建工具)
 - 七圣召唤核心库 (@gi-tcg/core)
 
 ## 架构参考
 
-本项目参考了 [MCPTheSpire](https://github.com/example/MCPTheSpire) 项目的架构，并针对七圣召唤的特点进行了适配。
+本项目参考了 MCPTheSpire 项目的架构，并针对七圣召唤的特点进行了适配。
+
+## 包内文档
+
+- 使用指南：[USAGE.md](./USAGE.md)；快速开始：[QUICKSTART.md](./QUICKSTART.md)
+- 决策流 FAQ：[DECISION_FLOW_FAQ.md](./DECISION_FLOW_FAQ.md)；AI 对战操作指南：[AI_BATTLE_PROMPT.md](./AI_BATTLE_PROMPT.md)
+- 设计文档目录：[docs/](./docs/)（资源策略、benchmark 指南、Per-Side 配置、PLAN_V1 契约、状态可见性审计、fragmented-decision 系列）
+- 其他：[strategy-dev.md](./strategy-dev.md)、[AI 智能骰子重投与元素调和框架](<./AI 智能骰子重投与元素调和框架.md>)
 
 ## 许可证
 
 AGPL-3.0
+
+## Known Limitations
+
+- `examples/integration.ts`、`examples/StandaloneParentWithMCP.tsx` 与 [QUICKSTART.md](./QUICKSTART.md)「步骤 1.5」引用已移除的旧 API（`initMCP` 等），仅作历史参考；可用示例为 `examples/start-game.ts`。
+- `configs/standalone_mcp_config.json` 仍引用 bun 与旧检出路径，待清理。
+- 仓库不含卡图二进制，需按 [docs/ASSET_POLICY.md](./docs/ASSET_POLICY.md) 自行下载。

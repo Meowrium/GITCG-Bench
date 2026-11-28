@@ -140,7 +140,7 @@ Object.setPrototypeOf(callingForm, returns); // returns 是 PrimaryQuery 实例
 
 ## 类型系统设计
 
-Fluent API 的类型系统由一套"元数据（Meta）"类型参数驱动：
+Fluent API 的类型系统以一套"元数据（Meta）"类型参数为输入：
 
 - `MetaBase`：包含 `type`、`areaType`、`who`、`definition`、`position`、`defeated`、`id`、`variables` 等字段，初始为各字段的联合全集；
 - 每次调用主要方法，`Meta` 的对应字段被缩窄（`Assign<Meta, Patch>` 类型操作）；

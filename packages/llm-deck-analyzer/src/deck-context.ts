@@ -58,6 +58,14 @@ interface CardDescriptionData {
   playingDescription?: string
   playCost: PlayCostData[]
   meaningfulTags: string[]
+  /**
+   * 同一份版本数据里这条记录的原始 `GCG_CARD_*` 类型。
+   * 行动牌表（`DeckData.actionCards`）缺条目时，卡牌类别只能从这里取；
+   * 两边都拿不到就必须落 `unknown`，不允许猜成事件。
+   */
+  rawType?: string
+  /** 同一份版本数据里的原始 tags：行动牌表缺条目时用于 subtype 判定 */
+  rawTags: string[]
 }
 
 export interface DeckCharacterInfo {
@@ -79,10 +87,16 @@ export interface DeckCharacterFullInfo {
   skills: CharacterSkillData[]
 }
 
+/**
+ * 行动牌类别。`unknown` 是显式的「拿不到类型」，不是事件的同义词：
+ * 静默把未知卡归到 `event` 会让 prompt 与下游（牌表 slot、卡面表）把装备/支援当事件牌。
+ */
+export type DeckCardKind = "equipment" | "event" | "support" | "unknown"
+
 export interface DeckCardInfo {
   id: number
   name: string
-  type: "equipment" | "event" | "support"
+  type: DeckCardKind
   subtype: string
   tags: string[]
   relatedCharacterId: number | null
@@ -103,6 +117,11 @@ export interface DeckContext {
   characterNames: string[]
   cardNames: string[]
   summary: DeckSummary
+  /**
+   * 类别无法确定的卡牌 id（同一份版本数据里既没有行动牌表条目，也没有 `GCG_CARD_*` 原始类型）。
+   * 这些卡在 prompt 里标成 `unknown/未知`，并在生成上下文时告警，绝不按事件兜底。
+   */
+  unmappedCardIds: number[]
   /** DSL 源码块：角色 id → 该角色的技能源码数组（含角色定义本身在末尾） */
   characterDslSources?: Map<number, string[]>
   /** DSL 源码块：卡牌 id → 该卡的 builder DSL 源码（去 JSDoc 精简） */
@@ -120,6 +139,8 @@ interface DeckSummary {
   equipmentCount: number
   eventCount: number
   supportCount: number
+  /** 类别未知的卡牌数（仅当数据缺条目时 > 0；不并进 eventCount） */
+  unknownCount: number
   talentCount: number
   weaponCount: number
   artifactCount: number
@@ -232,10 +253,15 @@ const NATION_TAG_PREFIX = "GCG_TAG_NATION_"
 
 async function ensureDataReady(manager: AssetsManager): Promise<void> {
   const preparePromise = manager.prepareForSync()
-  const timeoutPromise = new Promise<never>((_, reject) =>
-    setTimeout(() => reject(new Error("prepareForSync timed out")), 60000),
-  )
-  await Promise.race([preparePromise, timeoutPromise])
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("prepareForSync timed out")), 60000)
+  })
+  try {
+    await Promise.race([preparePromise, timeoutPromise])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 function costTypeToLabel(type: string): string {
@@ -260,6 +286,10 @@ function extractMeaningfulTags(tags: string[]): string[] {
   return meaningful
 }
 
+/**
+ * 逐卡取同一版本数据里的原始记录：中文描述、费用、标签，以及判定类别用的原始 `type`。
+ * 这里不经过 `DeckData.actionCards`，所以类别判定不会因为那张表的过滤逻辑而整片丢失。
+ */
 async function getCardDescriptions(cardIds: number[], manager: AssetsManager): Promise<Map<number, CardDescriptionData>> {
   const result = new Map<number, CardDescriptionData>()
   const uniqueIds = [...new Set(cardIds)]
@@ -271,21 +301,22 @@ async function getCardDescriptions(cardIds: number[], manager: AssetsManager): P
   for (const id of uniqueIds) {
     try {
       const data = manager.getDataSync(id) as unknown as Record<string, unknown> | undefined
-      if (data && typeof data.description === "string") {
-        const rawPlayCost = Array.isArray(data.playCost)
-          ? (data.playCost as Array<Record<string, unknown>>).map((c) => ({
-              type: typeof c.type === "string" ? c.type : "",
-              count: typeof c.count === "number" ? c.count : 0,
-            }))
-          : []
-        const rawTags = Array.isArray(data.tags) ? data.tags as string[] : []
-        result.set(id, {
-          description: data.description as string,
-          playingDescription: typeof data.playingDescription === "string" ? data.playingDescription as string : undefined,
-          playCost: rawPlayCost,
-          meaningfulTags: extractMeaningfulTags(rawTags),
-        })
-      }
+      if (!data) continue
+      const rawPlayCost = Array.isArray(data.playCost)
+        ? (data.playCost as Array<Record<string, unknown>>).map((c) => ({
+            type: typeof c.type === "string" ? c.type : "",
+            count: typeof c.count === "number" ? c.count : 0,
+          }))
+        : []
+      const rawTags = Array.isArray(data.tags) ? data.tags as string[] : []
+      result.set(id, {
+        description: typeof data.description === "string" ? data.description as string : "",
+        playingDescription: typeof data.playingDescription === "string" ? data.playingDescription as string : undefined,
+        playCost: rawPlayCost,
+        meaningfulTags: extractMeaningfulTags(rawTags),
+        rawType: typeof data.type === "string" ? data.type as string : undefined,
+        rawTags,
+      })
     } catch {
       // Card data not available; skip description
     }
@@ -293,13 +324,45 @@ async function getCardDescriptions(cardIds: number[], manager: AssetsManager): P
   return result
 }
 
-function getCharacterSkills(characterId: number, manager: AssetsManager): CharacterSkillData[] {
+/** 技能抽取结果：喂给 prompt 的技能列表 + 技能 rawDescription 里的结构化 C 引用 ID */
+interface CharacterSkillExtraction {
+  skills: CharacterSkillData[]
+  /** `$[C<id>]` 引用的实体 ID，按技能出现顺序去重（含不展示的被动技能） */
+  entityRefIds: number[]
+}
+
+/** 官方数据用 `$[C<id>]` 指向同一版本数据里的另一条目（状态、召唤物等）。 */
+const SKILL_C_REF_PATTERN = /\$\[C(\d+)\]/g
+
+/**
+ * 取出技能 rawDescription 中的结构化 C 引用 ID。
+ * 引用自带 ID，因此不需要经过名字表，也就不存在同名条目跨版本串位的问题。
+ */
+function extractSkillCRefIds(rawDescription: string): number[] {
+  const ids: number[] = []
+  for (const match of rawDescription.matchAll(SKILL_C_REF_PATTERN)) {
+    const id = Number.parseInt(match[1], 10)
+    if (!Number.isSafeInteger(id) || id <= 0 || ids.includes(id)) continue
+    ids.push(id)
+  }
+  return ids
+}
+
+function getCharacterSkills(characterId: number, manager: AssetsManager): CharacterSkillExtraction {
   try {
     const data = manager.getDataSync(characterId) as unknown as Record<string, unknown>
     const skills = data?.skills
-    if (!Array.isArray(skills)) return []
+    if (!Array.isArray(skills)) return { skills: [], entityRefIds: [] }
+    // 引用取自该角色的全部技能（含不展示的被动技能）：它们同样会附属状态/召唤物
+    const entityRefIds: number[] = []
+    for (const s of skills as Array<Record<string, unknown>>) {
+      if (typeof s.rawDescription !== "string") continue
+      for (const id of extractSkillCRefIds(s.rawDescription)) {
+        if (!entityRefIds.includes(id)) entityRefIds.push(id)
+      }
+    }
     const seen = new Set<string>()
-    return skills.map((s: Record<string, unknown>) => ({
+    const visibleSkills = skills.map((s: Record<string, unknown>) => ({
       name: typeof s.name === "string" ? s.name : "",
       type: typeof s.type === "string" ? (SKILL_TYPE_LABELS[s.type] ?? s.type) : "",
       description: typeof s.description === "string" ? s.description : typeof s.rawDescription === "string" ? s.rawDescription : "",
@@ -318,8 +381,9 @@ function getCharacterSkills(characterId: number, manager: AssetsManager): Charac
       seen.add(key)
       return true
     })
+    return { skills: visibleSkills, entityRefIds }
   } catch {
-    return []
+    return { skills: [], entityRefIds: [] }
   }
 }
 
@@ -390,9 +454,119 @@ function extractEntityNamesFromSkills(skills: CharacterSkillData[]): Set<string>
   return names
 }
 
-async function resolveEntityDescriptions(entityNames: Set<string>, manager: AssetsManager): Promise<{ entityDescriptions: Map<string, string>, generatedHandCardDescriptions: Map<string, string> }> {
+// ---------------------------------------------------------------------------
+// 实体描述：结构化 C 引用（优先）与描述名字回退
+// ---------------------------------------------------------------------------
+
+interface EntityDescriptionRecord {
+  id: number
+  name: string
+  text: string
+}
+
+const ENTITY_TYPE_LABELS: Record<string, string> = {
+  GCG_CARD_SUMMON: "召唤物",
+  GCG_CARD_ONSTAGE: "战斗状态",
+}
+
+/**
+ * 把一条实体数据格式化成一则实体描述。
+ * 结构化引用路径与描述名字回退路径共用本函数，同一实体无论从哪条路径进入，
+ * 文本形状都一致，便于逐字对照。
+ */
+function formatEntityDescription(data: Record<string, unknown>, displayName: string): string | null {
+  if (!displayName) return null
+  const description = typeof data.description === "string" ? data.description : ""
+  if (!description) return null
+  const playingDescription = typeof data.playingDescription === "string" ? data.playingDescription : undefined
+  const typeLabel = typeof data.type === "string" ? (ENTITY_TYPE_LABELS[data.type] ?? "状态") : "状态"
+  const metaParts: string[] = []
+  if (typeof data.remainAfterDie === "boolean" && data.remainAfterDie) {
+    metaParts.push("角色阵亡后保留")
+  }
+  if (typeof data.hidden === "boolean" && data.hidden) {
+    metaParts.push("隐藏")
+  }
+  if (typeof data.buffType === "string" && data.buffType === "GCG_STATE_BUFF_NEGATIVE") {
+    metaParts.push("负面")
+  }
+  if (typeof data.hintType === "string" && data.hintType) {
+    const hintLabel = HINT_TYPE_LABELS[data.hintType] ?? ""
+    if (hintLabel) {
+      metaParts.push(`${hintLabel}伤害`)
+    }
+  }
+  const entityTags = Array.isArray(data.tags)
+    ? (data.tags as string[]).filter((t) => t in MEANINGFUL_ENTITY_TAG_MAP).map((t) => MEANINGFUL_ENTITY_TAG_MAP[t])
+    : []
+  if (entityTags.length > 0) {
+    metaParts.push(...entityTags)
+  }
+  const metaSuffix = metaParts.length > 0 ? ` [${metaParts.join("，")}]` : ""
+  let full = `${displayName}（${typeLabel}${metaSuffix}）: ${description}`
+  if (playingDescription) {
+    full += `\n  ${displayName}（持续效果）: ${playingDescription}`
+  }
+  return full
+}
+
+/** 同名实体只保留信息更全（更长）的一条，使结果不随遍历顺序抖动。 */
+function setEntityDescription(entityDescriptions: Map<string, string>, name: string, text: string): void {
+  const existing = entityDescriptions.get(name)
+  if (!existing || text.length > existing.length) {
+    entityDescriptions.set(name, text)
+  }
+}
+
+/**
+ * 按 ID 解析实体描述（用同一版本 AssetsManager 的数据）。
+ * 只接受 category === "entities" 的条目；数据里查不到的 ID、其它类别
+ * （行动牌、角色、技能等）一律跳过，不做名字猜测。
+ */
+function resolveEntityDescriptionsByRefIds(refIds: readonly number[], manager: AssetsManager): EntityDescriptionRecord[] {
+  const records: EntityDescriptionRecord[] = []
+  const seenIds = new Set<number>()
+  for (const id of refIds) {
+    if (seenIds.has(id)) continue
+    seenIds.add(id)
+    let data: Record<string, unknown>
+    try {
+      data = manager.getDataSync(id) as unknown as Record<string, unknown>
+    } catch {
+      continue
+    }
+    if (!data || data.category !== "entities") continue
+    const dataName = typeof data.name === "string" ? data.name.trim() : ""
+    const displayName = dataName || (manager.getNameSync(id) ?? "").trim()
+    const text = formatEntityDescription(data, displayName)
+    if (!text) continue
+    records.push({ id, name: displayName, text })
+  }
+  return records
+}
+
+/**
+ * 生成实体描述表：
+ * 1) 先用技能 rawDescription 里的结构化 C 引用（同一版本、按 ID 直取）；
+ * 2) 再用旧的描述名字回退路径补齐——结构化引用已经给出的名字/ID 不被覆盖，
+ *    避免同名条目跨版本串位，也避免同一实体重复出现。
+ */
+async function resolveEntityDescriptions(
+  entityRefIds: readonly number[],
+  entityNames: Set<string>,
+  manager: AssetsManager,
+): Promise<{ entityDescriptions: Map<string, string>, generatedHandCardDescriptions: Map<string, string> }> {
   const entityDescriptions = new Map<string, string>()
   const generatedHandCardDescriptions = new Map<string, string>()
+
+  const structuralNames = new Set<string>()
+  const structuralIds = new Set<number>()
+  for (const record of resolveEntityDescriptionsByRefIds(entityRefIds, manager)) {
+    structuralNames.add(record.name)
+    structuralIds.add(record.id)
+    setEntityDescription(entityDescriptions, record.name, record.text)
+  }
+
   if (entityNames.size === 0) return { entityDescriptions, generatedHandCardDescriptions }
   const normalizedNames = new Set<string>()
   for (const name of entityNames) {
@@ -408,43 +582,15 @@ async function resolveEntityDescriptions(entityNames: Set<string>, manager: Asse
     }
   }
   for (const [normalizedName, id] of nameToId) {
+    // 结构化引用已经给出该名字或该 ID 的事实，保留结构化那份
+    if (structuralNames.has(normalizedName) || structuralIds.has(id)) continue
     try {
       const data = manager.getDataSync(id) as unknown as Record<string, unknown>
       const category = data?.category
       if (category === "entities") {
-        const desc = typeof data.description === "string" ? data.description : ""
-        const playingDesc = typeof data.playingDescription === "string" ? data.playingDescription : undefined
-        if (desc) {
-          const typeLabel = data.type === "GCG_CARD_SUMMON" ? "召唤物" : data.type === "GCG_CARD_ONSTAGE" ? "战斗状态" : "状态"
-          const entityMetaParts: string[] = []
-          if (typeof data.remainAfterDie === "boolean" && data.remainAfterDie) {
-            entityMetaParts.push("角色阵亡后保留")
-          }
-          if (typeof data.hidden === "boolean" && data.hidden) {
-            entityMetaParts.push("隐藏")
-          }
-          if (typeof data.buffType === "string" && data.buffType === "GCG_STATE_BUFF_NEGATIVE") {
-            entityMetaParts.push("负面")
-          }
-          if (typeof data.hintType === "string" && data.hintType) {
-            const hintLabel = HINT_TYPE_LABELS[data.hintType as string] ?? ""
-            if (hintLabel) {
-              entityMetaParts.push(`${hintLabel}伤害`)
-            }
-          }
-          const entityTags = Array.isArray(data.tags) ? (data.tags as string[]).filter((t) => t in MEANINGFUL_ENTITY_TAG_MAP).map((t) => MEANINGFUL_ENTITY_TAG_MAP[t]) : []
-          if (entityTags.length > 0) {
-            entityMetaParts.push(...entityTags)
-          }
-          const metaSuffix = entityMetaParts.length > 0 ? ` [${entityMetaParts.join("，")}]` : ""
-          let full = `${normalizedName}（${typeLabel}${metaSuffix}）: ${desc}`
-          if (playingDesc) {
-            full += `\n  ${normalizedName}（持续效果）: ${playingDesc}`
-          }
-          const existing = entityDescriptions.get(normalizedName)
-          if (!existing || full.length > existing.length) {
-            entityDescriptions.set(normalizedName, full)
-          }
+        const text = formatEntityDescription(data, normalizedName)
+        if (text) {
+          setEntityDescription(entityDescriptions, normalizedName, text)
         }
       } else if (category === "action_cards") {
         const tags = Array.isArray(data.tags) ? data.tags as string[] : []
@@ -502,50 +648,70 @@ function mapCharacterInfo(id: number, metadata: DeckDataCharacterInfo | undefine
   }
 }
 
-function mapCardInfo(id: number, metadata: DeckDataActionCardInfo | undefined, manager: AssetsManager): Omit<DeckCardInfo, "description" | "playingDescription" | "playCost" | "meaningfulTags"> {
-  const tags = metadata?.tags || []
+/**
+ * 卡牌类别与副类型。
+ *
+ * 类别优先取行动牌表（`DeckData.actionCards`）的条目；该表缺条目时回退到同一份版本数据里
+ * 这条记录自己的 `GCG_CARD_*` 类型。两条来源都拿不到时返回 `unknown`——**不再默认 event**：
+ * 静默把装备/支援并进事件牌，会让 prompt 的「装备/事件/支援」分档与下游 slot 全部错位。
+ */
+function mapCardInfo(
+  id: number,
+  metadata: DeckDataActionCardInfo | undefined,
+  raw: CardDescriptionData | undefined,
+  manager: AssetsManager,
+): Omit<DeckCardInfo, "description" | "playingDescription" | "playCost" | "meaningfulTags"> {
+  const rawTags = raw?.rawTags ?? []
+  const tags = metadata?.tags && metadata.tags.length > 0 ? metadata.tags : rawTags
+  const type = mapCardType(metadata?.type ?? raw?.rawType)
 
   return {
     id,
     name: manager.getNameSync(id) || `Card-${id}`,
-    type: mapCardType(metadata?.type),
-    subtype: mapCardSubtype(metadata?.type, tags),
+    type,
+    subtype: mapCardSubtype(type, tags),
     tags,
     relatedCharacterId: metadata?.relatedCharacterId ?? null,
     relatedCharacterTag: metadata?.relatedCharacterTag ?? null,
   }
 }
 
-function mapCardType(type?: string): DeckCardInfo["type"] {
+function mapCardType(type?: string): DeckCardKind {
   switch (type) {
     case "GCG_CARD_MODIFY":
       return "equipment"
     case "GCG_CARD_ASSIST":
       return "support"
-    default:
+    case "GCG_CARD_EVENT":
       return "event"
+    default:
+      return "unknown"
   }
 }
 
-function mapCardSubtype(type: string | undefined, tags: string[]): string {
-  if (type === "GCG_CARD_MODIFY") {
+function mapCardSubtype(type: DeckCardKind, tags: string[]): string {
+  if (type === "equipment") {
     if (tags.includes("GCG_TAG_TALENT")) return "天赋"
     if (tags.includes("GCG_TAG_WEAPON")) return "武器"
     if (tags.includes("GCG_TAG_ARTIFACT")) return "圣遗物"
     return "装备"
   }
 
-  if (type === "GCG_CARD_ASSIST") {
+  if (type === "support") {
     if (tags.includes("GCG_TAG_ALLY")) return "伙伴"
     if (tags.includes("GCG_TAG_PLACE")) return "场地"
     if (tags.includes("GCG_TAG_ITEM")) return "道具"
     return "支援"
   }
 
-  if (tags.includes("GCG_TAG_RESONANCE")) return "元素共鸣"
-  if (tags.includes("GCG_TAG_FOOD")) return "料理"
-  if (tags.includes("GCG_TAG_LEGEND")) return "秘传"
-  return "事件"
+  if (type === "event") {
+    if (tags.includes("GCG_TAG_RESONANCE")) return "元素共鸣"
+    if (tags.includes("GCG_TAG_FOOD")) return "料理"
+    if (tags.includes("GCG_TAG_LEGEND")) return "秘传"
+    return "事件"
+  }
+
+  return "未知"
 }
 
 function summarizeDeck(characters: DeckCharacterInfo[], cards: DeckCardInfo[]): DeckSummary {
@@ -564,6 +730,7 @@ function summarizeDeck(characters: DeckCharacterInfo[], cards: DeckCardInfo[]): 
     equipmentCount: cards.filter((card) => card.type === "equipment").length,
     eventCount: cards.filter((card) => card.type === "event").length,
     supportCount: cards.filter((card) => card.type === "support").length,
+    unknownCount: cards.filter((card) => card.type === "unknown").length,
     talentCount: cards.filter((card) => card.subtype === "天赋").length,
     weaponCount: cards.filter((card) => card.subtype === "武器").length,
     artifactCount: cards.filter((card) => card.subtype === "圣遗物").length,
@@ -573,11 +740,18 @@ function summarizeDeck(characters: DeckCharacterInfo[], cards: DeckCardInfo[]): 
   }
 }
 
+const CARD_KIND_GROUP_LABELS: Record<DeckCardKind, string> = {
+  equipment: "装备",
+  support: "支援",
+  event: "事件",
+  unknown: "未知",
+}
+
 export function groupCardNames(cards: DeckCardInfo[]): Record<string, string[]> {
   const groups = new Map<string, Map<string, number>>()
 
   for (const card of cards) {
-    const group = `${card.type === "equipment" ? "装备" : card.type === "support" ? "支援" : "事件"}-${card.subtype}`
+    const group = `${CARD_KIND_GROUP_LABELS[card.type]}-${card.subtype}`
     if (!groups.has(group)) groups.set(group, new Map())
     const cardCounts = groups.get(group)!
     cardCounts.set(card.name, (cardCounts.get(card.name) ?? 0) + 1)
@@ -627,9 +801,14 @@ export async function createDeckContext(deckCode: string, manager: AssetsManager
     mapCharacterInfo(id, deckData.characters.get(id), manager),
   )
 
+  // 技能 rawDescription 的结构化 C 引用 ID：按角色顺序、技能顺序去重收集
+  const skillEntityRefIds: number[] = []
   const characterFullInfo = decoded.characters.map((id) => {
     const info = mapCharacterInfo(id, deckData.characters.get(id), manager)
-    const skills = getCharacterSkills(id, manager)
+    const { skills, entityRefIds } = getCharacterSkills(id, manager)
+    for (const refId of entityRefIds) {
+      if (!skillEntityRefIds.includes(refId)) skillEntityRefIds.push(refId)
+    }
     let hp = 10
     let maxEnergy = 3
     try {
@@ -645,8 +824,8 @@ export async function createDeckContext(deckCode: string, manager: AssetsManager
   const cards = decoded.cards
     .filter((id) => id !== 0)
     .map((id) => {
-      const info = mapCardInfo(id, deckData.actionCards.get(id), manager)
       const desc = allCardData.get(id)
+      const info = mapCardInfo(id, deckData.actionCards.get(id), desc, manager)
       return {
         ...info,
         description: desc?.description ?? "",
@@ -656,6 +835,15 @@ export async function createDeckContext(deckCode: string, manager: AssetsManager
       }
     })
 
+  // 类别拿不到时必须显式暴露：静默归到 event 会让 prompt 与下游 slot 一起错。
+  const unmappedCardIds = [...new Set(cards.filter((card) => card.type === "unknown").map((card) => card.id))]
+  if (unmappedCardIds.length > 0) {
+    console.warn(
+      `[deck-context] 无法确定卡牌类别（既无行动牌表条目，也无 GCG_CARD_* 原始类型）：` +
+        `${unmappedCardIds.join("、")}；这些卡已标记为 unknown，不再按事件兜底。`,
+    )
+  }
+
   const entityNames = extractEntityNamesFromDescriptions(allCardData)
   for (const ch of characterFullInfo) {
     const skillEntityNames = extractEntityNamesFromSkills(ch.skills)
@@ -663,7 +851,7 @@ export async function createDeckContext(deckCode: string, manager: AssetsManager
       entityNames.add(name)
     }
   }
-  const { entityDescriptions, generatedHandCardDescriptions } = await resolveEntityDescriptions(entityNames, manager)
+  const { entityDescriptions, generatedHandCardDescriptions } = await resolveEntityDescriptions(skillEntityRefIds, entityNames, manager)
 
   // DSL 源码（角色技能 + 行动牌），用于 prompt 双通道
   const uniqueCardIds = [...new Set(cards.map((c) => c.id))]
@@ -695,6 +883,7 @@ export async function createDeckContext(deckCode: string, manager: AssetsManager
     characterNames: characters.map((character) => character.name),
     cardNames: cards.map((card) => card.name),
     summary: summarizeDeck(characters, cards),
+    unmappedCardIds,
     characterDslSources,
     cardDslSources,
   }

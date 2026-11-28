@@ -24,6 +24,7 @@ import {
 } from "@gi-tcg/core"
 import getData from "@gi-tcg/data"
 import { DEFAULT_ASSETS_MANAGER } from "../../../assets-manager/src/index"
+import { createSeededInitialState } from "../sandbox/seeded-game.js"
 import { legalActions } from "./engine-step.js"
 import { observationFromState } from "./neural-leaf.js"
 import { STATE_OBSERVATION_SCHEMA_VERSION } from "../learning/encoder/state-observation.js"
@@ -35,7 +36,11 @@ async function reachActionState(seed: number): Promise<GameState | null> {
   const data = getData(CURRENT_VERSION)
   const deck0 = DEFAULT_ASSETS_MANAGER.decode(DECK0) as DeckConfig
   const deck1 = DEFAULT_ASSETS_MANAGER.decode(DECK1) as DeckConfig
-  const g = new Game(Game.createInitialState({ data, decks: [deck0, deck1], shuffleSeed: seed } as never))
+  const g = new Game(createSeededInitialState({
+    data,
+    decks: [deck0, deck1] as [DeckConfig, DeckConfig],
+    rawSeed: seed,
+  }).initialState)
   let cap: GameState | null = null
   const io = () =>
     ({
@@ -104,7 +109,11 @@ describe("observationFromState (V31 F6 bridge)", () => {
     const data = getData(CURRENT_VERSION)
     const deck0 = DEFAULT_ASSETS_MANAGER.decode(DECK0) as DeckConfig
     const deck1 = DEFAULT_ASSETS_MANAGER.decode(DECK1) as DeckConfig
-    const init = Game.createInitialState({ data, decks: [deck0, deck1], shuffleSeed: 1 } as never)
+    const init = createSeededInitialState({
+      data,
+      decks: [deck0, deck1] as [DeckConfig, DeckConfig],
+      rawSeed: 1,
+    }).initialState
     const exported = observationFromState(init as GameState, 0, [])
     expect(exported).toBeNull()
   }, 30000)

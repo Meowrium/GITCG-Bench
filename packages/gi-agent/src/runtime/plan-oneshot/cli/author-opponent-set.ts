@@ -93,31 +93,28 @@ export function parseOpponentSetFile(text: string): OpponentSetParseResult {
 /**
  * 稳健性写作纪律段落（G2-1）：注入 user prompt，约束 General 计划不得引用
  * 仅单个对手特有的细节约束 when——规则应对任意未知对手稳健（D3）。
+ * **整段英文**（2026-09-13 英文化；prompt 文案纪律见仓库约定）。
  */
-export const GENERAL_ROBUSTNESS_DISCIPLINE = `# 稳健性写作纪律（本计划为 General 层公共树）
+export const GENERAL_ROBUSTNESS_DISCIPLINE = `# Robustness discipline (this plan is the shared General-layer tree)
 
-以上是本 General 计划需要稳健应对的对手集合。纪律：
-- 规则 when 只能引用对任意对手稳健的字段——明牌先验（dice.*、我方角色/卡牌字段、
-  opp.threat.* 等局面级字段）可用；**不得引用仅单个对手特有的 defId / 牌表细节**
-  （如某对手专属卡牌的 hasCardP、专属角色 id）来约束 when——那是该对手 Single 层的
-  职责，不应写进 General 层。
-- 每条规则应说明"对所有对手都成立"的共性理由；若某规则只对集合中某一个对手成立，
-  请把它下放到该对手的 Single 层（本次不产），不要写进 General。
-- context.opponent 必须声明 unknown_deck（系统会强制覆盖）——General 是面向任意
-  未来对手的公共树，即使你已看到本集合的牌表，也不得据此特化规则。`
+The decks above are the opponent set this General plan must handle robustly. Discipline:
+- A rule's \`when\` may only reference fields that are robust against any opponent — open-information priors (dice.*, our own character/card fields, opp.threat.* and other board-level fields) are fine; **do not reference defIds / deck-list details that belong to a single opponent** (e.g. a specific opponent card's hasCardP, an opponent-exclusive character id) to constrain \`when\` — that is the job of that opponent's Single layer and must not be written into the General layer.
+- Each rule should state a common justification that "holds against every opponent"; if a rule only holds against one opponent in the set, push it down to that opponent's Single layer (not produced this round) instead of writing it into General.
+- context.opponent must declare unknown_deck (the system overwrites it) — General is the public tree for any future opponent; even though you can see this set's deck lists, you must not specialize rules from them.`
 
 /**
  * 对手集合注入文本（G2-1）：逐对手一节牌表详情 + 稳健性纪律段落。
  * detailOf 由调用方提供（describeDeckDetail 读卡库）；本函数只做章节排版（纯函数）。
+ * 段标题英文（2026-09-13 英文化）。
  */
 export function buildOpponentSetPromptSections(
   codes: string[],
   detailOf: (code: string) => string,
 ): string[] {
   const sections: string[] = []
-  sections.push(`# 对手集合（General 计划需稳健应对 ${codes.length} 个对手）`)
+  sections.push(`# Opponent set (the General plan must robustly handle ${codes.length} opponents)`)
   codes.forEach((code, i) => {
-    sections.push(`## 对手 ${i + 1}/${codes.length}（分享码 ${code}）\n\n${detailOf(code)}`)
+    sections.push(`## Opponent ${i + 1}/${codes.length} (share code ${code})\n\n${detailOf(code)}`)
   })
   sections.push(GENERAL_ROBUSTNESS_DISCIPLINE)
   return sections

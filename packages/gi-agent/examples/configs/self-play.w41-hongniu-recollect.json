@@ -1,0 +1,15 @@
+{
+  "_doc": "W4.1 hongniu-mirror recollection — 7 fresh mirror games appended to the SAME lake as the original 2026-06-20 batch (D:/gitcg-data/v31-f6/samples.sqlite). Config shape mirrors self-play.v31-f6.json verbatim except benchmarkPath (hongniu only) and outputPath. stateObservation + featureExtension are ON, matching the original batch, so the new rows are schema/dimension-compatible (features 84 dims, features_ext 87 dims, state_observation present).",
+  "benchmarkPath": "./benchmark.w41-hongniu.json",
+  "gamesMultiplier": 7,
+  "dbPath": "D:/gitcg-data/v31-f6/samples.sqlite",
+  "source": "self_play",
+  "featureExtension": {
+    "enabled": true,
+    "fingerprintArtifactPath": "../../output/entity-fingerprints.generated.json"
+  },
+  "stateObservation": { "enabled": true },
+  "sideA": { "name": "baseline-a", "kind": "baseline", "options": { "endTurnPenalty": 5 } },
+  "sideB": { "name": "baseline-b", "kind": "baseline", "options": { "endTurnPenalty": 5 } },
+  "outputPath": "../../output/_w41-recollect/real-result.json"
+}

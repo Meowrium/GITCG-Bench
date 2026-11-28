@@ -242,7 +242,7 @@ char_in = char_emb[definition_id](32) ⊕ numerics(4) ⊕ attached_status_pool(3
 
 **输入**：
 - `@gi-tcg/data` 的 `getData(CURRENT_VERSION)` → `GameData.characters`（resolved `CharacterDefinition[]`）
-- `@gi-tcg/data` 的源码 `.ts` 文件（`packages/data/src/characters/{element}/*.ts`）——用于正则提取语义标签
+- `@gi-tcg/data` 的源码 `.ts` 文件（`packages/data/src/characters/{element}/*.ts`）——用于正则提取含义标签
 
 **输出**：
 - `packages/gi-agent/output/character-skill-fingerprints.json`
@@ -307,8 +307,8 @@ Step D: 写入 output/character-skill-fingerprints.json。
 
 **正则提取的覆盖率目标**：
 - 类型字段（费用/技能类型/触发事件）：**100%**（类型系统保证）
-- 语义标签（damage/heal/summon/draw/...）：**≥ 85%** 的技能可通过 regex 覆盖（基于现有 `generate-skill-damage-table.ts` 已验证的覆盖率，扩展到全部语义标签）
-- 未覆盖的技能（~15%，主要是复杂的条件逻辑如 `.if(...).do(...).else()`）：语义标签保守填 0，靠 `char_emb` 补足
+- 含义标签（damage/heal/summon/draw/...）：**≥ 85%** 的技能可通过 regex 覆盖（基于现有 `generate-skill-damage-table.ts` 已验证的覆盖率，扩展到全部含义标签）
+- 未覆盖的技能（~15%，主要是复杂的条件逻辑如 `.if(...).do(...).else()`）：含义标签保守填 0，靠 `char_emb` 补足
 
 ### 2.2 运行时加载器: `knowledge/character-skill-fingerprints.ts`
 
@@ -579,7 +579,7 @@ test("neural-predictor handles missing skill_fingerprint", () => {
 | `char_emb` (32 dims) | 互补：`char_emb` 学习策略权重，CSF 提供结构先验。两者 concat 后共同进 `char_proj` MLP |
 | `is_first_player` (schema v3) | CSF 不替代。镜像局仍需 `is_first_player` 作唯一非对称信号 |
 | `mirror_v_loss` | 不受影响。CSF 在 mirror 位置两侧相等（同角色同指纹），不存在非对称信息泄漏 |
-| `--upgrade-v2-to-v3` | 扩展为 `--upgrade-v3-to-v4`：对旧 v3 样本，CSF 维度补零（中性先验），由 `char_emb` 单方面提供角色语义。不阻止新旧数据混训 |
+| `--upgrade-v2-to-v3` | 扩展为 `--upgrade-v3-to-v4`：对旧 v3 样本，CSF 维度补零（中性先验），由 `char_emb` 单方面提供角色含义。不阻止新旧数据混训 |
 | F1-F5 权重 | **需要重训**：`char_proj` 输入维度变化 → 旧权重不兼容。与下一轮飞轮 self-play + 重采合并 |
 
 ---
@@ -590,7 +590,7 @@ test("neural-predictor handles missing skill_fingerprint", () => {
 |------|----------|------|
 | OOD dendro/anemo 角色 V 头准确度 | **+10-20% sign_acc** | D5/D6 观察到跨元素训练数据多样化直接提升 V_ev（0.090→0.196）；CSF 给 OOD 角色提供了同等的前置先验 |
 | in-distribution 权重 | **不退化**（±3pp mirror/cross） | CSF 是附加以外输入，模型可自行学习权重融合（`char_proj` 多层有能力忽略无用的输入维度） |
-| char vocab 覆盖率要求 | **不增加**（仍是 ~34 个） | CSF 的"静态语义先验"让 UNK 角色的 `char_emb(UNK)` 不再是全零信号——模型有 CSF 可依赖 |
+| char vocab 覆盖率要求 | **不增加**（仍是 ~34 个） | CSF 的"静态含义先验"让 UNK 角色的 `char_emb(UNK)` 不再是全零信号——模型有 CSF 可依赖 |
 | 训练收敛速度 | **更快**（V-head 早停 epoch 减少 2-3） | D8b 证明训练数据的"结构性信息"（非标签本身）是 V-head 训练效率的瓶颈；CSF 注入这种信息 |
 | self-play 采样效率 | **不变**（引擎推理完全不受影响） | CSF 是静态查表操作（O(1) 内存访问），对 `StateExporter.export()` 的 overhead < 1μs |
 

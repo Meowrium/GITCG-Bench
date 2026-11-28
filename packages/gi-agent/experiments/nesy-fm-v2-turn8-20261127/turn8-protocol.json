@@ -1,0 +1,28 @@
+{
+  "schema": "nesy-fm-turn-budget-revision/1",
+  "parentConfiguration": "experiments/nesy-fm-v2-20261126",
+  "configuration": "experiments/nesy-fm-v2-turn8-20261127",
+  "sourceCommit": "59e9fe31aadac163868a2cd661f50954aa63f25a",
+  "reason": "Allow correction after malformed/missing Single fields and final submission after a successful Compose patch.",
+  "scope": "Fresh five-model r0-to-r2 run; no turn6 plan or battle artifact is reused.",
+  "turnBudget": {
+    "singleTurns": 8,
+    "composeTurns": 8,
+    "reflectTurns": 10
+  },
+  "unchanged": [
+    "models",
+    "decks",
+    "seedPools",
+    "seedClusters",
+    "seedBase",
+    "strategyForm",
+    "optionSequences",
+    "authorCandidates",
+    "traceSignatures"
+  ],
+  "outputs": {
+    "smoke": "output/nesy-fm-v2-turn8-smoke-qwen-r1-20261126",
+    "main": "output/nesy-fm-v2-turn8-main-r2-20261126"
+  }
+}

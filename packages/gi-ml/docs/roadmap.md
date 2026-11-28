@@ -48,7 +48,7 @@
 
 ### Objective
 
-- 先建立不依赖神经 CBM 的排序基线
+- 先建立不依赖神经 CBM 的排序参照实现
 
 ### Deliverables
 
@@ -171,4 +171,4 @@
 
 相关方案文档：
 
-- [static-effect-meta-priors.md](<repo-root>/packages/gi-ml/docs/static-effect-meta-priors.md)
+- [static-effect-meta-priors.md](static-effect-meta-priors.md)

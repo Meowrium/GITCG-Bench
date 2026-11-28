@@ -774,8 +774,11 @@ export class StandaloneMcpToolHandler {
   }
 
   private async buildActionFeedback(
-    beforeScreen: Record<string, unknown> | null,
-    afterScreen: Record<string, unknown> | null,
+    // Screen payloads come from `getScreenState()` (StandaloneGameState) and are
+    // only consumed through `resolveScreenPlayers`; keep the parameter loose so
+    // both the typed screen state and raw record payloads are accepted.
+    beforeScreen: unknown,
+    afterScreen: unknown,
     actionEffects: unknown[] | null,
   ): Promise<Record<string, unknown>> {
     try {

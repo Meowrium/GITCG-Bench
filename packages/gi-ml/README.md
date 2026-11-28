@@ -14,7 +14,7 @@
 - 上游：`packages/gi-agent`
   - 负责运行时决策、搜索、数据采集、`branch-eval`、`combat-window`、benchmark / replay 产物
 - 本包：`packages/gi-ml`
-  - 负责数据契约、概念发现、概念验证、概念库构建、排序 / 价值基线、训练工件导出
+  - 负责数据契约、概念发现、概念验证、概念库构建、排序 / 价值参照实现、训练工件导出
 - 下游：`packages/gi-agent` runtime
   - 消费 `concept bank`、`concept model`、`ranker artifact`、`value artifact` 与解释元数据
 
@@ -36,7 +36,7 @@
 - 静态卡牌 / 技能效果可以被整理成 `effect family / meta slots / concept seeds`
 - 第一阶段先做离线 warm start 和可解释 baseline，再逐步向 formal RL 训练推进
 
-换句话说，`gi-ml` 不是“另起一套黑盒模型训练”，而是把理论包里的决策框架落成稳定接口和可运行流水线。
+换句话说，`gi-ml` 不是“另起一套黑盒模型训练”，而是把理论包里的决策框架落成稳定接口和可运行管线。
 
 ## 当前已落地的能力
 
@@ -54,7 +54,7 @@
 
 当前更准确的状态是：
 
-- 数据契约、概念管线、基线 ranker / value、bridge artifact 已经可跑
+- 数据契约、概念管线、ranker / value 参照实现、bridge artifact 已经可跑
 - 更强的 concept bottleneck、formal RL、online self-play 闭环仍处于持续推进中
 
 ## 文档导航
@@ -72,11 +72,11 @@
 
 ### `packages/gitcg-theory`
 
-- [`../gitcg-theory/framework.md`](../gitcg-theory/framework.md)
+- [`../gitcg-theory/framework.md`](../gitcg-theory/gi-tcg/framework/framework.md)
   - 七圣召唤决策问题的总框架：状态、操作、价值、窗口、风险、展开线
-- [`../gitcg-theory/rl-implementation-spec.md`](../gitcg-theory/rl-implementation-spec.md)
+- [`../gitcg-theory/rl-implementation-spec.md`](../gitcg-theory/gi-tcg/framework/rl-implementation-spec.md)
   - `observation schema v1`、`candidate action schema v1`、`reward config v1`、`training protocol v1`
-- [`../gitcg-theory/static-effect-meta-priors-for-rl.md`](../gitcg-theory/static-effect-meta-priors-for-rl.md)
+- [`../gitcg-theory/static-effect-meta-priors-for-rl.md`](../gitcg-theory/gi-tcg/framework/static-effect-meta-priors-for-rl.md)
   - 如何把静态效果族、meta slots、concept seeds 接入 RL / warm start / concept pipeline
 
 推荐阅读顺序：
@@ -84,7 +84,7 @@
 1. 先读 `framework.md`
 2. 再读 `rl-implementation-spec.md`
 3. 再回到本包的 `docs/architecture.md` 和 `docs/data-contracts.md`
-4. 需要做静态语义增强时，再看两份 `static-effect-meta-priors*` 文档
+4. 需要做静态效果信息增强时，再看两份 `static-effect-meta-priors*` 文档
 
 ## 目录概览
 
@@ -120,9 +120,9 @@ packages/gi-ml/
 - `src/concept-bank`
   - 建库、合并、JSON repository
 - `src/ranker`
-  - `slot_linear_ranker.v1` 基线
+  - `slot_linear_ranker.v1` 参照实现
 - `src/value`
-  - 线性 value artifact 基线
+  - 线性 value artifact 参照实现
 - `src/runtime`
   - 运行时 bridge 与轻量预测接口
 - `python/`
@@ -144,7 +144,7 @@ pnpm run py:test
 ```powershell
 cd packages/gi-ml
 pnpm run export:branch-eval-dataset -- `
-  --input ../gi-agent/prior-v2/output/branch-eval-shuining-mirror.json `
+  --input <branch-eval 结果 JSON，gi-agent 管线产物> `
   --output ./output/branch-eval-dataset.json
 ```
 
@@ -168,24 +168,22 @@ pnpm run export:branch-eval-combo-concepts -- `
   --output ./output/branch-eval-combo-concepts.json
 ```
 
-`combat-window`:
+`combat-window`（该命令属于 `@gi-tcg/agent`，在 `packages/gi-agent` 内执行）：
 
 ```powershell
-cd packages/gi-ml
-pnpm run export:combat-window-concepts -- `
-  --tree-lake ../gi-agent/output/combat-windows/tree-lake.sqlite `
+cd packages/gi-agent
+pnpm run combat-window:export-concepts -- `
   --status all `
-  --output ./output/combat-window-concepts.json
+  --output ./output/gi-ml/combat-window-concepts.json
 ```
 
-`combo-window`:
+`combo-window`（同上，在 `packages/gi-agent` 内执行）：
 
 ```powershell
-cd packages/gi-ml
-pnpm run export:combo-window-concepts -- `
-  --tree-lake ../gi-agent/output/combat-windows/tree-lake.sqlite `
+cd packages/gi-agent
+pnpm run combat-window:export-combo-concepts -- `
   --status all `
-  --output ./output/combo-window-concepts.json
+  --output ./output/gi-ml/combo-window-concepts.json
 ```
 
 `static-effect-seed`:
@@ -219,9 +217,9 @@ pnpm run build:discovered-concept-bank -- `
   --output ./output/concept-bank.discovered.json
 ```
 
-### 4. 构建并评估排序 / 价值基线
+### 4. 构建并评估排序 / 价值参照实现
 
-排序基线：
+排序参照实现：
 
 ```powershell
 cd packages/gi-ml
@@ -246,7 +244,7 @@ pnpm run rank:dataset-query -- `
   --output ./output/rank-result.json
 ```
 
-价值基线评估：
+价值参照实现评估：
 
 ```powershell
 cd packages/gi-ml
@@ -286,7 +284,7 @@ python -m gitcg_ml.cli.train_linear_value_model `
 
 ## 当前推荐流程
 
-### A. `branch-eval` 排序基线
+### A. `branch-eval` 排序参照实现
 
 适合：
 
@@ -299,7 +297,7 @@ python -m gitcg_ml.cli.train_linear_value_model `
 ```powershell
 cd packages/gi-ml
 pnpm run pipeline:branch-eval-baseline -- `
-  --input ../gi-agent/prior-v2/output/branch-eval-shuining-mirror.json `
+  --input <branch-eval 结果 JSON，gi-agent 管线产物> `
   --dataset-output ./output/branch-eval-dataset.json `
   --artifact-output ./output/ranker-artifact.json `
   --evaluation-output ./output/ranker-eval.json
@@ -325,11 +323,11 @@ pwsh -File .\packages\gi-ml\scripts\run-concept-training-pipeline.ps1 -TrainPres
 bash packages/gi-ml/scripts/run-concept-training-pipeline.sh
 ```
 
-### C. trio 一键基线与训练
+### C. trio 一键参照实现与训练
 
 适合：
 
-- 基于 `packages/gi-agent/trio_deck.txt` 批量生成 matchup
+- 基于 `packages/gi-agent/trio_deck.txt` 批量生成 matchup（该文件需自备、不在仓库中，可用 `TRIO_DECK_PATH` 环境变量覆盖）
 - 一次跑 benchmark、branch-eval、baseline pipeline
 - 在 trio 数据上继续做 concept training
 
@@ -395,7 +393,7 @@ pnpm run pipeline:rl-formal-train -- `
 
 - 文档与契约已基本成型
 - 数据导出与概念管线已能运行
-- ranker / value / runtime bridge 已有基线实现
+- ranker / value / runtime bridge 已有参照实现
 - RL formal contract 正在向训练闭环靠拢
 
 因此，当前最适合把它理解成：

@@ -96,6 +96,40 @@ export interface GbdtQValueArtifact {
 }
 
 /**
+ * GBRL 价值模型 Artifact（`python/gitcg_ml/train_gbrl_value.py` 的产物）。
+ *
+ * GBRL 的树结构由 Python 侧单独导出到 `<model_path 去后缀>.gbrl-trees.json`，
+ * artifact JSON 本身**不内联** `trees`，所以这里 `trees` 可选：
+ * - 缺省（原生产物）：TS 侧退化为 `clamp01(bias)`，实树推理由消费方
+ *   （gi-agent `mcts/gbrl-trees.ts`）自行加载 trees JSON；
+ * - 若调用方已把 trees JSON 合并进来，则与 GBDT 走同一条推理路径。
+ */
+export interface GbrlValueArtifact {
+  artifact_type: "gbrl_value.v1"
+  artifact_version: string
+  created_at: string
+  /** GBRL 原生模型文件路径（`.gbrl_model`），用于定位同名 trees JSON */
+  model_path?: string
+  /** 特征清单文件路径（`.features.json`） */
+  features_path?: string
+  bias: number
+  learning_rate: number
+  feature_names: string[]
+  /** 由 `.gbrl-trees.json` 合并而来；原生产物缺省 */
+  trees?: GbdtTree[]
+  metadata: {
+    dataset_id: string
+    sample_count: number
+    n_estimators: number
+    max_depth: number
+    num_trees?: number
+    training_mae?: number
+    training_rmse?: number
+    engine?: string
+  }
+}
+
+/**
  * GBDT 单棵树推理。
  */
 export function predictGbdtTree(
@@ -130,13 +164,14 @@ export function predictGbdtTree(
 
 /**
  * GBDT 完整推理。
+ * GbrlValueArtifact 未内联 trees 时退化为 `clamp01(bias)`（见其类型注释）。
  */
 export function predictGbdtValue(
-  artifact: GbdtValueArtifact | GbdtQValueArtifact,
+  artifact: GbdtValueArtifact | GbdtQValueArtifact | GbrlValueArtifact,
   features: Record<string, number>,
 ): number {
   let score = artifact.bias
-  for (const tree of artifact.trees) {
+  for (const tree of artifact.trees ?? []) {
     score += artifact.learning_rate * predictGbdtTree(tree, features)
   }
   return clamp01(score)

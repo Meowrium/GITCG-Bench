@@ -15,7 +15,7 @@
 
 /**
  * async-pool 分桶纯逻辑离线单测（2026-09-09 锦标赛 LLM 并发按供应商分桶）：
- * 逐桶上限解析（显式优先 / 缺省回退全局 / 钳 1-8 / 非法值回退）、分桶分组（首现顺序）、
+ * 逐桶上限解析（显式优先 / 缺省回退全局 / 不设上限仅兜底 ≥1 / 非法值回退）、分桶分组（首现顺序）、
  * 分桶池行为（各桶上限生效、桶间并行、缺省回退、失败隔离不串桶）。零子进程零真实计时依赖。
  */
 
@@ -34,8 +34,8 @@ describe("resolveBucketConcurrency 逐桶上限解析", () => {
     expect(resolveBucketConcurrency(1, 8)).toBe(1)
   })
 
-  it("显式值超上限钳到 8", () => {
-    expect(resolveBucketConcurrency(20, 3)).toBe(8)
+  it("显式大值不被截断（放开并发上限）", () => {
+    expect(resolveBucketConcurrency(20, 3)).toBe(20)
     expect(resolveBucketConcurrency(8, 3)).toBe(8)
   })
 
@@ -51,8 +51,8 @@ describe("resolveBucketConcurrency 逐桶上限解析", () => {
     expect(resolveBucketConcurrency(Number.NaN, 3)).toBe(3)
   })
 
-  it("结果恒钳 1-8（全局值异常时兜底）", () => {
-    expect(resolveBucketConcurrency(undefined, 12)).toBe(8)
+  it("结果恒 ≥1（全局大值保持，异常小值兜底到 1）", () => {
+    expect(resolveBucketConcurrency(undefined, 12)).toBe(12)
     expect(resolveBucketConcurrency(undefined, 0)).toBe(1)
   })
 })

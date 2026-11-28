@@ -30,6 +30,10 @@ export interface MctsPolicyConfig {
   priorWeight: number
   /** If true, fall back to greedy ranking when MCTS returns no action. */
   fallbackToGreedy: boolean
+  /** Optional MCTS selection seed; omitted ⇒ non-reproducible `Math.random`. */
+  seed?: number
+  /** Explicit MCTS selection RNG; takes precedence over `seed`. */
+  rng?: () => number
 }
 
 const DEFAULT_MCTS_POLICY_CONFIG: MctsPolicyConfig = {

@@ -469,10 +469,36 @@ export class AssetsManager {
   }
 
   private preparedSyncData: Promise<void> | undefined;
+  /**
+   * 资源数据全量拉取的网络重试。正式矩阵会并行起 5–11 个 LLM 子进程，每个子进程都要
+   * 拉 `/data/<version>/<lang>/all`（~2.7MB）；Cloudflare 连接在拥塞时会出现 10s connect
+   * timeout。旧实现一次失败即让整个 plan:author/reflect 子进程崩溃，白白消耗重试预算。
+   * 这里对网络错误/429/5xx 做有界指数退避（2s→4s→8s→12s→15s），4xx 立即返回不重试。
+   */
+  private async fetchSyncDataWithRetry(dataUrl: string, attempts = 6): Promise<Response> {
+    let lastError: unknown
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      try {
+        const response = await this.limitedFetch(dataUrl, FETCH_OPTION)
+        if (response.ok) return response
+        lastError = new Error(`assets data HTTP ${response.status}`)
+        if (response.status !== 429 && response.status < 500) return response
+      } catch (error) {
+        lastError = error
+      }
+      if (attempt < attempts - 1) {
+        const backoffMs = Math.min(2_000 * 2 ** attempt, 15_000)
+        console.warn(`[assets] 同步数据拉取失败（第 ${attempt + 1}/${attempts} 次），${backoffMs / 1000}s 后重试：${String(lastError).slice(0, 200)}`)
+        await new Promise((resolve) => setTimeout(resolve, backoffMs))
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError))
+  }
+
   private prepareSyncData() {
     return (this.preparedSyncData ??= (async () => {
       const dataUrl = `${this.options.apiEndpoint}/data/${this.options.version}/${this.options.language}/all`;
-      const { data } = (await this.limitedFetch(dataUrl, FETCH_OPTION).then(
+      const { data } = (await this.fetchSyncDataWithRetry(dataUrl).then(
         (r) => r.json(),
       )) as { data: AnyData[] };
       // Data
@@ -501,9 +527,23 @@ export class AssetsManager {
       .values()
       .filter((data: any) => data.category === "characters")
       .toArray() as CharacterRawData[];
+    /**
+     * `/data/<version>/<lang>/all` 会把行动牌和状态/召唤物一起标成 `category: "entities"`
+     * （两者共用同一批 `GCG_CARD_*` 类型）；只有按类别单独拉取的
+     * `/data/<version>/<lang>/action_cards` 才带 `category: "action_cards"`。
+     * 只认 `category` 会让走 `all` 的版本化 manager 得到空牌表，下游只能把每张牌当事件牌。
+     * 两种载荷的公共判别字段是 `shareId`：只有可分享的行动牌/角色带它，状态与召唤物没有；
+     * 角色不带 `GCG_CARD_*` 类型，因此不会被误收进行动牌。
+     */
     const actionCards = this.dataCacheSync
       .values()
-      .filter((data: any) => data.category === "action_cards")
+      .filter(
+        (data: any) =>
+          data.category === "action_cards" ||
+          (typeof data.type === "string" &&
+            data.type.startsWith("GCG_CARD_") &&
+            data.shareId != null),
+      )
       .toArray() as ActionCardRawData[];
     return getDeckData(characters, actionCards);
   }

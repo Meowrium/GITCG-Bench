@@ -44,6 +44,7 @@ import {
   shadowedEdgesOf,
   layoutMesh,
   ruleHitKey,
+  resolveRuleHit,
   edgeKey,
   ruleIdentity,
   thenKey,
@@ -57,6 +58,8 @@ import {
   findShadowedInOrder,
   sortLayerChain,
   decodeDeck,
+  compactCondBadge,
+  buildFlowModel,
   countBy,
   createFormatters,
   CLONE_COVERAGE_WARN,
@@ -97,6 +100,11 @@ import {
   readHarnessModel,
   modelSplitKeys,
   scanPlans,
+  scanV3,
+  isV3EvolutionRoot,
+  v3BattleRunDirs,
+  chanceSummaryOf,
+  isNewIterationArmLabel,
 } from "./build-manifest.mjs"
 // serve.mjs 的命名布局探针（异步版）：本脚本用它做**双实现一致性**交叉核对。
 // import 不会起监听（`IS_MAIN` 守卫），只取纯判据。
@@ -784,6 +792,47 @@ eq("countBy 聚合与排序", countBy([2, 1, 2, 2, 1]), [[2, 3], [1, 2]])
   }
 }
 
+// 2026-11 新形态：根锚 run 目录（`arm-<hex>/plan.side*.json` 直接挂在数据集根下）。
+// 这一类既没有命名布局目录，内容探针又故意不认 `plan.side*.json`——不专门识别就整集不可见。
+{
+  const rootsAudit = discoveryAudit()
+  const roots = rootsAudit.indexed.filter((d) => d.source === "roots").map((d) => d.name)
+  ok(
+    "发现审计：根锚 run 目录形态已识别（mixed-batch-*，source=roots）",
+    roots.includes("mixed-batch-drift-t38") && roots.includes("mixed-batch-smoke-t38"),
+    JSON.stringify(roots),
+  )
+  eq("probeLayout：根锚 run 目录形态 ⇒ battles", probeLayout(join(OUTPUT_DIR, "mixed-batch-drift-t38")), "battles")
+  // 单层手臂名的白名单只认三种形态，其余未知命名仍按原判据跳过（不猜）
+  const ds = scanPlans("rule-ablation-a2-20261109", ".")
+  ok("内容探针目录仍按 plans 扫描（rule-ablation-a2 收出树）", (ds?.trees?.length ?? 0) > 0, String(ds?.trees?.length ?? 0))
+}
+
+// B7-a 环境随机段的结构摘要（纯函数；页面徽章与 ⑦ 章节读它）
+{
+  const leaf = (id, source, extra = {}) => ({ kind: "leaf", id, leaf: { id, source, ...extra } })
+  const doc = {
+    version: "GamePlanV1",
+    chance: {
+      kind: "chance",
+      id: "root",
+      event: { kind: "diceRoll", model: "uniform-dice-types/1", version: 1 },
+      branches: [
+        { id: "hit", probability: 0.5, continuation: leaf("l1", "terminal", { terminalScoring: { win: 1, loss: -1, draw: 0 } }) },
+        { id: "miss", probability: 0.5, continuation: { kind: "decision", id: "d1", candidates: [{ id: "a", continuation: leaf("l2", "llmPrior", { prior: 0.3 }) }] } },
+      ],
+    },
+  }
+  const s = chanceSummaryOf(doc)
+  eq(
+    "chanceSummaryOf：节点/分支/叶子/深度/事件计数",
+    [s.nodes, s.chanceNodes, s.decisions, s.branches, s.leaves, s.maxDepth, s.events.join("/")],
+    [4, 1, 1, 2, 2, 2, "diceRoll"],
+  )
+  eq("chanceSummaryOf：叶子来源集合", s.leafSources.join("/"), "llmPrior/terminal")
+  eq("chanceSummaryOf：无 chance 段 ⇒ null（老计划逐字节不变）", chanceSummaryOf({ version: "GamePlanV1" }), null)
+}
+
 // plans 布局的文件名解析：各轮实验的命名漂移都要吃下
 {
   eq("parsePlanName：single.r2", parsePlanName("single.r2.json"), { layer: "single", label: null, gen: "r2", genExplicit: true })
@@ -940,7 +989,17 @@ const STATS_PATH = join(VIEWER_DIR, "pattern-stats.json")
     // ── 发现面自述（§2.4/§6）：索引把「哪些目录被发现了、为什么有的没进来」写成数据 ──
     const disc = manifest.discovery
     ok("manifest.discovery 存在（PlanTreeDiscoveryV1）", disc?.version === "PlanTreeDiscoveryV1", String(disc?.version))
-    eq("manifest：发现清单与建树清单等长（serve 的集合判据依赖这条）", disc?.indexed?.length, (manifest.datasets ?? []).length)
+    const dsIdSet = new Set((manifest.datasets ?? []).map((d) => d.id))
+    const discNameSet = new Set((disc?.indexed ?? []).map((d) => d.name))
+    const extraInDatasets = [...dsIdSet].filter((id) => !discNameSet.has(id))
+    const emptyIndexed = (disc?.indexed ?? []).filter((d) => !dsIdSet.has(d.name))
+    ok(
+      "manifest：建树清单均在发现清单内，未成集项均为空目录（0 棵有效树）",
+      Array.isArray(disc?.indexed) &&
+        extraInDatasets.length === 0 &&
+        emptyIndexed.every((d) => d.layout === "plans" && scanPlans(d.name, d.plansRoot ?? "plans") === null),
+      `extra=${JSON.stringify(extraInDatasets)} empty=${JSON.stringify(emptyIndexed.map((d) => d.name))}`,
+    )
     ok(
       "manifest.discovery：内容探针台账一致（unexpected / missing 皆空）",
       Array.isArray(disc?.unexpected) && disc.unexpected.length === 0 && (disc.missing ?? []).length === 0,
@@ -1770,17 +1829,35 @@ console.log("\n── manifest 与磁盘一致性 ──")
     //   route-a-gate-ab2-20260930 是 battles 布局，运行目录名就是卡组名 d0/d1/d7，
     //   于是它进了 gen 轴；plans/portfolios 布局的卡组名进的是 label）。
     // `budget`（L1 批次 2026-10-09/10 的臂名）已进 `ARM_TOKEN_RE`，故走 arm 分支。
-    const genForm = (g) => (/^r\d+$/.test(g) ? "rN" : ARM_ORDER.includes(g) ? "arm" : /^d\d+$/.test(g) ? "deck" : parseArm(g, 0)?.arm === g ? "arm" : null)
+    // 2026-11 另有两种「目录名就是手臂标签」的形态，判据唯一来源 =
+    // build-manifest 的 `isNewIterationArmLabel`：frozen rerun 的 e/v 与
+    // mixed-batch 的 arm-<hex>、rule-ablation 的 arm-<NN>-<slug>。
+    const genForm = (g) =>
+      /^r\d+$/.test(g)
+        ? "rN"
+        : /^g\d+·(?:c\d+|ne\d+r?\d*|me\d+|pub)$/.test(g)
+          ? "v3"
+          : ARM_ORDER.includes(g)
+            ? "arm"
+            : /^d\d+$/.test(g)
+              ? "deck"
+              : parseArm(g, 0)?.arm === g
+                ? "arm"
+                : isNewIterationArmLabel(g)
+                  ? "arm"
+                  : null
     const badGens = [...gensSeen].filter((g) => genForm(g) === null)
     ok(
-      `代际标签要么是 rN（锦标赛）/ 手臂名（实验 run）/ dN（battles 运行目录名）—— 实际 ${[...gensSeen].sort().join(",")}`,
+      `代际标签要么是 rN（锦标赛）/ gN·…（V3-Me 种群）/ 手臂名（实验 run）/ dN（battles 运行目录名）—— 实际 ${[...gensSeen].sort().join(",")}`,
       badGens.length === 0,
       `无法归类=${badGens.join(",")}`,
     )
-    // 收紧：dN 形式的代际只应出现在 battles 布局
+    // 收紧：dN 形式的代际只应出现在 battles 布局；gN·… 形式的代际只应出现在 v3 布局
     const deckGenBad = manifest.datasets.filter((d) => d.layout !== "battles" && (d.genOrder ?? []).some((g) => /^d\d+$/.test(g))).map((d) => d.id)
     ok("dN 形式的代际只出现在 battles 布局（plans/portfolios 的卡组名进 label）", deckGenBad.length === 0, deckGenBad.join(" "))
-    ok("每个数据集都声明了 genOrder", manifest.datasets.every((d) => Array.isArray(d.genOrder) && d.genOrder.length > 0))
+    const v3GenBad = manifest.datasets.filter((d) => d.layout !== "v3" && (d.genOrder ?? []).some((g) => /^g\d+·/.test(g))).map((d) => d.id)
+    ok("gN·… 形式的代际只出现在 v3 布局", v3GenBad.length === 0, v3GenBad.join(" "))
+    ok("每个数据集都声明了 genOrder", manifest.datasets.every((d) => Array.isArray(d.genOrder) && (d.trees.length === 0 || d.genOrder.length > 0)))
     ok("两种布局都被索引到", new Set(manifest.datasets.map((d) => d.layout)).size >= 2, manifest.datasets.map((d) => `${d.id}:${d.layout}`).join(" "))
     ok("名称表非空", Object.keys(names).length > 1000)
 
@@ -1809,6 +1886,7 @@ console.log("\n── manifest 与磁盘一致性 ──")
         if (!planCache.has(rel)) planCache.set(rel, JSON.parse(readFileSync(join(VIEWER_DIR, manifest.base, rel), "utf-8")))
         return planCache.get(rel)
       }
+      const byKey = new Map(ds.trees.map((t) => [t.key, t]))
       const byCtx = new Map()
       for (const t of ds.trees) {
         const k = `${t.model}|${t.unit}|${t.layer}|${t.label ?? ""}`
@@ -1817,25 +1895,28 @@ console.log("\n── manifest 与磁盘一致性 ──")
       }
       const order = ds.genOrder ?? []
       for (const t of ds.trees) {
-        // 「上一代」= 同一上下文里、genOrder 中位于本代之前且真实存在的那一代
-        const byGen = byCtx.get(`${t.model}|${t.unit}|${t.layer}|${t.label ?? ""}`)
-        const at = order.indexOf(t.gen)
-        let prevGen = null
-        for (let i = at - 1; i >= 0; i--) {
-          if (byGen.has(order[i])) {
-            prevGen = order[i]
-            break
+        // 「上一代」：V3 / V3-Me 树若带谱系父指针 `t.v3.diffBaseKey`，直接按真实父代对比；
+        // 并行种子 `g0·c*` 等无父代的 V3 树视作首代；其余沿同一上下文线性回找 genOrder 中上一代
+        let baseTree = t.v3?.diffBaseKey ? byKey.get(t.v3.diffBaseKey) ?? null : null
+        if (!baseTree && !t.v3?.kind) {
+          const byGen = byCtx.get(`${t.model}|${t.unit}|${t.layer}|${t.label ?? ""}`)
+          const at = order.indexOf(t.gen)
+          for (let i = at - 1; i >= 0; i--) {
+            if (byGen.has(order[i])) {
+              baseTree = byGen.get(order[i])
+              break
+            }
           }
         }
-        if (prevGen == null) {
+        if (baseTree == null) {
           csR0++
           if (t.changeSummary) csMismatch++
           continue
         }
-        const recomputed = diffPlans(readPlan(byGen.get(prevGen).relPath), readPlan(t.relPath))
+        const recomputed = diffPlans(readPlan(baseTree.relPath), readPlan(t.relPath))
         const cs = t.changeSummary
         csChecked++
-        const expect = { base: prevGen, added: recomputed.totals.added, removed: recomputed.totals.removed, modified: recomputed.totals.modified, priority: recomputed.totals.priority, reason: recomputed.totals.reason, same: recomputed.totals.same, changed: recomputed.totals.changed, openingChanged: recomputed.totals.openingChanged }
+        const expect = { base: baseTree.gen, added: recomputed.totals.added, removed: recomputed.totals.removed, modified: recomputed.totals.modified, priority: recomputed.totals.priority, reason: recomputed.totals.reason, same: recomputed.totals.same, changed: recomputed.totals.changed, openingChanged: recomputed.totals.openingChanged }
         const bad = !cs || Object.entries(expect).some(([k, v]) => cs[k] !== v)
         if (bad) {
           csMismatch++
@@ -1931,6 +2012,321 @@ console.log("\n── manifest 与磁盘一致性 ──")
         ok("iterate 逐臂读数非空", iterate.some((i) => Object.keys(i.perArm ?? {}).length > 0))
       }
     }
+  }
+}
+
+// ── V3 / V3-Me 演化管线适配（布局发现 · 扫描器 · 分层意图命中键） ───────────
+{
+  eq(
+    "ruleHitKey：无 layerPrefix 时保持旧 canonical 形态",
+    ruleHitKey({ scope: "global", priority: 10, intentId: "fork_liusu" }),
+    "intent:fork_liusu:global:10",
+  )
+  eq(
+    "ruleHitKey：带 layerPrefix 时拼出 V3 分层意图键",
+    ruleHitKey({ scope: "global", priority: 10, intentId: "fork_liusu", layerPrefix: "general:" }),
+    "general:intent:fork_liusu:global:10",
+  )
+  eq(
+    "ruleHitKey：script 步序分层键",
+    ruleHitKey({ scope: "script", priority: 2, intentId: "ramp", layerPrefix: "single:train:" }),
+    "single:train:intent:ramp:script:2",
+  )
+  const sampleHits = {
+    "general:intent:fork_liusu:global:10": 16,
+    "single:train:intent:cryo_pressure:global:11": 5,
+    "intent:legacy_intent:global:8": 3,
+    "global:60": 183,
+  }
+  eq(
+    "resolveRuleHit：General 分层意图命中",
+    resolveRuleHit(sampleHits, { scope: "global", priority: 10, intentId: "fork_liusu", layer: "general" }),
+    { key: "general:intent:fork_liusu:global:10", count: 16 },
+  )
+  eq(
+    "resolveRuleHit：Single 分层意图命中",
+    resolveRuleHit(sampleHits, { scope: "global", priority: 11, intentId: "cryo_pressure", layer: "single", label: "train" }),
+    { key: "single:train:intent:cryo_pressure:global:11", count: 5 },
+  )
+  eq(
+    "resolveRuleHit：旧无层前缀意图向后兼容",
+    resolveRuleHit(sampleHits, { scope: "global", priority: 8, intentId: "legacy_intent", layer: "general" }),
+    { key: "intent:legacy_intent:global:8", count: 3 },
+  )
+
+  const formalId = "v3-formal-multigen-crn32-20261206-153626"
+  const formalDir = join(OUTPUT_DIR, formalId)
+  if (existsSync(formalDir)) {
+    ok("isV3EvolutionRoot：识别多臂正式实验目录", isV3EvolutionRoot(formalDir))
+    eq("probeNamedLayout：V3 多臂目录 ⇒ v3", probeNamedLayout(formalDir), "v3")
+    eq("serveProbeRoot：V3 多臂目录 ⇒ v3", await serveProbeRoot(formalDir), "v3")
+    const ds = scanV3(formalId)
+    ok("scanV3：成功产出数据集", Boolean(ds) && ds.layout === "v3")
+    eq("scanV3：4 个演化臂齐备", ds.v3.arms.map((a) => a.arm), ["v3-mental", "v3-tool", "v3-me-mental", "v3-me-tool"])
+    ok("scanV3：所有 General 树均有 behaviorId", ds.trees.filter((t) => t.layer === "general").every((t) => Boolean(t.v3?.behaviorId)))
+    ok("scanV3：包含双 MetaInsight", ds.v3.arms.filter((a) => a.pipeline === "population").every((a) => (a.population?.metaInsights?.length ?? 0) >= 1))
+    ok("scanV3：包含后冻结 H 池 24 条轨迹与 6 组配对对比", (ds.v3.heldout?.rows?.length ?? 0) === 24 && (ds.v3.heldout?.comparisons?.length ?? 0) === 6)
+    ok("v3BattleRunDirs：定向扫描返回实战 run 目录", v3BattleRunDirs(formalDir).length > 200)
+  }
+  const singleId = "v3-active-single-20261205-105233"
+  const singleDir = join(OUTPUT_DIR, singleId)
+  if (existsSync(singleDir)) {
+    ok("isV3EvolutionRoot：识别单臂演化目录", isV3EvolutionRoot(singleDir))
+    eq("probeNamedLayout：V3 单臂目录 ⇒ v3", probeNamedLayout(singleDir), "v3")
+    eq("serveProbeRoot：V3 单臂目录 ⇒ v3", await serveProbeRoot(singleDir), "v3")
+  }
+}
+
+console.log("\n── 流程图纯函数（Plan A：compactCondBadge / buildFlowModel） ──")
+{
+  const mfNames = existsSync(join(VIEWER_DIR, "names.json"))
+    ? JSON.parse(readFileSync(join(VIEWER_DIR, "names.json"), "utf-8")).names
+    : { "1104": ["重云", "character"], "11042": ["重华叠霜", "skill"], "331102": ["粉碎之冰", "card"] }
+  const fmtFlow = createFormatters(mfNames)
+  const sampleBadgeFields = [
+    ["dice", { field: "dice.cryo+omni", op: ">=", value: 3 }, (b) => b.kind === "dice" && b.svg === "DiceCryo" && b.op === "≥" && b.valText === "3"],
+    ["hp", { field: "self.active.hp", op: "<=", value: 4 }, (b) => b.svg === "HealthIcon" && b.miniTag === "血量" && b.op === "≤" && b.valText === "4"],
+    ["energy", { field: "self.active.energy", op: ">=", value: 2 }, (b) => b.svg === "EnergyIconActive" && b.miniTag === "充能" && b.op === "≥" && b.valText === "2"],
+    ["card", { field: "hand.hasCard.331102", op: "==", value: true }, (b) => b.kind === "card" && b.cardId === 331102 && b.miniTag === "手牌" && b.valText === "✓"],
+    ["hand.count", { field: "hand.count", op: ">=", value: 4 }, (b) => b.svg === "CardCountHintBlue" && b.miniTag === "手牌" && b.op === "≥" && b.valText === "4"],
+    ["round", { field: "round", op: "==", value: 1 }, (b) => b.svg === "RoundTurnBlue" && b.miniTag === "回合" && b.valText === "1"],
+    ["threat", { field: "opp.threat.lethal", op: "==", value: true }, (b) => b.svg === "DamageIcon" && b.sideTag === "对手" && b.miniTag === "可斩杀" && b.valText === "✓"],
+    ["flag", { field: "plan.flag.burst_ready", op: "==", value: true }, (b) => b.svg === "TriggerIcon" && b.valText === "✓"],
+    [
+      "anyOf",
+      { anyOf: [{ field: "dice.cryo", op: ">=", value: 2 }, { field: "hand.hasCard.331102", op: "==", value: true }] },
+      (b) => b.kind === "anyof" && Array.isArray(b.members) && b.members.length === 2,
+    ],
+  ]
+  for (const [label, cond, pred] of sampleBadgeFields) {
+    const b = compactCondBadge(fmtFlow, cond)
+    ok(`compactCondBadge：${label} 图标化且无 unknown/undefined`, pred(b) && !/unknown|undefined/i.test(`${b.shortLabel}${b.valText}`), JSON.stringify(b))
+  }
+
+  // 无边 V2（合成夹具）⇒ intent-ladder
+  const ladderFm = buildFlowModel(fmtFlow, {
+    version: "GamePlanV2",
+    opening: {},
+    intents: [
+      { id: "a", kind: "setup", entry_priority: 100, entry_when: [], rules: [] },
+      { id: "b", kind: "burst", entry_priority: 500, entry_when: [], rules: [] },
+    ],
+    rules: [],
+  })
+  eq("buildFlowModel：无边意图网 ⇒ intent-ladder", ladderFm.mode, "intent-ladder")
+  eq("buildFlowModel：无边意图网按 entry_priority 降序", ladderFm.intents.map((i) => i.id), ["b", "a"])
+
+  // V3 正式树（实际含 next 边 ⇒ mesh-dag + 主干/尾部分组不丢规则 + opening.selectCard）
+  const v3SamplePath = join(OUTPUT_DIR, "v3-formal-multigen-crn32-20261206-153626", "out", "v3-mental", "r3", "proposal", "plans", "general.r3.json")
+  if (existsSync(v3SamplePath)) {
+    const p = JSON.parse(readFileSync(v3SamplePath, "utf-8"))
+    const fm = buildFlowModel(fmtFlow, p, { layer: "general", label: null })
+    eq("buildFlowModel：V3 正式树按是否含 next 边自动归类", fm.mode, fm.mesh.edges.length > 0 ? "mesh-dag" : "intent-ladder")
+    eq("buildFlowModel：意图按 entry_priority 降序排列", fm.intents.map((i) => i.entryPriority), [...fm.intents.map((i) => i.entryPriority)].sort((a, b) => b - a))
+    const tailCount = fm.global.tailGroups.reduce((s, g) => s + g.items.length, 0)
+    eq("buildFlowModel：主干 + 尾部折叠组覆盖全部全局规则（0 丢失）", fm.global.primaryRules.length + tailCount, (p.rules ?? []).length)
+    ok("buildFlowModel：支持读取 opening.selectCard", fm.opening.selectCard.length === (p.opening?.selectCard?.length ?? 0) && fm.opening.selectCard.length > 0)
+  }
+
+  // compactCondBadge：角色特定属性保留头像 + 属性 SVG
+  const chEnergy = compactCondBadge(fmtFlow, { field: "self.characters.1104.energy", op: "==", value: 0 })
+  ok("compactCondBadge：角色充能同时保留 cardId 与 svg", chEnergy.kind === "svg" && chEnergy.cardId === 1104 && chEnergy.svg === "EnergyIconEmpty", JSON.stringify(chEnergy))
+
+  // buildFlowModel：diffPlans 接入后的 removedGlobal 与 diffCounts
+  {
+    const baseP = { version: "GamePlanV1", opening: {}, rules: [{ priority: 10, when: [], then: { action_case: "declareEnd" } }] }
+    const curP = { version: "GamePlanV1", opening: {}, rules: [{ priority: 10, when: [{ field: "round", op: ">=", value: 2 }], then: { action_case: "elementalTuning" } }] }
+    const d = diffPlans(baseP, curP)
+    const fm = buildFlowModel(fmtFlow, curP, null, { diff: d })
+    ok("buildFlowModel：记录 removedGlobal 与 diffCounts", fm.removedGlobal.length === 1 && fm.diffCounts.added === 1 && fm.diffCounts.removed === 1, JSON.stringify(fm.diffCounts))
+  }
+
+  // V2 意图网（mesh-v2-p4-tournament-20260915 ⇒ mesh-dag）
+  const v2SamplePath = join(OUTPUT_DIR, "mesh-v2-p4-tournament-20260915", "plans", "deepseek-flash", "d0s1-v2", "single.r2.json")
+  if (existsSync(v2SamplePath)) {
+    const p = JSON.parse(readFileSync(v2SamplePath, "utf-8"))
+    const fm = buildFlowModel(fmtFlow, p, { layer: "single", label: null })
+    eq("buildFlowModel：V2 含显式转移边 ⇒ mesh-dag", fm.mode, "mesh-dag")
+    ok("buildFlowModel：V2 保留拓扑边", (fm.mesh?.edges?.length ?? 0) > 0)
+  }
+
+  // 脚本步序列（option-seq-stacked2-20260930）
+  const seqSamplePath = join(OUTPUT_DIR, "option-seq-stacked2-20260930", "plans", "d0.json")
+  if (existsSync(seqSamplePath)) {
+    const p = JSON.parse(readFileSync(seqSamplePath, "utf-8"))
+    const fm = buildFlowModel(fmtFlow, p, { layer: "single", label: "d0" })
+    ok("buildFlowModel：保留意图内 scriptSteps", fm.intents.some((i) => i.scriptSteps.length > 0))
+  }
+
+  // V1 线性回退（无 intents ⇒ linear）
+  const v1Fm = buildFlowModel(fmtFlow, { version: "GamePlanV1", opening: {}, rules: [{ priority: 10, when: [], then: { action_case: "declareEnd" } }] })
+  eq("buildFlowModel：V1 无 intents ⇒ linear", v1Fm.mode, "linear")
+}
+
+{
+  console.log("\n── V4 适配（谓词 / 直接臂发现 / LocalSearchV1 / 分桶重掷 / 手牌策略 / 阵亡补位 / 阶段意图） ──")
+  const mfNamesV4 = existsSync(join(VIEWER_DIR, "names.json"))
+    ? JSON.parse(readFileSync(join(VIEWER_DIR, "names.json"), "utf-8")).names
+    : { "1104": ["重云", "character"], "1407": ["雷泽", "character"], "322002": ["立本", "card"], "330002": ["磐岩盟契", "card"], "332006": ["立本", "card"], "312009": ["饰金之梦", "card"] }
+  const fmtV4 = createFormatters(mfNamesV4)
+
+  // 1) 六族 V4 战术可表达性谓词（FIELD_RULES + compactCondBadge）
+  const v4CondCases = [
+    ["endPhase.ifBothEndNow.opponent.active.projectedHp", "<=", 4],
+    ["endPhase.ifBothEndNow.opponent.active.projectedHpIsExact", "==", true],
+    ["endPhase.ifBothEndNow.self.supports.322002.willTrigger", "==", true],
+    ["self.nextActive.hp", "<=", 3],
+    ["opponent.nextActive.defId", "==", 1104],
+    ["opponent.nextActive.alive", "==", true],
+    ["self.active.frozen", "==", false],
+    ["opponent.characters.1104.canAct", "==", true],
+    ["opponent.characters.withAura.cryo.count", ">=", 2],
+  ]
+  for (const [field, op, value] of v4CondCases) {
+    const cond = { field, op, value }
+    const fRes = fmtV4.condition(cond)
+    const cRes = compactCondBadge(fmtV4, cond)
+    ok(`V4 FIELD_RULES 识别 ${field}`, fRes.cat !== "unknown" && !fRes.label.includes("未知字段"), JSON.stringify(fRes))
+    ok(`V4 compactCondBadge 识别 ${field}`, Boolean(cRes.cat) && cRes.cat !== "unknown", JSON.stringify(cRes))
+  }
+
+  // 2) 真实 V4 语料零 unknown 检查（v4-route-a-paid-light-repository-01 & -02）
+  const walkPlanConds = (plan) => {
+    const out = []
+    for (const r of plan.rules ?? []) out.push(...(r.when ?? []))
+    for (const ph of plan.phases ?? []) {
+      out.push(...(ph.when ?? []))
+      for (const r of ph.rules ?? []) out.push(...(r.when ?? []))
+    }
+    for (const it of plan.intents ?? []) {
+      for (const k of ["entryWhen", "successWhen", "failWhen", "interruptWhen"]) out.push(...(it[k] ?? []))
+      for (const e of it.next ?? []) out.push(...(e.condition ?? []))
+      for (const r of it.rules ?? []) out.push(...(r.when ?? []))
+    }
+    for (const k of ["chooseActive", "mulligan", "reroll"]) {
+      for (const r of plan.opening?.[k] ?? []) out.push(...(r.when ?? []))
+    }
+    for (const r of plan.onDefeatChooseActive ?? []) out.push(...(r.when ?? []))
+    for (const r of plan.selectCard ?? []) out.push(...(r.when ?? []))
+    for (const r of plan.budget?.perTurn ?? []) out.push(...(r.when ?? []))
+    if (Array.isArray(plan.localSearch?.when)) out.push(...plan.localSearch.when)
+    return out
+  }
+  for (const repoName of ["v4-route-a-paid-light-repository-01", "v4-route-a-paid-light-repository-02"]) {
+    const repoDir = join(OUTPUT_DIR, repoName)
+    if (!existsSync(repoDir)) continue
+    const probed = probeNamedLayout(repoDir)
+    const sProbed = await serveProbeRoot(repoDir)
+    eq(`直接臂 V4 布局双探针一致 (${repoName})`, [probed, sProbed], ["v3", "v3"])
+    ok(`isV3EvolutionRoot 识别直接臂 (${repoName})`, isV3EvolutionRoot(repoDir))
+    const dsV4 = scanV3(repoName)
+    const v4Trees = dsV4.trees.filter((t) => t.v3?.armVersion === "v4")
+    ok(`${repoName} 扫出 V4 臂决策树`, v4Trees.length > 0 && dsV4.v3.hasV4 === true, `v4Trees=${v4Trees.length}`)
+    ok(`${repoName} v3BattleRunDirs 非空`, v3BattleRunDirs(repoDir).length > 0)
+    if (repoName.endsWith("-02")) {
+      ok(`${repoName} 挂载 v4Analysis`, Boolean(dsV4.v3.v4Analysis), JSON.stringify(dsV4.v3.v4Analysis))
+    }
+    const unk = []
+    for (const t of v4Trees) {
+      const p = JSON.parse(readFileSync(join(OUTPUT_DIR, t.relPath), "utf-8"))
+      for (const c of walkPlanConds(p)) {
+        if (fmtV4.condition(c).cat === "unknown") unk.push(`${t.gen}:${c?.field}`)
+      }
+    }
+    eq(`${repoName} 全部 V4 树条件字段 0 unknown`, unk, [])
+  }
+
+  // 3) V4 collectDefIds 支持 V4 when 字段
+  const v4DefIds = collectDefIds({
+    version: "GamePlanV2",
+    opening: { chooseActive: [], mulligan: [], reroll: [] },
+    onDefeatChooseActive: [{ when: [{ field: "endPhase.ifBothEndNow.self.supports.322002.willTrigger", op: "==", value: true }], characterDefId: 1104 }],
+    rules: [{ priority: 1, when: [{ field: "self.characters.1407.hp", op: ">", value: 1 }], then: { action_case: "declareEnd" } }],
+  })
+  ok("collectDefIds 收集 V4 endPhase/defeatChooseActive defId", v4DefIds.has(322002) && v4DefIds.has(1104) && v4DefIds.has(1407))
+
+  // 4) local-search-scale-01 扫描、LocalSearchV1 摘要与 side0/side1 轨迹读数
+  if (existsSync(join(OUTPUT_DIR, "local-search-scale-01"))) {
+    const lsDs = scanPlans("local-search-scale-01", ".")
+    eq("local-search-scale-01 扫出 40 棵树（4 卡组×2 臂×5 轮）", lsDs.trees.length, 40)
+    eq("local-search-scale-01 代际折叠为 r0..r4", lsDs.generations, ["r0", "r1", "r2", "r3", "r4"])
+    const trtR4 = lsDs.trees.find((t) => t.unit === "decks/leilang/treatment" && t.gen === "r4")
+    ok("local-search-scale-01 treatment r4 summary 含 localSearch", Boolean(trtR4?.summary?.localSearch?.enabled))
+    const trtPlan = JSON.parse(readFileSync(join(OUTPUT_DIR, trtR4.relPath), "utf-8"))
+    const impSum = VIEWER_API.summarizeImportedPlan(trtPlan)
+    eq("summarizeImportedPlan 与 build-manifest V4 localSearchEnabled 口径一致", impSum.counts.localSearchEnabled, trtR4.summary.counts.localSearchEnabled)
+    const h2hSample = join(OUTPUT_DIR, "local-search-scale-01", "h2h", "batches", "r4", "leilang_vs_leilang")
+    if (existsSync(h2hSample)) {
+      const d0 = readTraceDigest(h2hSample, { cap: 4, side: 0 })
+      const d1 = readTraceDigest(h2hSample, { cap: 4, side: 1 })
+      ok("readTraceDigest side=0 读取 treatment localSearch 改写", (d0?.localSearch?.ran ?? 0) > 0 && (d0?.localSearch?.overrides?.length ?? 0) > 0, JSON.stringify(d0?.localSearch))
+      eq("readTraceDigest side=1 读取 control 侧 localSearch=0", d1?.localSearch?.ran ?? 0, 0)
+    }
+  }
+
+  // 5) 合成 V4 变更比较与流程图模型（onDefeatChooseActive / reroll.buckets / handPolicy / localSearch / phaseClass）
+  {
+    const baseV4 = {
+      version: "GamePlanV2",
+      opening: {
+        chooseActive: [{ when: [], characterDefId: 1104 }],
+        mulligan: [],
+        reroll: [{ when: [], keepElements: ["cryo"], minKeep: 2 }],
+      },
+      onDefeatChooseActive: [{ when: [], characterDefId: 1104, reason: "r0" }],
+      handPolicy: { protect: [{ cardDefId: 332006, reason: "保立本" }] },
+      localSearch: { enabled: true, triggers: ["pre_fallback"], maxDepth: 2, beamWidth: 3 },
+      intents: [{
+        id: "open",
+        kind: "setup",
+        phaseClass: "opening",
+        allowEarlyEndForInitiative: false,
+        entryPriority: 100,
+        entryWhen: [],
+        rules: [{ priority: 1, when: [], then: { action_case: "declareEnd" } }],
+      }],
+      rules: [{ priority: 1, when: [], then: { action_case: "declareEnd" } }],
+    }
+    const curV4 = {
+      version: "GamePlanV2",
+      opening: {
+        chooseActive: [{ when: [], characterDefId: 1104 }],
+        mulligan: [],
+        reroll: [{
+          when: [],
+          keepOmni: true,
+          intentIds: ["close"],
+          buckets: [{ kind: "element", element: "cryo", minCount: 3, priority: 1 }],
+        }],
+      },
+      onDefeatChooseActive: [{ when: [], characterDefId: 1407, reason: "r1" }],
+      handPolicy: {
+        protect: [{ cardDefId: 332006, reason: "保立本" }],
+        latePlayMaxRound: [{ cardDefId: 330002, lastRound: 2, reason: "早开" }],
+      },
+      localSearch: { enabled: true, triggers: ["pre_fallback", "after_rule_match"], maxDepth: 3, beamWidth: 4 },
+      intents: [{
+        id: "open",
+        kind: "setup",
+        phaseClass: "convert",
+        allowEarlyEndForInitiative: true,
+        entryPriority: 100,
+        entryWhen: [],
+        handPolicy: { preferDiscard: [{ cardDefId: 312009, priority: 1, reason: "弃" }] },
+        rules: [{ priority: 1, when: [], then: { action_case: "declareEnd" } }],
+      }],
+      rules: [{ priority: 1, when: [], then: { action_case: "declareEnd" } }],
+    }
+    const dV4 = diffPlans(baseV4, curV4)
+    ok("diffPlans 捕获 onDefeatChooseActive 与 reroll.buckets 变动", dV4.totals.openingChanged >= 2, JSON.stringify(dV4.opening))
+    const hpSec = dV4.sections.find((s) => s.key === "handPolicy")
+    const lsSec = dV4.sections.find((s) => s.key === "localSearch")
+    ok("diffPlans 生成 handPolicy / localSearch 段差异", Boolean(hpSec?.counts?.added) && Boolean(lsSec?.counts?.modified), JSON.stringify({ hpSec: hpSec?.counts, lsSec: lsSec?.counts }))
+    const openChg = dV4.mesh?.changed?.find((c) => c.cur.id === "open")
+    const chgKeys = (openChg?.fields ?? []).map((f) => f.key)
+    ok("diffMeshes 捕获 phaseClass / allowEarlyEndForInitiative / handPolicy", chgKeys.includes("phaseClass") && chgKeys.includes("allowEarlyEndForInitiative") && chgKeys.includes("handPolicy"), JSON.stringify(chgKeys))
+    const fmV4 = buildFlowModel(fmtV4, curV4, null, { diff: dV4 })
+    ok("buildFlowModel 暴露 V4 字段与阶段类别", fmV4.v4.defeatChooseActiveCount === 1 && fmV4.v4.localSearchEnabled && fmV4.v4.hasPhaseClass && fmV4.intents[0].phaseClass === "convert")
   }
 }
 

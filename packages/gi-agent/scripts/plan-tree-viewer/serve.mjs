@@ -127,13 +127,58 @@ function send(res, status, body, type = "text/plain; charset=utf-8") {
  *
  * 返回 `{ layout, id }`；不是命名布局返回 null。
  */
+/**
+ * O(1) 异步判定 V3 / V3-Me / V4 演化管线根（与 build-manifest.mjs 的 `isV3EvolutionRoot` 逐目录一致）。
+ */
+async function isV3Root(dir) {
+  const isArmDir = (d) =>
+    existsSync(join(d, "training-summary.json")) &&
+    (existsSync(join(d, "g0", "proposal")) || existsSync(join(d, "author", "plans")))
+  const outDir = join(dir, "out")
+  if (existsSync(outDir)) {
+    const hasArmMarkers = (d) =>
+      existsSync(join(d, "training-summary.json")) ||
+      existsSync(join(d, "author", "plans")) ||
+      existsSync(join(d, "g0", "proposal")) ||
+      existsSync(join(d, "inputs", "manifest.json"))
+    if (existsSync(join(dir, "comparison.json"))) {
+      let entries = []
+      try {
+        entries = await readdir(outDir, { withFileTypes: true })
+      } catch {
+        entries = []
+      }
+      for (const e of entries) {
+        if (e.isDirectory() && hasArmMarkers(join(outDir, e.name))) return true
+      }
+    }
+    if (isArmDir(outDir)) return true
+  }
+  let topEntries = []
+  try {
+    topEntries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    topEntries = []
+  }
+  for (const e of topEntries) {
+    if (!e.isDirectory() || e.name.startsWith("_")) continue
+    if (isArmDir(join(dir, e.name))) return true
+  }
+  return false
+}
+
 export async function probeRoot(dir) {
   for (const [sub, layout] of [
     ["portfolios", "portfolios"],
     ["plans", "plans"],
+    ["out", "v3"],
     ["battles", "battles"],
     ["batches", "battles"],
   ]) {
+    if (layout === "v3") {
+      if (await isV3Root(dir)) return "v3"
+      continue
+    }
     if (!existsSync(join(dir, sub))) continue
     if (layout === "battles" && (await listBattlePlans(dir)).length === 0) continue
     return layout
@@ -170,26 +215,39 @@ export async function listDatasetRoots() {
     }
   }
   out.sort((a, b) => a.id.localeCompare(b.id))
-  // 内容探针形态的数据集：id / plansRoot 取自索引自述（serve 不重算内容探针）
-  for (const d of await contentProbeRoots()) {
+  // 两类「非命名布局」数据集：内容探针（裸树 ⇒ plans，根锚 = 数据集目录）与根锚 run 目录
+  // （`arm-<hex>/plan.side*.json` ⇒ battles，2026-11 新形态）。两者的判据都只有一份实现
+  // （build-manifest 的 `contentProbePlanDoc` / `rootRunProbe`），serve 只消费索引自述。
+  for (const d of await manifestRoots()) {
     if (!out.some((x) => x.id === d.id)) {
-      out.push({ id: d.id, dir: join(ROOT, d.id), layout: "plans", plansRoot: d.plansRoot, source: "content" })
+      out.push({ id: d.id, dir: join(ROOT, d.id), layout: d.layout, plansRoot: d.plansRoot, source: d.source })
     }
   }
   return out.sort((a, b) => a.id.localeCompare(b.id))
 }
 
 /**
- * 索引自述里的**内容探针**数据集（`discovery.indexed[]` 里 `source === "content"`）。
- * 索引还没有 `discovery` 段（旧索引）时返回空表——`indexStale()` 会先判「旧索引」并要求重建。
+ * 索引自述里的**非命名布局**数据集（`discovery.indexed[]` 里 `source` 为 `content`
+ * 或 `roots`）。索引还没有 `discovery` 段（旧索引）时返回空表——
+ * `indexStale()` 会先判「旧索引」并要求重建。
  */
-export async function contentProbeRoots() {
+export async function manifestRoots() {
   const manifest = await readManifest()
   const idx = manifest?.discovery?.indexed
   if (!Array.isArray(idx)) return []
   return idx
-    .filter((d) => d && d.source === "content" && typeof d.name === "string")
-    .map((d) => ({ id: d.name, plansRoot: d.plansRoot ?? "plans" }))
+    .filter((d) => d && (d.source === "content" || d.source === "roots") && typeof d.name === "string")
+    .map((d) => ({
+      id: d.name,
+      source: d.source,
+      layout: d.layout ?? (d.source === "content" ? "plans" : "battles"),
+      plansRoot: d.plansRoot ?? "plans",
+    }))
+}
+
+/** 兼容旧调用方（smoke 早期版本 / 外部脚本）：只取内容探针那一类 */
+export async function contentProbeRoots() {
+  return (await manifestRoots()).filter((d) => d.source === "content")
 }
 
 async function readManifest() {
@@ -274,8 +332,8 @@ const BATTLE_ROOT_SKIP = new Set([
   "node_modules",
 ])
 
-/** 目录里（≤3 层）是否有含 plan.side*.json 的 run 目录；命中即剪枝 */
-async function hasRunDir(dir, maxDepth = 3, depth = 0) {
+/** 目录里（≤4 层）是否有含 plan.side*.json 的 run 目录；命中即剪枝（跳过 game-*） */
+async function hasRunDir(dir, maxDepth = 4, depth = 0) {
   if (depth > maxDepth) return false
   let entries
   try {
@@ -285,7 +343,7 @@ async function hasRunDir(dir, maxDepth = 3, depth = 0) {
   }
   if (entries.some((e) => e.isFile() && /^plan\.side\d+\.json$/.test(e.name))) return true
   for (const e of entries) {
-    if (e.isDirectory() && (await hasRunDir(join(dir, e.name), maxDepth, depth + 1))) return true
+    if (e.isDirectory() && !e.name.startsWith("game-") && (await hasRunDir(join(dir, e.name), maxDepth, depth + 1))) return true
   }
   return false
 }
@@ -338,11 +396,18 @@ async function listPlanFiles(plansDir, maxDepth = 4, { rootAnchored = false } = 
 }
 
 /**
- * 产物侧最新 mtime。这是保鲜判定的**唯一** I/O 大头，故带 5s 记忆：
- * 页面每 15s 轮询一次 manifest.json，浏览器刷新/多标签页会叠成一串请求，
- * 每次都重新走一遍目录树既慢又没意义（5s 内的产物变化下一轮就会看到）。
+ * 产物侧最新 mtime。这是保鲜判定的唯一 I/O 大头，故带记忆（默认 5 分钟）。
+ *
+ * 为什么 TTL 从 5 秒提到 5 分钟（2026-11）：语料里有 29,872 份 `plan.side*.json`、
+ * 十几万个文件（`tournament-v40-flash-r4-20261105` 一个数据集就 13,700 个 run），
+ * 一次全树遍历在这台机械盘上超过 2 分钟。保鲜判定默认每 60 秒跑一轮，
+ * 5 秒的缓存等于让磁盘持续满负荷、状态长期停在 `checking: true`。
+ *
+ * 代价是「新产物出现」最多晚 5 分钟被自动发现；要看最新一批，点页面上的刷新或重启服务
+ * 即可（`manifest.json` 请求本身不阻塞）。需要更快发现就把这个值调小：
+ * `PLAN_VIEWER_MTIME_TTL_MS`。
  */
-const MTIME_TTL_MS = 5000
+const MTIME_TTL_MS = Number(process.env.PLAN_VIEWER_MTIME_TTL_MS ?? 300000)
 let mtimeCache = { at: 0, value: 0 }
 async function newestArtifactMtime() {
   const now = Date.now()
@@ -365,6 +430,38 @@ async function walkNewestArtifactMtime() {
   }
   for (const ds of await listDatasetRoots()) {
     const dsDir = ds.dir
+    if (ds.layout === "v3") {
+      await touch(join(dsDir, "comparison.json"))
+      await touch(join(dsDir, "result-summary.json"))
+      await touch(join(dsDir, "analysis", "postfreeze-trajectory.json"))
+      const outDir = join(dsDir, "out")
+      const armBase = existsSync(outDir) ? outDir : dsDir
+      await touch(join(armBase, "training-summary.json"))
+      let outEntries = []
+      try {
+        outEntries = await readdir(armBase, { withFileTypes: true })
+      } catch {
+        outEntries = []
+      }
+      for (const e of outEntries) {
+        if (!e.isDirectory()) continue
+        if (/^checkpoint-(r|g)\d+\.json$/.test(e.name)) continue
+        await touch(join(armBase, e.name, "training-summary.json"))
+        let armFiles = []
+        try {
+          armFiles = await readdir(join(armBase, e.name), { withFileTypes: true })
+        } catch {
+          armFiles = []
+        }
+        for (const f of armFiles) {
+          if (f.isFile() && /^checkpoint-(r|g)\d+\.json$/.test(f.name)) await touch(join(armBase, e.name, f.name))
+        }
+      }
+      for (const f of outEntries) {
+        if (f.isFile() && /^checkpoint-(r|g)\d+\.json$/.test(f.name)) await touch(join(armBase, f.name))
+      }
+      continue
+    }
     // plans 布局：递归摸一遍 mtime 即可（图标资产的重建由 manifest mtime 触发）。
     // 内容探针形态（plansRoot === "."）的根就是数据集目录本身，走剪枝版遍历。
     const plansDir = ds.plansRoot === "." ? dsDir : join(dsDir, "plans")
@@ -429,7 +526,7 @@ async function indexStale() {
   } catch {
     return "索引不可读"
   }
-  const datasets = await listDatasets()
+  const datasets = (await listDatasets()).sort()
   let manifest
   try {
     manifest = JSON.parse(await readFile(MANIFEST_FILE, "utf-8"))
@@ -498,6 +595,34 @@ async function indexStale() {
   return null
 }
 
+/**
+ * 重建的**硬超时**。没有它，一次卡住的 rebuild 会让 `indexRebuild.rebuilding` 永远为 true：
+ * 子进程不退出 ⇒ promise 不 resolve ⇒ 保鲜调度永远复用它，页面永远拿到旧索引，
+ * 而且日志里只有「重建索引…」一行、没有下文（现场：2026-11 新加的巨型锦标赛数据集
+ * 在冷缓存 + 杀软首扫下跑了 30 分钟以上）。
+ *
+ * 默认 30 分钟：本机一次全量重建（89 个数据集 / 约 4850 棵树，2026-11-10 实测）约 19 分钟，
+ * 15 分钟会让每次自动重建都被误杀。产物树更大时用环境变量放宽。
+ *
+ * 超时后**杀整棵进程树**（build-manifest 会 spawnSync gnx 跑统计/台账，只杀父进程会留下
+ * 孙进程继续占用磁盘），并把这个失败写进 `index-status.json`，让页面与日志都能看到原因。
+ */
+const REBUILD_TIMEOUT_MS = Number(process.env.PLAN_VIEWER_REBUILD_TIMEOUT_MS ?? 30 * 60 * 1000)
+
+/** 杀掉子进程及其子孙（Windows 用 taskkill /T，POSIX 用 SIGKILL） */
+function killProcessTree(child) {
+  if (!child?.pid) return
+  try {
+    if (process.platform === "win32") {
+      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true })
+    } else {
+      child.kill("SIGKILL")
+    }
+  } catch {
+    /* 进程可能已经退出；忽略 */
+  }
+}
+
 let rebuildInFlight = null
 function rebuildIndex(reason) {
   if (rebuildInFlight) return rebuildInFlight
@@ -506,10 +631,25 @@ function rebuildIndex(reason) {
   rebuildInFlight = new Promise((res) => {
     const p = spawn(process.execPath, [BUILD_SCRIPT, "--root", ROOT], { stdio: ["ignore", "pipe", "pipe"] })
     let out = ""
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      console.error(`[plan-tree-viewer] 索引重建超过 ${Math.round(REBUILD_TIMEOUT_MS / 1000)}s，杀掉进程树并放弃这一轮`)
+      killProcessTree(p)
+    }, REBUILD_TIMEOUT_MS)
+    if (timer.unref) timer.unref()
     p.stdout.on("data", (d) => (out += d))
     p.stderr.on("data", (d) => (out += d))
-    p.on("close", (code) => {
+    p.on("error", (err) => {
+      clearTimeout(timer)
       rebuildInFlight = null
+      console.error(`[plan-tree-viewer] 索引重建无法启动：${err?.message ?? err}`)
+      res(false)
+    })
+    p.on("close", (code) => {
+      clearTimeout(timer)
+      rebuildInFlight = null
+      const tail = out.trim().split("\n").slice(-6).join("\n")
       if (code === 0) {
         const n = out.match(/·\s*(\d+)\s*棵树/g)?.reduce((a, m) => a + Number(m.replace(/\D/g, "")), 0)
         console.log(`[plan-tree-viewer] 索引已重建（${Date.now() - t0}ms${n ? `，共 ${n} 棵树` : ""}）`)
@@ -517,8 +657,12 @@ function rebuildIndex(reason) {
         if (statsLine) console.log(statsLine.trim())
         const ledgerLine = out.split("\n").find((l) => l.includes("脚本台账"))
         if (ledgerLine) console.log(ledgerLine.trim())
+        indexRebuildError = null
       } else {
-        console.error(`[plan-tree-viewer] 索引重建失败（exit ${code}）：\n${out.trim()}`)
+        indexRebuildError = timedOut
+          ? `重建超时（>${Math.round(REBUILD_TIMEOUT_MS / 1000)}s，已杀进程树）。产物树过大或首扫过慢时属预期：调大 PLAN_VIEWER_REBUILD_TIMEOUT_MS，或先把 datasets.config.json 的 exclude 补上。`
+          : `重建失败（exit ${code}）`
+        console.error(`[plan-tree-viewer] 索引重建失败（exit ${code}）：\n${tail}`)
       }
       res(code === 0)
     })
@@ -541,6 +685,8 @@ const INDEX_CHECK_MIN_INTERVAL_MS = Number(process.env.PLAN_VIEWER_INDEX_TTL_MS 
 let lastIndexCheckAt = 0
 let indexCheckInFlight = null
 let indexRebuild = { rebuilding: false, reason: null, startedAt: 0, finishedAt: 0, ok: null }
+/** 上一轮重建/保鲜的失败原因（成功即清空）。页面与 `/index-status.json` 直接读它。 */
+let indexRebuildError = null
 
 /** 前端轮询用的保鲜状态（纯内存，零 I/O） */
 function indexStatus() {
@@ -552,6 +698,8 @@ function indexStatus() {
     startedAt: indexRebuild.startedAt,
     finishedAt: indexRebuild.finishedAt,
     ok: indexRebuild.ok,
+    error: indexRebuildError,
+    timeoutMs: REBUILD_TIMEOUT_MS,
     minIntervalMs: INDEX_CHECK_MIN_INTERVAL_MS,
   }
 }
@@ -576,6 +724,7 @@ function ensureFreshIndex({ force = false } = {}) {
       return reason
     } catch (err) {
       console.error("[plan-tree-viewer] 索引保鲜失败：" + (err?.message ?? err))
+      indexRebuildError = `保鲜判定/重建异常：${err?.message ?? err}`
       indexRebuild = { ...indexRebuild, rebuilding: false }
       return null
     } finally {

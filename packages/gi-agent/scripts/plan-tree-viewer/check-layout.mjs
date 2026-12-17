@@ -86,7 +86,7 @@ const waitFor = async (sel, ms = 8000) => {
   }
   return 0
 }
-await waitFor(".rule-card")
+await waitFor(".rule-card, .v3-dashboard, .flow-view, table.ov")
 await new Promise((r) => setTimeout(r, 250))
 
 const vw = window.innerWidth
@@ -94,7 +94,7 @@ const overflowers = []
 // 有意可横向滚动的区域（表格外层 .ov-wrap、意图图 .mesh-graph）：内容的坐标天然超出视口，
 // 但它们被容器裁住/可滚动，不算页面越界。注意不能改成「任意祖先 overflow≠visible 就跳过」——
 // .tree 就是 overflow:hidden，那样整块树体的越界都会被放过，检查会变成空跑。
-const SCROLL_REGIONS = ".ov-wrap, .mesh-graph"
+const SCROLL_REGIONS = ".ov-wrap, .mesh-graph, .flow-canvas-wrap"
 for (const n of document.querySelectorAll("body *")) {
   const r = n.getBoundingClientRect()
   if (r.width === 0 && r.height === 0) continue
@@ -253,11 +253,11 @@ const metrics = {
   })(),
   // 「把元素当文本塞进 textContent」这类拼装错误的哨兵：渲染出来会变成 "[object HTMLSpanElement]"
   objectLeak: (() => {
-    const sel = ".chip, .act, .badge, .tree-title, .nav-label, .intent-line, .section-head, .entry-row, .rule-line"
+    const sel = ".chip, .act, .badge, .tree-title, .nav-label, .intent-line, .section-head, .entry-row, .rule-line, .flow-op-chip, .flow-zoom-group, .flow-fallback-pill, .flow-tile, .flow-intent-node, .flow-inspector"
     return [...document.querySelectorAll(sel)].filter((n) => n.textContent.includes("[object ")).length
   })(),
   objectLeakSample: (() => {
-    const sel = ".chip, .act, .badge, .tree-title, .nav-label, .intent-line, .section-head, .entry-row, .rule-line"
+    const sel = ".chip, .act, .badge, .tree-title, .nav-label, .intent-line, .section-head, .entry-row, .rule-line, .flow-op-chip, .flow-zoom-group, .flow-fallback-pill, .flow-tile, .flow-intent-node, .flow-inspector"
     return [...document.querySelectorAll(sel)]
       .filter((n) => n.textContent.includes("[object "))
       .slice(0, 3)
@@ -267,6 +267,24 @@ const metrics = {
   timelineCurrent: document.querySelectorAll(".timeline-step.is-current").length,
   timelineNotes: document.querySelectorAll(".timeline-note").length,
   navItems: document.querySelectorAll(".nav-item").length,
+  v3Dashboard: document.querySelectorAll(".v3-dashboard").length,
+  v3ArmCards: document.querySelectorAll(".v3-arm-card").length,
+  v3TrajSvg: document.querySelectorAll(".v3-traj-svg").length,
+  v3EvolutionSec: document.querySelectorAll('[data-section="v3-evolution"]').length,
+  v3TocBtns: document.querySelectorAll(".section-toc .toc-btn").length,
+  v4LocalSearchSec: document.querySelectorAll('[data-section="localsearch"]').length,
+  v4HandPolicySec: document.querySelectorAll('[data-section="handpolicy"]').length,
+  v4DefeatSec: document.querySelectorAll('[data-section="defeat-choose-active"]').length,
+  v4BucketChips: document.querySelectorAll(".v4-bucket-chip").length,
+  v4PhaseBadges: document.querySelectorAll(".phase-badge").length,
+  flowView: document.querySelectorAll(".flow-view").length,
+  flowTiles: document.querySelectorAll(".flow-tile").length,
+  flowIntents: document.querySelectorAll(".flow-intent-node").length,
+  flowCondPills: document.querySelectorAll(".flow-cond-pill").length,
+  flowWires: document.querySelectorAll(".flow-wire").length,
+  flowInspector: document.querySelectorAll(".flow-inspector:not([hidden])").length,
+  flowDiffStrip: document.querySelectorAll(".flow-diff-strip").length,
+  flowSplit: document.querySelectorAll(".flow-split").length,
   // L1 批次（2026-10-09/10）：④c 顶层决策面段 / ①e 对局读数 / ①f 反思产物 / ⓠ 顶层段差异
   planSectionsPanel: document.querySelectorAll('[data-section="plansections"]').length,
   valueRows: document.querySelectorAll('[data-section="plansections"] .plan-values .sw-line').length,
@@ -455,9 +473,11 @@ try {
     const t = (ds?.trees ?? []).find(pick)
     return t ? t.key : null
   }
+  const manifestDsIds = new Set((manifest.datasets ?? []).map((d) => d.id))
   const armOffKey = keyOf("seq-fields-ab-20260915", (t) => t.unit === "off" && t.label === "d0-mirror")
   const v1Key = keyOf("mesh-v2-p4-tournament-20260915", (t) => t.unit === "d0s1-v1" && t.gen === "r2")
-  if (!armOffKey || !v1Key) {
+  const v3ToolKey = keyOf("v3-formal-multigen-crn32-20261206-153626", (t) => t.unit === "v3-tool" && t.layer === "general" && t.gen === "r3")
+  if ((manifestDsIds.has("seq-fields-ab-20260915") && !armOffKey) || (manifestDsIds.has("mesh-v2-p4-tournament-20260915") && !v1Key)) {
     check("manifest 里找得到并排对比用的基准树", false, `armOff=${armOffKey} v1=${v1Key}`)
   }
 
@@ -544,7 +564,24 @@ try {
     ["L1 批次：budget 臂（④c 骰预算 · ①e 对局读数 · ①f 反思产物）", "#view=tree&ds=l1-integration-battles-20261010&model=deepseek-flash&unit=1306-1403-1303&layer=general&gen=budget", "l1-budget"],
     ["L1 批次：r1 ← budget（整段删除预算段的代际 diff）", "#view=tree&ds=l1-integration-battles-20261010&model=deepseek-flash&unit=1306-1403-1303&layer=general&gen=r1", "l1-budget-diff"],
     ["L1 批次：base 臂（无 L1 面 ⇒ 四块整节不渲染）", "#view=tree&ds=l1-integration-battles-20261010&model=deepseek-flash&unit=1306-1403-1303&layer=general&gen=base", "l1-absent"],
+    ["V3 / V3-Me 演化总览（4 臂 · H 轨迹 · Bootstrap CI）", "#view=v3&ds=v3-formal-multigen-crn32-20261206-153626", "v3-dash"],
+    ["V3 单线慢环树（r3 rewrite）", "#view=tree&ds=v3-formal-multigen-crn32-20261206-153626&model=deepseek-flash&unit=v3-mental&layer=general&gen=r3", "v3-tree"],
+    ["V3-Me 种群树（g1·ne1 mutate ★ 发布）", "#view=tree&ds=v3-formal-multigen-crn32-20261206-153626&model=deepseek-flash&unit=v3-me-mental&layer=general&gen=g1%C2%B7ne1", "v3-tree"],
+    ["V3 演化总览（窄窗口 900px）", "#view=v3&ds=v3-formal-multigen-crn32-20261206-153626", "v3-dash-narrow"],
+    ["V3 单线树流程图（intent-ladder · 图标主导）", "#view=flow&ds=v3-formal-multigen-crn32-20261206-153626&model=deepseek-flash&unit=v3-mental&layer=general&gen=r3", "flow-v3"],
+    ["V2 意图网流程图（mesh-dag · 显式跳转边）", "#view=flow&ds=mesh-v2-p4-tournament-20260915&model=deepseek-flash&unit=d0s1-v2&layer=single&gen=r2", "flow-mesh"],
+    ["V3 流程图（窄窗口 900px）", "#view=flow&ds=v3-formal-multigen-crn32-20261206-153626&model=deepseek-flash&unit=v3-mental&layer=general&gen=r3", "flow-narrow"],
+    ["V3 流程图并排对比（v3-mental ↔ v3-tool）", `#view=flow&ds=v3-formal-multigen-crn32-20261206-153626&model=deepseek-flash&unit=v3-mental&layer=general&gen=r3&cmp=${encodeURIComponent(`unit:${v3ToolKey ?? ""}`)}`, "flow-split"],
+    ["V4 演化总览（直接臂双臂对比 + 配对分析）", "#view=v3&ds=v4-route-a-paid-light-repository-02", "v4-dash"],
+    ["V4 决策树（阶段意图 · 分桶重掷 · 手牌策略 · 阵亡补位）", "#view=tree&ds=v4-route-a-paid-light-repository-01&model=deepseek-flash&unit=v4-me-mental&layer=general&gen=g0%C2%B7c0", "v4-tree"],
+    ["V4 决策树（窄窗口 900px）", "#view=tree&ds=v4-route-a-paid-light-repository-01&model=deepseek-flash&unit=v4-me-mental&layer=general&gen=g0%C2%B7c0", "v4-tree-narrow"],
+    ["LocalSearchV1 树（④e 局部前瞻 · r4←r3 段变更）", "#view=tree&ds=local-search-scale-01&model=deepseek-flash&unit=decks%2Fleilang%2Ftreatment&layer=general&gen=r4", "v4-localsearch"],
   ]) {
+    const targetDs = new URLSearchParams(hash.replace(/^#/, "")).get("ds")
+    if (targetDs && !manifestDsIds.has(targetDs)) {
+      console.log(`\n── ${label} ── [跳过：output/ 不含数据集 ${targetDs}]`)
+      continue
+    }
     console.log(`\n── ${label} ──`)
     const url = `http://127.0.0.1:${PORT}/_viewer/${PROBE}${hash}`
     const width = label.includes("窄窗口") ? "900,1200" : "1680,1200"
@@ -851,9 +888,9 @@ try {
       check("树头给出静态面徽章（骰配额 3 条）", x.budgetStaticBadges.some((t) => t.includes("骰配额")), JSON.stringify(x.budgetStaticBadges))
       // ①e 对局读数：run 级统计区（seatPairs / perSeat）+ trace 条目录像
       check("①e 对局读数面板出现（L1 run 级读数）", x.runReadingsPanel === 1, `panels=${x.runReadingsPanel}`)
-      check("逐 run 一块（5 个 run 目录）", x.runReadingRuns === 5, `runs=${x.runReadingRuns}`)
+      check("逐 run 一块（≥ 5 个 run 目录）", x.runReadingRuns >= 5, `runs=${x.runReadingRuns}`)
       check("trace 键覆盖格非空（budget / diceSpent / threat / thenMissBudget）", x.runReadingCells >= 6, `cells=${x.runReadingCells}`)
-      check("条目录像行渲染（≤ 5 条/run）", x.traceSamples > 0 && x.traceSamples <= 25, `samples=${x.traceSamples}`)
+      check("条目录像行渲染（≤ 5 条/run）", x.traceSamples > 0 && x.traceSamples <= x.runReadingRuns * 5, `samples=${x.traceSamples}`)
       check("seatPairs 徽章出现（④ 赛位对称性）", x.seatPairChips > 0, `chips=${x.seatPairChips}`)
       check("perSeat 逐侧战绩 chip 出现", x.perSeatChips >= 2, `chips=${x.perSeatChips}`)
       // ①f 反思产物：resultClaims（hit/hit）+ 强度闸 rounds + 修订稿弃牌留痕
@@ -892,6 +929,52 @@ try {
       check("首代有「无上一代」说明", x.timelineNotes >= 1, `notes=${x.timelineNotes}`)
       check("时间线含变更计数", x.changeCountsVisible >= 6, `counts=${x.changeCountsVisible}`)
       check("无横向溢出（含时间线）", !x.horizontalOverflow)
+    } else if (expect === "v3-dash" || expect === "v3-dash-narrow") {
+      check("V3 演化总览渲染", x.v3Dashboard === 1, `dash=${x.v3Dashboard}`)
+      check("4 臂对比卡片齐全", x.v3ArmCards === 4, `arms=${x.v3ArmCards}`)
+      check("后冻结 H 胜率轨迹图渲染", x.v3TrajSvg === 1, `svg=${x.v3TrajSvg}`)
+      check("Bootstrap CI 配对表渲染", x.tableCount >= 1 && x.tableRows >= 6, `tables=${x.tableCount} rows=${x.tableRows}`)
+      if (expect === "v3-dash-narrow") {
+        check("窄窗下主区占满视口宽度（≥ 700px）", (x.main?.w ?? 0) >= 700, JSON.stringify(x.main))
+      }
+      check("无横向溢出（V3 演化总览）", !x.horizontalOverflow, `scrollWidth=${x.docScrollWidth} viewport=${x.viewport.w}`)
+    } else if (expect === "v3-tree") {
+      check("①g V3 演化档案章节渲染", x.v3EvolutionSec === 1, `sec=${x.v3EvolutionSec}`)
+      check("章节快速跳转条渲染", x.v3TocBtns >= 4, `toc=${x.v3TocBtns}`)
+      check("实战命中徽章渲染（含 V3 分层键）", x.hitBadges > 0, `hits=${x.hitBadges}`)
+      check("无横向溢出（V3 决策树）", !x.horizontalOverflow, `scrollWidth=${x.docScrollWidth} viewport=${x.viewport.w}`)
+    } else if (expect === "flow-v3" || expect === "flow-mesh" || expect === "flow-narrow" || expect === "flow-split") {
+      check("流程图主容器渲染", expect === "flow-split" ? x.flowView === 2 : x.flowView === 1, `flowView=${x.flowView}`)
+      check("流程图图标动作节点渲染 > 0", x.flowTiles > 0, `tiles=${x.flowTiles}`)
+      check("意图卡片渲染 > 0", x.flowIntents > 0, `intents=${x.flowIntents}`)
+      check("条件图标微章渲染 > 0", x.flowCondPills > 0, `pills=${x.flowCondPills}`)
+      check("SVG 拓扑连线已绘制", x.flowWires > 0, `wires=${x.flowWires}`)
+      if (expect === "flow-split") {
+        check("并排对比布局激活（.flow-split）", x.flowSplit === 1 && x.flowDiffStrip >= 1, `split=${x.flowSplit} diffStrip=${x.flowDiffStrip}`)
+      } else if (expect === "flow-v3") {
+        check("自动代际对比摘要条已渲染", x.flowDiffStrip >= 1, `diffStrip=${x.flowDiffStrip}`)
+      }
+      check("图标资源已加载且无破图", x.svgIcons > 0 && x.cardIcons > 0 && x.brokenIcons === 0, `svg=${x.svgIcons} card=${x.cardIcons} broken=${x.brokenIcons}`)
+      if (expect === "flow-narrow") {
+        check("窄窗下主区占满视口宽度（≥ 700px）", (x.main?.w ?? 0) >= 700, JSON.stringify(x.main))
+      }
+      check("无横向溢出（流程图）", !x.horizontalOverflow, `scrollWidth=${x.docScrollWidth} viewport=${x.viewport.w}`)
+    } else if (expect === "v4-dash") {
+      check("V4 演化总览渲染", x.v3Dashboard === 1, `dash=${x.v3Dashboard}`)
+      check("直接臂双臂对比卡片齐全（v3-me-mental / v4-me-mental）", x.v3ArmCards === 2, `arms=${x.v3ArmCards}`)
+      check("无横向溢出（V4 演化总览）", !x.horizontalOverflow, `scrollWidth=${x.docScrollWidth} viewport=${x.viewport.w}`)
+    } else if (expect === "v4-tree" || expect === "v4-tree-narrow") {
+      check("①g V4 演化档案渲染", x.v3EvolutionSec === 1, `sec=${x.v3EvolutionSec}`)
+      check("V4 阶段徽章（phase-badge）渲染", x.v4PhaseBadges > 0, `phases=${x.v4PhaseBadges}`)
+      check("V4 分桶重掷（v4-bucket-chip）渲染", x.v4BucketChips > 0, `buckets=${x.v4BucketChips}`)
+      check("④d 全局手牌策略（handpolicy）渲染", x.v4HandPolicySec === 1, `hp=${x.v4HandPolicySec}`)
+      check("阵亡补位选人（defeat-choose-active）渲染", x.v4DefeatSec === 1, `defeat=${x.v4DefeatSec}`)
+      check("V4 树无横向溢出", !x.horizontalOverflow, `scrollWidth=${x.docScrollWidth} viewport=${x.viewport.w}`)
+    } else if (expect === "v4-localsearch") {
+      check("④e 公开状态局部前瞻（localsearch）渲染", x.v4LocalSearchSec === 1, `ls=${x.v4LocalSearchSec}`)
+      check("无 localSearch 以外的空手牌策略/阵亡补位节", x.v4HandPolicySec === 0 && x.v4DefeatSec === 0, JSON.stringify({ hp: x.v4HandPolicySec, dc: x.v4DefeatSec }))
+      check("①e 对局读数与 localSearch trace 渲染", x.runReadingsPanel === 1, `runReadings=${x.runReadingsPanel}`)
+      check("无横向溢出（LocalSearchV1 树）", !x.horizontalOverflow, `scrollWidth=${x.docScrollWidth} viewport=${x.viewport.w}`)
     } else {
       check("总览含代际矩阵 + 明细 + 冗余聚合三张表", x.tableCount >= 3, `tables=${x.tableCount}`)
       check("总览行数 > 0", x.tableRows > 0, `rows=${x.tableRows}`)

@@ -7,11 +7,33 @@
     <link rel="stylesheet" href="./viewer.css" />
   </head>
   <body>
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark">GITCG</span>
-        <span class="brand-title">赛前决策树可视化</span>
-        <span class="brand-sub">GamePlanV1 · 各模型 × 各卡组 × 各代</span>
+    <header class="topbar" id="topbar">
+      <div class="topbar-head">
+        <div class="brand">
+          <button class="btn btn-mini btn-icon" id="btn-topbar-sidebar" type="button" title="展开/折叠左侧导航栏" aria-label="展开/折叠左侧导航栏">☰</button>
+          <span class="brand-mark">GITCG</span>
+          <span class="brand-title">赛前决策树可视化</span>
+          <span class="brand-sub">GamePlan V1 / V2 · V3 / V4 演化管线</span>
+        </div>
+
+        <div class="topbar-actions">
+          <div class="seg" role="tablist" aria-label="视图">
+            <button class="seg-btn is-on" data-view="tree" role="tab" type="button">决策树</button>
+            <button class="seg-btn" data-view="flow" role="tab" type="button">流程图</button>
+            <button class="seg-btn" data-view="timeline" role="tab" type="button">代际时间线</button>
+            <button class="seg-btn" data-view="overview" role="tab" type="button">总览表</button>
+            <button class="seg-btn" data-view="v3" role="tab" type="button" id="tab-v3" hidden>演化总览</button>
+          </div>
+
+          <div class="btn-group">
+            <button class="btn btn-mini" id="btn-expand" type="button">全部展开</button>
+            <button class="btn btn-mini" id="btn-collapse" type="button">全部收起</button>
+            <button class="btn btn-mini" id="btn-import" type="button" title="查看器没自动索引到的计划，可以直接选文件，或把 .json 拖到页面上">导入 JSON…</button>
+            <input type="file" id="import-file" accept=".json,application/json" multiple hidden />
+            <button class="btn btn-mini" id="btn-theme" type="button" title="切换界面主题（自动 / 浅色 / 深色）">主题: 自动</button>
+            <button class="btn btn-mini" id="btn-print" type="button">打印</button>
+          </div>
+        </div>
       </div>
 
       <div class="controls">
@@ -26,7 +48,7 @@
         </label>
 
         <label class="ctl">
-          <span>卡组</span>
+          <span>卡组 / 臂</span>
           <select id="ctl-unit"></select>
         </label>
 
@@ -36,7 +58,7 @@
         </label>
 
         <label class="ctl">
-          <span>代</span>
+          <span>代 / 候选</span>
           <select id="ctl-gen"></select>
         </label>
 
@@ -51,33 +73,27 @@
         </label>
       </div>
 
-      <div class="toolbar">
-        <div class="seg" role="tablist" aria-label="视图">
-          <button class="seg-btn is-on" data-view="tree" role="tab">决策树</button>
-          <button class="seg-btn" data-view="timeline" role="tab">代际时间线</button>
-          <button class="seg-btn" data-view="overview" role="tab">总览表</button>
-        </div>
-        <label class="chk"><input type="checkbox" id="opt-rawids" /> 显示原始 id</label>
-        <label class="chk"><input type="checkbox" id="opt-reasons" checked /> 显示理由</label>
-        <label class="chk"><input type="checkbox" id="opt-diff" checked /> 标注代际变化</label>
-        <label class="chk"><input type="checkbox" id="opt-onlychanges" /> 只看变动</label>
-        <label class="chk"><input type="checkbox" id="opt-hits" checked /> 规则命中次数</label>
-        <button class="btn" id="btn-expand">全部展开</button>
-        <button class="btn" id="btn-collapse">全部收起</button>
-        <button class="btn" id="btn-print">打印</button>
-      </div>
-
       <div class="searchbar">
         <input id="ctl-search" type="search" placeholder="过滤规则：字段 / 卡名 / 理由 / priority（如 斩杀、dice.cryo、仙跳墙）" />
         <div class="filters" id="ctl-actionfilter"></div>
+        <div class="toggles">
+          <label class="chk"><input type="checkbox" id="opt-rawids" /> 原始 id</label>
+          <label class="chk"><input type="checkbox" id="opt-reasons" checked /> 理由</label>
+          <label class="chk"><input type="checkbox" id="opt-diff" checked /> 代际变动</label>
+          <label class="chk"><input type="checkbox" id="opt-onlychanges" /> 只看变动</label>
+          <label class="chk"><input type="checkbox" id="opt-hits" checked /> 命中次数</label>
+        </div>
       </div>
     </header>
 
-    <div class="layout">
+    <div class="layout" id="layout">
       <aside class="sidebar" id="sidebar">
         <div class="sidebar-head">
           <span>导航</span>
-          <button class="btn btn-mini" id="btn-sidebar-toggle" title="折叠/展开侧栏">⇤</button>
+          <button class="btn btn-mini" id="btn-sidebar-toggle" type="button" title="折叠/展开侧栏">⇤</button>
+        </div>
+        <div class="sidebar-filter">
+          <input id="nav-filter" type="search" placeholder="筛选臂 / 候选 / 代…" />
         </div>
         <div class="sidebar-body" id="nav-tree"></div>
         <div class="legend" id="legend"></div>

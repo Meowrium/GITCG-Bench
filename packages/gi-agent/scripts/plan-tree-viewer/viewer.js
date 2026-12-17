@@ -215,6 +215,72 @@ const WINDOW_CN = {
   interrupt_when: ["中断", "⚡"],
 }
 
+/** V4 意图阶段类别（IntentPhaseClassV4：三值封闭） */
+const PHASE_CLASS_CN = {
+  opening: "开局 opening",
+  convert: "转轴 convert",
+  close: "收官 close",
+}
+const PHASE_CLASS_SHORT = {
+  opening: "开局",
+  convert: "转轴",
+  close: "收官",
+}
+
+/** V4 handPolicy 组中文名 */
+const HAND_POLICY_GROUP_CN = {
+  protect: "保护不弃（protect）",
+  preferDiscard: "优先调和弃置（preferDiscard）",
+  latePlayMaxRound: "最晚出牌回合（latePlayMaxRound）",
+}
+
+/** V4 阵亡补位来源词表 */
+const DEFEAT_SOURCE_CN = {
+  onDefeatChooseActive: "阵亡补位规则（onDefeatChooseActive）",
+  legacy_opening: "旧开局出战兜底（legacy_opening）",
+  first_candidate: "引擎首候选（first_candidate）",
+}
+
+/** V4 LocalSearchV1 词表 */
+const LOCAL_SEARCH_TRIGGER_CN = {
+  on_action: "每次行动（on_action）",
+  on_rule_match: "规则命中后（on_rule_match）",
+  on_fallback: "进入兜底前（on_fallback）",
+  on_dice_producer: "产骰牌时（on_dice_producer）",
+}
+const LOCAL_SEARCH_PRUNING_CN = {
+  skipWastedDiceProducers: "剪枝空产骰牌",
+  pruneUselessTuning: "剪枝无效调和",
+  noImmediateSwitchBack: "禁止立即回切",
+}
+const LOCAL_SEARCH_WEIGHT_CN = {
+  hpDiff: "存活 HP 差",
+  killDiff: "击杀角色差",
+  energyDiff: "充能差",
+  shieldDiff: "护盾/出战状态差",
+  summonDiff: "召唤物数量差",
+  supportDiff: "支援区数量差",
+  diceDiff: "剩余可用骰差",
+  alignedDiceDiff: "同色/万能骰差",
+  handDiff: "手牌数量差",
+  oppAuraBonus: "对手附着反应奖励",
+  wastedDicePenalty: "无立本余骰惩罚",
+  diceGainUtilizationBonus: "产骰后实际消费奖励",
+}
+const LOCAL_SEARCH_PARAM_CN = {
+  enabled: "启用开关",
+  triggers: "触发时机",
+  when: "激活条件（when）",
+  maxDepth: "最大前瞻深度",
+  beamWidth: "束宽（beamWidth）",
+  maxNodes: "单步最大扩展节点",
+  maxSearchesPerGame: "单局最多触发次数",
+  fastChainLimit: "快速动作连携上限",
+  includeOpponentReply: "含 1 步对手粗略回应",
+  overrideMargin: "改写门槛（overrideMargin）",
+  candidateKinds: "候选动作类别",
+}
+
 /** 元素 → 矢量骰子图标（web-ui-core/src/svg 内的文件名） */
 const ELEMENT_DICE_SVG = {
   cryo: "DiceCryo",
@@ -290,6 +356,11 @@ const FIELD_RULES = [
   [/^opponent\.dice\.total$/, () => ["对手剩余骰子数", "opponent"]],
   [/^opponent\.hand\.count$/, () => ["对手手牌数", "opponent"]],
   [/^(self|opponent)\.declaredEnd$/, (m) => [`${m[1] === "self" ? "我方" : "对手"}已宣布结束回合`, m[1] === "self" ? "self" : "opponent"]],
+  // ── B8 座位事实（静态字段，不受 --sequence-fields 影响）──
+  [/^self\.side$/, () => ["我方物理座位（0 / 1，整局不变）", "self"]],
+  [/^self\.firstMoverThisRound$/, () => ["本回合行动阶段首位行动者是我方（回合开始快照；开局 / 错过回合开始 / 静态回放 ⇒ 不可求值）", "self"]],
+  // ── D1 late-play P2：行动窗口下界 ──
+  [/^self\.canActAgainThisTurn$/, () => ["本回合我方之后仍有行动窗口（下界：双方未宣布结束且骰池非空）", "self"]],
   // ── 序列设施 F1：计划旗标记忆（未设置 = false）──
   [/^plan\.flag\.([A-Za-z][A-Za-z0-9_]{0,31})$/, (m) => [`本局旗标「${m[1]}」已置位（跨回合持久）`, "flag"]],
   [/^plan\.turnFlag\.([A-Za-z][A-Za-z0-9_]{0,31})$/, (m) => [`本回合旗标「${m[1]}」已置位（回合切换清零）`, "flag"]],
@@ -324,6 +395,22 @@ const FIELD_RULES = [
   // 手牌附着：只有己方（对手 handCard 的 attachment 在 exposeState 恒为空）
   [/^hand\.attached\.(\d+)$/, (m, ctx) => [`我方手牌中有已附着「${ctx.idName(m[1])}」的牌`, "hand", m[1]]],
   [/^hand\.(\d+)\.attached\.(\d+)$/, (m, ctx) => [`我方手牌「${ctx.idName(m[1])}」上附着有「${ctx.idName(m[2])}」`, "hand", m[1]]],
+  // ── V4 战术谓词（2026-12-09 提案「场上战术谓词补齐」）─────────────────────
+  [/^endPhase\.ifBothEndNow\.opponent\.active\.projectedHp$/, () => ["若双方立即结束·对手出战预计 HP", "threat"]],
+  [/^endPhase\.ifBothEndNow\.opponent\.active\.projectedHpIsExact$/, () => ["结束阶段预计 HP 为精确引擎值（非静态上界）", "process"]],
+  [/^endPhase\.ifBothEndNow\.self\.supports\.(\d+)\.willTrigger$/, (m, ctx) => [`若双方立即结束·我方支援「${ctx.idName(m[1])}」将触发`, "board", m[1]]],
+  [/^(self|opponent)\.nextActive\.(defId|hp|aura|alive)$/, (m) => {
+    const who = m[1] === "self" ? "我方" : "对手"
+    const what = { defId: "defId", hp: "HP", aura: "附着元素", alive: "存活" }[m[2]]
+    return [`${who}顺位下一存活角色${what}`, m[1] === "self" ? "self" : "opponent"]
+  }],
+  [/^(self|opponent)\.(active|characters\.(\d+))\.(frozen|canAct)$/, (m, ctx) => {
+    const who = m[1] === "self" ? "我方" : "对手"
+    const whoCat = m[1] === "self" ? "self" : "opponent"
+    const charLab = m[3] ? `「${ctx.idName(m[3])}」` : "出战"
+    return [`${who}${charLab}${m[4] === "frozen" ? "处于冻结状态" : "可行动（未被控制）"}`, whoCat, m[3] ?? undefined]
+  }],
+  [/^(self|opponent)\.characters\.withAura\.(cryo|hydro|pyro|electro|anemo|geo|dendro)\.count$/, (m) => [`${m[1] === "self" ? "我方" : "对手"}带${ELEMENT_CN[m[2]] ?? m[2]}附着的存活角色数`, "board"]],
   [/^hand\.countAttached\.(\d+)$/, (m, ctx) => [`我方手牌中附着有「${ctx.idName(m[1])}」的牌数`, "hand", m[1]]],
 ]
 
@@ -582,7 +669,16 @@ export function diffPlans(basePlan, curPlan) {
     chooseActive: openingDelta("出战角色", basePlan?.opening?.chooseActive, curPlan?.opening?.chooseActive, (r) => stableStringify({ when: (r.when ?? []).map(conditionKey).sort(), defId: r.characterDefId })),
     // P2-8：`when` 是增量可选闸（省略/[] = 恒真）——**必须进身份**，否则「只加了闸」被报成未变
     mulligan: openingDelta("换牌", basePlan?.opening?.mulligan, curPlan?.opening?.mulligan, (r) => stableStringify({ when: (r.when ?? []).map(conditionKey).sort(), keep: r.keep ?? null, toss: r.toss ?? null })),
-    reroll: openingDelta("重掷", basePlan?.opening?.reroll, curPlan?.opening?.reroll, (r) => stableStringify({ when: (r.when ?? []).map(conditionKey).sort(), keep: [...(r.keepElements ?? [])].sort(), minKeep: r.minKeep ?? null })),
+    reroll: openingDelta("重掷", basePlan?.opening?.reroll, curPlan?.opening?.reroll, (r) =>
+      stableStringify({
+        when: (r.when ?? []).map(conditionKey).sort(),
+        keep: [...(r.keepElements ?? [])].sort(),
+        minKeep: r.minKeep ?? null,
+        buckets: r.buckets ?? null,
+        keepOmni: r.keepOmni ?? null,
+        intentIds: Array.isArray(r.intentIds) ? [...r.intentIds].sort() : null,
+      }),
+    ),
     // P2-9：selectCard 与 opening 三节同形（数组序求值、无 priority），身份 = when + choose
     selectCard: openingDelta(
       "选牌",
@@ -590,8 +686,20 @@ export function diffPlans(basePlan, curPlan) {
       curPlan?.selectCard,
       (r) => stableStringify({ when: (r.when ?? []).map(conditionKey).sort(), choose: r.choose ?? null }),
     ),
+    // V4：阵亡补位规则（数组序求值，与 opening.chooseActive 彻底分离）
+    onDefeatChooseActive: openingDelta(
+      "阵亡补位",
+      basePlan?.onDefeatChooseActive,
+      curPlan?.onDefeatChooseActive,
+      (r) => stableStringify({ when: (r.when ?? []).map(conditionKey).sort(), targetDefId: r.targetDefId ?? null }),
+    ),
   }
-  opening.changed = opening.chooseActive.changed + opening.mulligan.changed + opening.reroll.changed + opening.selectCard.changed
+  opening.changed =
+    opening.chooseActive.changed +
+    opening.mulligan.changed +
+    opening.reroll.changed +
+    opening.selectCard.changed +
+    opening.onDefeatChooseActive.changed
 
   // 意图网（GamePlanV2）：独立于规则链的一层，差异单独成一组，
   // 但计数并入 totals.changed——否则「全局链一字未动、只改了意图网」会被报成「本代无变动」。
@@ -664,6 +772,14 @@ export function diffPlans(basePlan, curPlan) {
     sectionDelta("budget", "骰预算（budget.perTurn）", (basePlan?.budget?.perTurn ?? []).map((e, i) => ({ key: `#${i}`, spec: e })), (curPlan?.budget?.perTurn ?? []).map((e, i) => ({ key: `#${i}`, spec: e })), {
       slotOf: (e) => e.key,
       keyOf: (e) => stableStringify(e.spec),
+    }),
+    sectionDelta("handPolicy", "手牌与调和策略（handPolicy）", flattenHandPolicy(basePlan?.handPolicy), flattenHandPolicy(curPlan?.handPolicy), {
+      slotOf: (e) => e.key,
+      keyOf: (e) => stableStringify({ key: e.key, spec: e.spec }),
+    }),
+    sectionDelta("localSearch", "声明式局部搜索（localSearch）", flattenLocalSearch(basePlan?.localSearch), flattenLocalSearch(curPlan?.localSearch), {
+      slotOf: (e) => e.key,
+      keyOf: (e) => stableStringify({ key: e.key, value: e.value }),
     }),
   ]
   for (const s of sections) totals.changed += s.counts.changed
@@ -750,6 +866,77 @@ export function flagChains(plan) {
    `unknown` 桶同一纪律：**不可达**与**判定不了**必须分开说。
    ───────────────────────────────────────────────────────────────────────── */
 
+/** 归一化 V4 HandPolicyV1（三组全空或缺失 ⇒ null） */
+function normalizeHandPolicy(hp) {
+  if (!hp || typeof hp !== "object") return null
+  const protect = Array.isArray(hp.protect) ? hp.protect : []
+  const preferDiscard = Array.isArray(hp.preferDiscard) ? hp.preferDiscard : []
+  const latePlayMaxRound = Array.isArray(hp.latePlayMaxRound) ? hp.latePlayMaxRound : []
+  if (!protect.length && !preferDiscard.length && !latePlayMaxRound.length) return null
+  return { protect, preferDiscard, latePlayMaxRound }
+}
+
+function flattenHandPolicy(hp) {
+  const n = normalizeHandPolicy(hp)
+  if (!n) return []
+  const out = []
+  const seen = new Map()
+  for (const group of ["protect", "preferDiscard", "latePlayMaxRound"]) {
+    for (const entry of n[group]) {
+      const baseKey = `${group}:${entry?.cardDefId ?? "?"}`
+      const idx = seen.get(baseKey) ?? 0
+      seen.set(baseKey, idx + 1)
+      out.push({ key: `${baseKey}#${idx}`, group, spec: entry })
+    }
+  }
+  return out
+}
+
+function flattenLocalSearch(ls) {
+  if (!ls || typeof ls !== "object") return []
+  const out = []
+  for (const k of [
+    "enabled",
+    "triggers",
+    "when",
+    "maxDepth",
+    "beamWidth",
+    "maxNodes",
+    "maxSearchesPerGame",
+    "fastChainLimit",
+    "includeOpponentReply",
+    "overrideMargin",
+    "candidateKinds",
+  ]) {
+    if (ls[k] !== undefined) out.push({ key: k, value: ls[k] })
+  }
+  if (ls.pruning && typeof ls.pruning === "object") {
+    for (const k of Object.keys(ls.pruning).sort()) {
+      if (ls.pruning[k] !== undefined) out.push({ key: `pruning.${k}`, value: ls.pruning[k] })
+    }
+  }
+  if (ls.leafWeights && typeof ls.leafWeights === "object") {
+    for (const k of Object.keys(ls.leafWeights).sort()) {
+      if (ls.leafWeights[k] !== undefined) out.push({ key: `leafWeights.${k}`, value: ls.leafWeights[k] })
+    }
+  }
+  return out
+}
+
+/** 对重掷分桶按执行口径排序：element 桶恒先于 anySame，同类按 priority 升序 */
+function sortedRerollBuckets(buckets) {
+  if (!Array.isArray(buckets) || !buckets.length) return []
+  return buckets
+    .map((b, idx) => ({ b, idx }))
+    .sort((a, b) => {
+      const ak = a.b?.kind === "element" ? 0 : 1
+      const bk = b.b?.kind === "element" ? 0 : 1
+      if (ak !== bk) return ak - bk
+      return (a.b?.priority ?? 0) - (b.b?.priority ?? 0) || a.idx - b.idx
+    })
+    .map((x) => x.b)
+}
+
 /** 边的稳定键（同一源意图内 priority 不唯一，故必须带声明序） */
 export function edgeKey(edge) {
   return `${edge?.from}\u0000${edge?.to}\u0000${edge?.idx}`
@@ -808,6 +995,9 @@ export function meshOf(plan) {
       idx,
       id,
       kind: typeof it?.kind === "string" && it.kind ? it.kind : null,
+      phaseClass: it?.phaseClass === "opening" || it?.phaseClass === "convert" || it?.phaseClass === "close" ? it.phaseClass : null,
+      allowEarlyEndForInitiative: it?.allowEarlyEndForInitiative === true,
+      handPolicy: normalizeHandPolicy(it?.handPolicy),
       label: typeof it?.label === "string" && it.label ? it.label : null,
       entryPriority: typeof it?.entry_priority === "number" ? it.entry_priority : null,
       entryWhen: Array.isArray(it?.entry_when) ? it.entry_when : [],
@@ -875,6 +1065,22 @@ export function meshOf(plan) {
   )
   const selfLoops = edges.filter((e) => e.from === e.to)
   const shadowedEntries = entryOrder.filter((n) => entryShadowedIds.has(n.id))
+  const stageCounts = { opening: 0, convert: 0, close: 0, unlabeled: 0 }
+  for (const n of nodes) {
+    if (n.phaseClass) stageCounts[n.phaseClass]++
+    else stageCounts.unlabeled++
+  }
+  const crossClassEdges = edges.filter((e) => {
+    const fc = byId.get(e.from)?.phaseClass
+    const tc = byId.get(e.to)?.phaseClass
+    return Boolean(fc && tc && fc !== tc)
+  }).length
+  const v4Stage = {
+    hasAny: stageCounts.opening + stageCounts.convert + stageCounts.close > 0,
+    counts: stageCounts,
+    crossClassEdges,
+    missingClasses: ["opening", "convert", "close"].filter((c) => stageCounts[c] === 0),
+  }
 
   return {
     nodes,
@@ -894,6 +1100,7 @@ export function meshOf(plan) {
     duplicateEntryPriority: [...new Set(duplicateEntryPriority)].sort((a, b) => a - b),
     deadEnds,
     selfLoops,
+    v4Stage,
     ruleCount: nodes.reduce((n, x) => n + x.rules.length, 0),
     hasIssue: danglingEdges.length > 0 || unreachableIntents.length > 0 || duplicateEntryPriority.length > 0,
   }
@@ -932,12 +1139,15 @@ export function diffMeshes(basePlan, curPlan) {
     const fields = []
     if (base.entryPriority !== cur.entryPriority) fields.push({ key: "entry_priority", from: base.entryPriority, to: cur.entryPriority })
     if (base.kind !== cur.kind) fields.push({ key: "kind", from: base.kind, to: cur.kind })
+    if (base.phaseClass !== cur.phaseClass) fields.push({ key: "phaseClass", from: base.phaseClass, to: cur.phaseClass })
+    if (base.allowEarlyEndForInitiative !== cur.allowEarlyEndForInitiative) fields.push({ key: "allowEarlyEndForInitiative", from: base.allowEarlyEndForInitiative, to: cur.allowEarlyEndForInitiative })
     if ((base.label ?? null) !== (cur.label ?? null)) fields.push({ key: "label", from: base.label, to: cur.label })
     if (whenKey(base.entryWhen) !== whenKey(cur.entryWhen)) fields.push({ key: "entry_when", conds: true })
     for (const k of ["successWhen", "failWhen", "interruptWhen"]) {
       if (whenKey(base[k]) !== whenKey(cur[k])) fields.push({ key: k.replace(/When$/, "_when"), conds: true })
     }
     if (stableStringify(base.horizon) !== stableStringify(cur.horizon)) fields.push({ key: "horizon", from: base.horizon, to: cur.horizon })
+    if (stableStringify(base.handPolicy) !== stableStringify(cur.handPolicy)) fields.push({ key: "handPolicy", from: base.handPolicy, to: cur.handPolicy })
     // evidence 是纯元数据（不进执行/打分），但它是**溯源信息**——改了来源/置信度
     // 也必须显示出来，否则「只改了 evidence」会被报成该意图未变（旧实现整键漏比）。
     if (stableStringify(base.evidence) !== stableStringify(cur.evidence)) {
@@ -1770,14 +1980,28 @@ const state = {
   batchPromise: null,
   /** 「实战命中」在规则卡上标出（有证据的树才有效） */
   showHits: true,
+  /** 侧栏搜索过滤 */
+  navFilter: "",
+  /** 主题模式："auto" | "light" | "dark" */
+  theme: "auto",
+  /** V3 轨迹图横轴："cumulativeGames" | "cumulativeTokens" */
+  v3TrajAxis: "cumulativeGames",
+  /** 流程图视图状态（Plan A：图标主导画布 + 悬停 Popover + 点击详情抽屉） */
+  flowZoom: 1,
+  flowCompact: true,
+  flowSelectedId: null,
 }
 
 /* ────────────────────────── 工具 ────────────────────────── */
 
-const el = (tag, cls, text) => {
+const el = (tag, cls, ...children) => {
   const n = document.createElement(tag)
   if (cls) n.className = cls
-  if (text != null) n.textContent = text
+  for (const child of children) {
+    if (child == null) continue
+    if (typeof Node !== "undefined" && child instanceof Node) n.appendChild(child)
+    else n.appendChild(document.createTextNode(String(child)))
+  }
   return n
 }
 const $ = (id) => document.getElementById(id)
@@ -1789,10 +2013,14 @@ const clear = (node) => { while (node.firstChild) node.removeChild(node.firstChi
    矢量图 .svg 同样。渲染前先查集合，不在集合里就完全不发这个 <img>。
    ───────────────────────────────────────────────────────────────────── */
 
-/** 卡/技能/角色 defId 的小图标；`size` ∈ sm|md。不在可用集合里返回 null */
+const LIGHT_SVG_ICONS = new Set(["Exit", "Unknown", "RoundTurnBlue", "RoundTurnYellow", "CardFrameSummon"])
+const DARK_SVG_ICONS = new Set(["HistoryIcon"])
+
+/** 卡/技能/角色 defId 的小图标；`size` ∈ sm|md|lg。不在可用集合里返回 null */
 function cardIcon(id, { size = "sm", title = null } = {}) {
   if (id == null || !state.assetCards.has(Number(id))) return null
-  const img = el("img", `cicon cicon-${size}`)
+  const kind = state.names?.[String(id)]?.[1] ?? null
+  const img = el("img", `cicon cicon-${size}${kind === "skill" ? " is-skill" : ""}`)
   img.src = `./assets/card/${Number(id)}.webp`
   img.alt = ""
   img.loading = "lazy"
@@ -1804,7 +2032,8 @@ function cardIcon(id, { size = "sm", title = null } = {}) {
 /** 矢量图标；name 不在可用集合里返回 null */
 function svgIcon(name, { cls = "", size = "sm", title = null } = {}) {
   if (!name || !state.assetSvg.has(name)) return null
-  const img = el("img", `sicon sicon-${size} ${cls}`.trim())
+  const contrastCls = LIGHT_SVG_ICONS.has(name) ? "is-light-svg" : DARK_SVG_ICONS.has(name) ? "is-dark-svg" : ""
+  const img = el("img", `sicon sicon-${size} ${contrastCls} ${cls}`.trim())
   img.src = `./assets/svg/${name}.svg`
   img.alt = ""
   if (title) img.title = title
@@ -1841,6 +2070,329 @@ async function loadPlan(rel) {
   state.planCache.set(rel, p)
   return p
 }
+
+/* ──────────────────── 手动导入计划 JSON（索引没覆盖时的入口）────────────────────
+   为什么需要：自动发现只认已知的目录形态（`plans/` / `portfolios/` / `battles/` /
+   内容探针 / 根锚 run 目录）。实验产物的目录层次一直在长，新形态落地到「发现规则跟上」
+   之间有空窗；这一节让用户直接把计划文件拖进来查看，不依赖索引、不依赖重建。
+
+   纪律（与查看器其余部分一致）：
+   - 导入的树**不伪装成索引里的树**：`tree.imported === true`，树上打一条横幅，
+     说明它没有实战证据 / 冗余统计 / 代际对比（有就显示，没有不编）。
+   - 解析失败按文件逐条报错，绝不因为一个坏文件让整页挂掉。
+   - 支持单个计划（GamePlanV1 / GamePlanV2）与组合稿（`portfolio.json`：`generalPlan`
+     是「卡组序号 → 计划」的对象；`singles[]` 只有 `planRef` 引用、没有内联正文，
+     所以只导入内联的 `singles[].plan`，其余跳过并提示）。
+   ───────────────────────────────────────────────────────────────────────── */
+
+const IMPORT_DATASET_ID = "手动导入"
+
+/** `build-manifest.mjs` 的 `summarize()` 在浏览器侧的最小同口径实现（只算 UI 读到的字段） */
+export function summarizeImportedPlan(plan) {
+  const rules = Array.isArray(plan?.rules) ? plan.rules : []
+  const phases = Array.isArray(plan?.phases) ? plan.phases : []
+  const intents = Array.isArray(plan?.intents) ? plan.intents : []
+  const opening = plan?.opening ?? {}
+  const allRules = [...rules, ...phases.flatMap((p) => (Array.isArray(p?.rules) ? p.rules : [])), ...intents.flatMap((i) => (Array.isArray(i?.rules) ? i.rules : []))]
+  const pred = plan?.predictions ?? {}
+  const hpCount = (hp) =>
+    hp && typeof hp === "object"
+      ? (Array.isArray(hp.protect) ? hp.protect.length : 0) +
+        (Array.isArray(hp.preferDiscard) ? hp.preferDiscard.length : 0) +
+        (Array.isArray(hp.latePlayMaxRound) ? hp.latePlayMaxRound.length : 0)
+      : 0
+  const handPolicyEntries = hpCount(plan?.handPolicy) + intents.reduce((n, i) => n + hpCount(i?.handPolicy), 0)
+  const stageCounts = { opening: 0, convert: 0, close: 0, unlabeled: 0 }
+  for (const i of intents) {
+    if (i?.phaseClass === "opening" || i?.phaseClass === "convert" || i?.phaseClass === "close") stageCounts[i.phaseClass]++
+    else stageCounts.unlabeled++
+  }
+  const hasStageClasses = stageCounts.opening + stageCounts.convert + stageCounts.close > 0
+  const ls = plan?.localSearch && typeof plan.localSearch === "object" ? plan.localSearch : null
+  return {
+    planId: plan?.planId ?? null,
+    parentPlanId: plan?.parentPlanId ?? null,
+    createdAt: plan?.createdAt ?? null,
+    author: plan?.author ?? null,
+    gameVersion: plan?.context?.gameVersion ?? null,
+    opponentKind: plan?.context?.opponent?.kind ?? null,
+    opponentDeckCode: plan?.context?.opponent?.deckCode ?? null,
+    deckCode: plan?.context?.deckCode ?? null,
+    sampling: plan?.sampling ?? null,
+    form: plan?.version === "GamePlanV2" ? "V2" : "V1",
+    planVersion: plan?.version ?? null,
+    predictions: {
+      winRateEstimate: pred.winRateEstimate ?? null,
+      expectedRounds: pred.expectedRounds ?? null,
+      confidence: pred.confidence ?? null,
+      keyThreats: Array.isArray(pred.keyThreats) ? pred.keyThreats : [],
+    },
+    counts: {
+      rules: rules.length,
+      phases: phases.length,
+      phaseRules: phases.reduce((n, p) => n + (Array.isArray(p?.rules) ? p.rules.length : 0), 0),
+      intents: intents.length,
+      intentRules: intents.reduce((n, i) => n + (Array.isArray(i?.rules) ? i.rules.length : 0), 0),
+      intentEdges: intents.reduce((n, i) => n + (Array.isArray(i?.next) ? i.next.length : 0), 0),
+      scriptIntents: intents.filter((i) => Array.isArray(i?.script?.steps) && i.script.steps.length > 0).length,
+      scriptSteps: intents.reduce((n, i) => n + (Array.isArray(i?.script?.steps) ? i.script.steps.length : 0), 0),
+      chooseActive: Array.isArray(opening.chooseActive) ? opening.chooseActive.length : 0,
+      mulligan: Array.isArray(opening.mulligan) ? opening.mulligan.length : 0,
+      reroll: Array.isArray(opening.reroll) ? opening.reroll.length : 0,
+      conditions: allRules.reduce((n, r) => n + (Array.isArray(r?.when) ? r.when.length : 0), 0),
+      valuesKeys: plan?.values && typeof plan.values === "object" ? Object.keys(plan.values).length : 0,
+      budgetEntries: Array.isArray(plan?.budget?.perTurn) ? plan.budget.perTurn.length : 0,
+      scoreWeights: allRules.filter((r) => r?.then?.scoreWeights != null).length,
+      defeatChooseActive: Array.isArray(plan?.onDefeatChooseActive) ? plan.onDefeatChooseActive.length : 0,
+      rerollBuckets: (Array.isArray(opening.reroll) ? opening.reroll : []).filter((r) => Array.isArray(r?.buckets) && r.buckets.length > 0).length,
+      handPolicyEntries,
+      phaseClassIntents: stageCounts.opening + stageCounts.convert + stageCounts.close,
+      earlyEndIntents: intents.filter((i) => i?.allowEarlyEndForInitiative === true).length,
+      localSearchEnabled: ls?.enabled === true ? 1 : 0,
+    },
+    ...(hasStageClasses ? { v4StageCoverage: stageCounts } : {}),
+    ...(ls
+      ? {
+          localSearch: {
+            enabled: Boolean(ls.enabled),
+            triggers: Array.isArray(ls.triggers) ? ls.triggers : [],
+            maxDepth: ls.maxDepth ?? null,
+            beamWidth: ls.beamWidth ?? null,
+            maxNodes: ls.maxNodes ?? null,
+            overrideMargin: ls.overrideMargin ?? null,
+            includeOpponentReply: Boolean(ls.includeOpponentReply),
+          },
+        }
+      : {}),
+    fallback: plan?.fallback?.policy ?? null,
+  }
+}
+
+/** 像不像一棵计划树（宽松判据；只挡明显不是计划的东西，宁可放进来让人看） */
+export function looksLikePlan(doc) {
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return false
+  if (typeof doc.version === "string" && /^GamePlan/.test(doc.version)) return true
+  return ["rules", "phases", "intents", "opening", "predictions"].some((k) => k in doc)
+}
+
+/**
+ * 把一个导入文件的文档拆成若干「计划条目」。
+ * 返回 `{ entries: [{ plan, layer, label, unit, note }], skipped: [string] }`。
+ */
+export function importedDocToEntries(doc, fileName) {
+  const entries = []
+  const skipped = []
+  const stem = String(fileName ?? "plan").replace(/\.json$/i, "")
+
+  // 组合稿：generalPlan = { "<序号>": <plan> }；singles[] 一般只有 planRef（无正文）
+  if (doc && typeof doc === "object" && doc.generalPlan && typeof doc.generalPlan === "object") {
+    const keys = Object.keys(doc.generalPlan)
+    for (const k of keys) {
+      const p = doc.generalPlan[k]
+      if (!looksLikePlan(p)) continue
+      entries.push({ plan: p, layer: "general", label: `${stem}.g${k}`, unit: stem, note: `组合稿 generalPlan[${k}]` })
+    }
+    for (const s of Array.isArray(doc.singles) ? doc.singles : []) {
+      if (looksLikePlan(s?.plan)) {
+        entries.push({ plan: s.plan, layer: "single", label: `${stem}.${s.label ?? s.name ?? "single"}`, unit: stem, note: "组合稿 singles[] 内联计划" })
+      } else if (s?.planRef) {
+        skipped.push(`singles[${s.label ?? "?"}] 只有 planRef（${String(s.planRef).slice(0, 12)}…），文件里没有计划正文`)
+      }
+    }
+    if (!entries.length && !skipped.length) skipped.push("generalPlan 里没有可识别的计划")
+    return { entries, skipped }
+  }
+
+  // 单棵计划：`plan.side0.json` 这类归档名也照收（文件名只用来做标签）
+  if (looksLikePlan(doc)) {
+    const side = /\.side(\d+)\.json$/i.exec(String(fileName ?? ""))
+    return { entries: [{ plan: doc, layer: "general", label: stem, unit: stem, note: side ? `对局归档 side${side[1]}` : null }], skipped }
+  }
+  return { entries, skipped: ["不是可识别的计划 JSON（既没有 GamePlan 版本键，也没有 rules/phases/intents/opening）"] }
+}
+
+/** 把导入的计划挂成一个虚拟数据集（覆盖上一次导入；不写进 manifest，不参与 hash 路由） */
+function mountImportDataset(entries, sourceLabel) {
+  const trees = entries.map((e, i) => {
+    const rel = `imported://${i}/${encodeURIComponent(e.label)}`
+    state.planCache.set(rel, Promise.resolve(e.plan))
+    const summary = summarizeImportedPlan(e.plan)
+    const deck = summary.deckCode ? decodeDeck(summary.deckCode) : null
+    return {
+      key: `${IMPORT_DATASET_ID}|${e.unit}|${e.label}`,
+      dataset: IMPORT_DATASET_ID,
+      model: "imported",
+      authorModel: summary.author ?? "imported",
+      version: summary.gameVersion ?? "",
+      unit: e.unit,
+      layer: e.layer,
+      layerLabel: e.layer === "single" ? "Single" : "General",
+      label: e.label,
+      gen: "手动导入",
+      genNum: 0,
+      relPath: rel,
+      planDir: "",
+      form: summary.form,
+      planVersion: summary.planVersion,
+      formBase: formBaseOfClient(e.unit),
+      summary,
+      ownDeckCode: summary.deckCode,
+      opponentDeckCode: summary.opponentDeckCode,
+      opponentCharacters: null,
+      appearances: [sourceLabel],
+      sourcePair: sourceLabel,
+      sourceSide: 0,
+      ownCharacters: deck ? deck.characters : null,
+      deckName: null,
+      imported: true,
+    }
+  })
+  const ds = {
+    id: IMPORT_DATASET_ID,
+    layout: "plans",
+    discovery: { source: "import", plansRoot: ".", contentProbe: false },
+    models: [{ id: "imported" }],
+    trees,
+    generations: ["手动导入"],
+    genOrder: ["手动导入"],
+    unitMixed: {},
+    unitLabels: {},
+    imported: true,
+  }
+  // 不顶掉索引里的数据集：只替换「手动导入」这一项
+  const list = (state.manifest.datasets ?? []).filter((d) => d.id !== IMPORT_DATASET_ID)
+  state.manifest.datasets = [...list, ds]
+  state.data = ds
+  state.sel = { ...state.sel, dataset: IMPORT_DATASET_ID, model: "imported", unit: trees[0].unit, layer: trees[0].layer, label: trees[0].label, gen: "手动导入", base: null, baseMode: "off", compare: "" }
+  state.compareTo = null
+  return ds
+}
+
+/** 与 build-manifest 的 formBaseOf 同义：这里只区分 general / single 两种层 */
+function formBaseOfClient(unit) {
+  return String(unit ?? "").includes("single") ? "single" : "general"
+}
+
+/** 读文件 → 解析 → 挂载。逐文件报错，绝不整体失败。 */
+export async function importPlanFiles(files) {
+  const list = [...(files ?? [])]
+  if (!list.length) return
+  const entries = []
+  const problems = []
+  for (const f of list) {
+    let text
+    try {
+      text = await f.text()
+    } catch (err) {
+      problems.push(`${f.name}：读取失败（${err?.message ?? err}）`)
+      continue
+    }
+    let doc
+    try {
+      doc = JSON.parse(text)
+    } catch (err) {
+      problems.push(`${f.name}：JSON 解析失败（${err?.message ?? err}）`)
+      continue
+    }
+    const { entries: es, skipped } = importedDocToEntries(doc, f.name)
+    if (!es.length) problems.push(`${f.name}：${skipped.join("；") || "没有可用计划"}`)
+    else {
+      entries.push(...es)
+      for (const s of skipped) problems.push(`${f.name}：${s}`)
+    }
+  }
+  if (!entries.length) {
+    toast(`导入失败：${problems.slice(0, 3).join(" / ")}`, "bad")
+    return
+  }
+  mountImportDataset(entries, list.map((f) => f.name).join(", "))
+  syncControls()
+  renderSidebar()
+  renderMain()
+  const msg = `已导入 ${entries.length} 棵树（${list.length} 个文件）` + (problems.length ? ` · ${problems.length} 条提示` : "")
+  toast(msg, problems.length ? "warn" : "good", problems)
+}
+
+/** 页面内的轻提示（右下角，几秒后淡出；点击展开详情） */
+function toast(text, kind = "good", details = []) {
+  let box = document.getElementById("import-toast")
+  if (!box) {
+    box = el("div", "import-toast")
+    box.id = "import-toast"
+    document.body.append(box)
+  }
+  clear(box)
+  box.className = `import-toast ${kind}`
+  box.append(el("div", "toast-title", text))
+  if (details.length) {
+    const ul = el("ul", "toast-details")
+    for (const d of details.slice(0, 8)) ul.append(el("li", null, d))
+    if (details.length > 8) ul.append(el("li", null, `…另有 ${details.length - 8} 条`))
+    box.append(ul)
+  }
+  box.hidden = false
+  clearTimeout(toast._t)
+  toast._t = setTimeout(() => { box.hidden = true }, details.length ? 12000 : 5000)
+}
+
+/** 导入树的横幅：说明它来自本地文件、没有索引期产物（有实战证据时照常显示徽章） */
+function renderImportBanner(tree) {
+  const box = el("div", "import-banner")
+  box.append(el("b", null, "手动导入"))
+  box.append(el("span", null, ` · ${tree.appearances?.join(", ") ?? "本地文件"} · ${tree.summary?.planId ?? "无 planId"}`))
+  box.append(
+    el(
+      "span",
+      null,
+      " · 这棵树不在索引里：没有代际对比与冗余统计"
+        + (evidenceOf(tree) ? "；实战证据按 planId 匹配到了索引里的同名计划，照常显示" : "；也没有匹配到实战证据"),
+    ),
+  )
+  return box
+}
+
+/** 绑定「导入计划」按钮、文件选择框与页面拖放 */
+function initImportUI() {
+  const input = document.getElementById("import-file")
+  document.getElementById("btn-import")?.addEventListener("click", () => input?.click())
+  input?.addEventListener("change", () => {
+    void importPlanFiles(input.files).finally(() => { input.value = "" })
+  })
+  // 拖放：整页接收 JSON（拖到输入框/可编辑区时不拦截）
+  const over = el("div", "drop-overlay")
+  over.textContent = "松开以导入计划 JSON"
+  document.body.append(over)
+  let depth = 0
+  const hasFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes("Files")
+  window.addEventListener("dragenter", (e) => {
+    if (!hasFiles(e)) return
+    depth++
+    over.classList.add("is-on")
+  })
+  window.addEventListener("dragover", (e) => {
+    if (!hasFiles(e)) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = "copy"
+  })
+  window.addEventListener("dragleave", (e) => {
+    if (!hasFiles(e)) return
+    depth = Math.max(0, depth - 1)
+    if (!depth) over.classList.remove("is-on")
+  })
+  window.addEventListener("drop", (e) => {
+    if (!hasFiles(e)) return
+    e.preventDefault()
+    depth = 0
+    over.classList.remove("is-on")
+    const files = [...(e.dataTransfer?.files ?? [])].filter((f) => /\.json$/i.test(f.name))
+    if (!files.length) {
+      toast("拖入的文件里没有 .json（只接受计划 JSON）", "warn")
+      return
+    }
+    void importPlanFiles(files)
+  })
+}
+
 
 /**
  * 实战证据（evidence.json，~1MB，全量拉一次并常驻）。缺文件时静默降级为「无证据」，
@@ -1926,7 +2478,13 @@ function findTreeOf(ds, t, { model = t.model, gen = t.gen } = {}) {
 function gensOfModel(ds, model) {
   const s = new Set()
   for (const t of treesOf(ds)) if (t.model === model) s.add(t.gen)
-  return [...s].sort(genNum)
+  const order = ds?.genOrder ?? []
+  return [...s].sort((a, b) => {
+    const ra = order.indexOf(a)
+    const rb = order.indexOf(b)
+    if (ra >= 0 || rb >= 0) return (ra < 0 ? 1e9 : ra) - (rb < 0 ? 1e9 : rb)
+    return genNum(a) - genNum(b) || String(a).localeCompare(String(b))
+  })
 }
 const genNum = (g) => Number(String(g).replace(/^r/, "")) || 0
 
@@ -1962,8 +2520,13 @@ function resolveBaseGen(ds, sel) {
   return prevGenOf(gens, sel.gen)
 }
 
-/** 基准树（同一 model/unit/layer/label、基准代） */
+/** 基准树（同一 model/unit/layer/label、基准代；V3 种群子代优先对比实际父代） */
 function findBaseTree(ds, t) {
+  if (state.sel.baseMode === "off") return null
+  if (state.sel.baseMode === "auto" && t?.v3?.diffBaseKey) {
+    const parent = treesOf(ds).find((x) => x.key === t.v3.diffBaseKey)
+    if (parent) return parent
+  }
   const gen = resolveBaseGen(ds, { ...state.sel, model: t.model, unit: t.unit, layer: t.layer, label: t.label, gen: t.gen })
   return gen ? findTreeOf(ds, t, { gen }) : null
 }
@@ -2113,8 +2676,57 @@ function chooseChip(fmt, choose) {
   return chip
 }
 
+/** 渲染单条 reroll 规则内容（兼容传统 keepElements 与 V4 buckets / keepOmni / intentIds） */
+function appendRerollSpecChips(fmt, row, r, { clickableIntent = false } = {}) {
+  if (Array.isArray(r?.intentIds) && r.intentIds.length) {
+    for (const iid of r.intentIds) {
+      const chip = el("code", "intent-id v4-intent-scope", iid)
+      chip.title = `仅活跃意图为「${iid}」时生效（V4 reroll.intentIds）`
+      if (clickableIntent) {
+        chip.addEventListener("click", () => document.getElementById(`intent-${iid}`)?.scrollIntoView({ block: "start", behavior: "smooth" }))
+      }
+      row.append(chip)
+    }
+  }
+  const buckets = sortedRerollBuckets(r?.buckets)
+  if (buckets.length) {
+    for (const b of buckets) {
+      const chip = el("span", "chip cat-dice v4-bucket-chip")
+      if (b.kind === "element") {
+        const svg = ELEMENT_DICE_SVG[b.element]
+        if (svg) {
+          const ic = svgIcon(svg, { size: "sm", title: `${ELEMENT_CN[b.element] ?? b.element}骰` })
+          if (ic) chip.append(ic)
+        }
+        chip.append(document.createTextNode(`${ELEMENT_CN[b.element] ?? b.element ?? "?"} ×${b.count ?? "?"}${b.priority != null && b.priority !== 0 ? ` p${b.priority}` : ""}`))
+        chip.title = "V4 固定元素锁骰桶（恒先于 anySame 桶；数值小者先处理）"
+      } else {
+        const ic = svgIcon("DiceSame", { size: "sm", title: "同色数量桶" })
+        if (ic) chip.append(ic)
+        chip.append(document.createTextNode(`同色最多 ×${b.count ?? "?"}${b.priority != null && b.priority !== 0 ? ` p${b.priority}` : ""}`))
+        chip.title = "V4 同色数量桶（anySame：在剩余未锁骰子里锁数量最多的一种颜色）"
+      }
+      row.append(chip)
+    }
+    if (r?.keepOmni === false) {
+      const ko = el("span", "chip cat-threat", "多余万能重投")
+      ko.title = "keepOmni: false — 未被任何桶占用的万能骰交回重投池"
+      row.append(ko)
+    } else {
+      const ko = el("span", "chip cat-process", "保留多余万能")
+      ko.title = "keepOmni 缺省 true — 未被任何桶占用的万能骰仍然保留"
+      row.append(ko)
+    }
+    if (r?.minKeep != null) row.append(el("span", "chip cat-dice", `兜底至少留 ${r.minKeep}`))
+  } else {
+    row.append(
+      el("span", "chip cat-dice", `保留 ${(r?.keepElements ?? []).map((e) => ELEMENT_CN[e] ?? e).join("/")}${r?.minKeep != null ? ` ≥${r.minKeep}` : ""}`),
+    )
+  }
+}
+
 /**
- * 开局条目（chooseActive / mulligan / reroll）与 selectCard 的变更摘要行。
+ * 开局条目（chooseActive / mulligan / reroll）、selectCard 与 onDefeatChooseActive 的变更摘要行。
  * 这些节**没有 then**——早前变更面板错误地复用了规则渲染器，于是把
  * `keep`/`toss`/`keepElements` 当成缺失的动作，渲染出 "unknown unknown"。
  */
@@ -2129,6 +2741,11 @@ function renderOpeningSummary(fmt, section, entry, badge = null) {
     if (!whens.length) row.append(el("span", "chip cat-process", "恒真"))
     else for (const c of whens) row.append(chipFor(fmt, c))
     row.append(el("span", "act switchActive", `出战 ${fmt.idName(entry?.characterDefId)}`))
+  } else if (section === "onDefeatChooseActive") {
+    const whens = Array.isArray(entry?.when) ? entry.when : []
+    if (!whens.length) row.append(el("span", "chip cat-process", "恒真"))
+    else for (const c of whens) row.append(chipFor(fmt, c))
+    row.append(el("span", "act switchActive", `阵亡补位 ${fmt.idName(entry?.targetDefId)}`))
   } else if (section === "mulligan") {
     // P2-8：when 是可选闸，先画闸再画 keep/toss（旧版整段忽略 when）
     const whens = Array.isArray(entry?.when) ? entry.when : []
@@ -2152,9 +2769,7 @@ function renderOpeningSummary(fmt, section, entry, badge = null) {
     const whens = Array.isArray(entry?.when) ? entry.when : []
     if (!whens.length) row.append(el("span", "chip cat-process", "恒真"))
     else for (const c of whens) row.append(chipFor(fmt, c))
-    row.append(
-      el("span", "chip cat-dice", `保留 ${(entry?.keepElements ?? []).map((e) => ELEMENT_CN[e] ?? e).join("/")}${entry?.minKeep != null ? ` ≥${entry.minKeep}` : ""}`),
-    )
+    appendRerollSpecChips(fmt, row, entry)
   }
   if (entry?.reason) row.append(el("span", "reason reason-inline", entry.reason))
   return row
@@ -2575,6 +3190,208 @@ function renderPlanSections(fmt, plan) {
   return section
 }
 
+/** ④d 全局手牌策略（V4 HandPolicyV1）：保护不弃 / 优先调和弃置 / 最晚出牌回合 */
+function renderHandPolicySection(fmt, plan) {
+  const n = normalizeHandPolicy(plan?.handPolicy)
+  if (!n) return null
+  const total = n.protect.length + n.preferDiscard.length + n.latePlayMaxRound.length
+  const section = sec(
+    "④d 全局手牌策略（handPolicy）",
+    [
+      n.protect.length ? `保护 ${n.protect.length}` : null,
+      n.preferDiscard.length ? `优先弃 ${n.preferDiscard.length}` : null,
+      n.latePlayMaxRound.length ? `最晚回合 ${n.latePlayMaxRound.length}` : null,
+    ].filter(Boolean).join(" · ") || `${total} 项`,
+    true,
+  )
+  section.dataset.section = "handpolicy"
+  section.dataset.planSection = "handPolicy"
+  const body = section.__body
+  body.append(
+    el(
+      "div",
+      "muted plan-note",
+      "V4 声明式手牌纪律：调和（elementalTuning）选弃牌与晚回合出牌约束；若意图节点自身也声明了 handPolicy，两者合并生效。",
+    ),
+  )
+  for (const grp of ["protect", "preferDiscard", "latePlayMaxRound"]) {
+    const items = n[grp]
+    if (!items.length) continue
+    const box = el("div", "subblock v4-hp-group")
+    box.append(el("h4", null, HAND_POLICY_GROUP_CN[grp] ?? grp, el("span", "tag", `${items.length} 项`)))
+    const list = el("div", "v4-hp-list")
+    for (const spec of items) list.append(renderHandPolicyEntryRow(fmt, grp, spec))
+    box.append(list)
+    body.append(box)
+  }
+  return section
+}
+
+/** ④e 公开状态局部前瞻（V4 LocalSearchV1） */
+function renderLocalSearchSection(fmt, plan) {
+  const ls = plan?.localSearch
+  if (!ls || typeof ls !== "object") return null
+  const triggersText = Array.isArray(ls.triggers) && ls.triggers.length
+    ? ls.triggers.map((t) => LOCAL_SEARCH_TRIGGER_CN[t] ?? t).join(" · ")
+    : "未声明触发口"
+  const hint = `${ls.enabled ? "已启用" : "已禁用"} · ${triggersText} · D${ls.maxDepth ?? "?"}/B${ls.beamWidth ?? "?"}/N${ls.maxNodes ?? "?"}`
+  const section = sec("④e 公开状态局部前瞻（localSearch）", hint, Boolean(ls.enabled))
+  section.dataset.section = "localsearch"
+  section.dataset.planSection = "localSearch"
+  const body = section.__body
+  body.append(
+    el(
+      "div",
+      "muted plan-note",
+      "LocalSearchV1 零全知公开状态局部前瞻（仅 action RPC）：仅使用公开可见信息 clone 推演，不偷看对手手牌或牌堆顺序。",
+    ),
+  )
+
+  const headRow = el("div", "opening-row")
+  headRow.append(
+    badge(ls.enabled ? "已启用" : "已禁用", ls.enabled ? "good" : "warn"),
+    el("span", "chip cat-process", `触发口：${triggersText}`),
+  )
+  if (ls.includeOpponentReply != null) {
+    headRow.append(el("span", "chip cat-opponent", ls.includeOpponentReply ? "含 1 步对手粗略回应" : "不含对手回应"))
+  }
+  body.append(headRow)
+
+  if (Array.isArray(ls.when) && ls.when.length) {
+    const wRow = el("div", "opening-row")
+    wRow.append(el("span", "kw", "WHEN"))
+    for (const c of ls.when) wRow.append(chipFor(fmt, c))
+    body.append(wRow)
+  }
+
+  const budgetKeys = ["maxDepth", "beamWidth", "maxNodes", "maxSearchesPerGame", "fastChainLimit", "overrideMargin", "candidateKinds"]
+  const hasParams = budgetKeys.some((k) => ls[k] !== undefined)
+  if (hasParams) {
+    const box = el("div", "subblock")
+    box.append(el("h4", null, "搜索预算与阈值"))
+    const grid = el("div", "v4-ls-grid")
+    for (const k of budgetKeys) {
+      if (ls[k] === undefined) continue
+      const kv = el("div", "v4-ls-kv")
+      kv.append(
+        el("span", "v4-ls-k", localSearchKeyLabel(k)),
+        el("span", "v4-ls-v", formatLocalSearchVal(fmt, k, ls[k])),
+      )
+      grid.append(kv)
+    }
+    box.append(grid)
+    body.append(box)
+  }
+
+  if (ls.pruning && typeof ls.pruning === "object" && Object.keys(ls.pruning).length) {
+    const box = el("div", "subblock")
+    box.append(el("h4", null, "剪枝策略（pruning）"))
+    const row = el("div", "opening-row")
+    for (const k of Object.keys(ls.pruning).sort()) {
+      if (ls.pruning[k] === undefined) continue
+      const on = Boolean(ls.pruning[k])
+      row.append(el("span", `chip ${on ? "cat-process" : ""}`.trim(), `${LOCAL_SEARCH_PRUNING_CN[k] ?? k}：${formatLocalSearchVal(fmt, `pruning.${k}`, ls.pruning[k])}`))
+    }
+    box.append(row)
+    body.append(box)
+  }
+
+  if (ls.leafWeights && typeof ls.leafWeights === "object" && Object.keys(ls.leafWeights).length) {
+    const box = el("div", "subblock")
+    box.append(el("h4", null, "叶子评估权重（leafWeights）"))
+    const grid = el("div", "v4-ls-grid")
+    for (const k of Object.keys(ls.leafWeights).sort()) {
+      if (ls.leafWeights[k] === undefined) continue
+      const kv = el("div", "v4-ls-kv")
+      kv.append(
+        el("span", "v4-ls-k", LOCAL_SEARCH_WEIGHT_CN[k] ?? k),
+        el("span", "v4-ls-v", formatLocalSearchVal(fmt, `leafWeights.${k}`, ls.leafWeights[k])),
+      )
+      grid.append(kv)
+    }
+    box.append(grid)
+    body.append(box)
+  }
+
+  if (ls.reason || ls.notes) {
+    body.append(el("div", "reason", ls.reason ?? ls.notes))
+  }
+  return section
+}
+
+/** ④f 角色职责声明（PlanRolesV1） */
+function renderRolesSection(fmt, plan) {
+  const roles = plan?.roles
+  if (!roles || typeof roles !== "object") return null
+  const carry = Array.isArray(roles.carry) ? roles.carry : []
+  const eq = Array.isArray(roles.equipment) ? roles.equipment : []
+  const sw = Array.isArray(roles.switchTriggers) ? roles.switchTriggers : []
+  const sc = Array.isArray(roles.skillChain) ? roles.skillChain : []
+  if (roles.opening == null && !carry.length && !eq.length && !sw.length && !sc.length) return null
+
+  const hint = [
+    roles.opening != null ? `首发 ${fmt.idName(roles.opening)}` : null,
+    carry.length ? `主C ${carry.length}` : null,
+    eq.length ? `装备 ${eq.length}` : null,
+    sw.length ? `换人触发 ${sw.length}` : null,
+    sc.length ? `技能链 ${sc.length} 步` : null,
+  ].filter(Boolean).join(" · ")
+  const section = sec("④f 角色职责声明（roles）", hint, false)
+  section.dataset.section = "roles"
+  const body = section.__body
+
+  if (roles.opening != null || carry.length) {
+    const row = el("div", "opening-row")
+    if (roles.opening != null) row.append(el("span", "chip cat-self", `首发位：${fmt.idName(roles.opening)}`))
+    if (carry.length) row.append(el("span", "chip cat-board", `主 C 候选：${carry.map((c) => fmt.idName(c)).join(" / ")}`))
+    body.append(row)
+  }
+  if (eq.length) {
+    const box = el("div", "subblock")
+    box.append(el("h4", null, "装备归属（equipment）"))
+    for (const e of eq) {
+      const row = el("div", "opening-row")
+      row.append(
+        el("span", "cardchip act", fmt.idName(e.cardDefId)),
+        el("span", "kw", "→"),
+        el("span", "chip cat-self", fmt.idName(e.target)),
+      )
+      if (e.reason) row.append(el("span", "reason reason-inline", e.reason))
+      box.append(row)
+    }
+    body.append(box)
+  }
+  if (sw.length) {
+    const box = el("div", "subblock")
+    box.append(el("h4", null, "换人触发（switchTriggers）"))
+    for (const s of sw) {
+      const row = el("div", "opening-row")
+      for (const c of s.when ?? []) row.append(chipFor(fmt, c))
+      if (!(s.when ?? []).length) row.append(el("span", "chip cat-process", "恒真"))
+      row.append(el("span", "act switchActive", `换入 ${fmt.idName(s.to)}`))
+      if (s.reason) row.append(el("span", "reason reason-inline", s.reason))
+      box.append(row)
+    }
+    body.append(box)
+  }
+  if (sc.length) {
+    const box = el("div", "subblock")
+    box.append(el("h4", null, "分回合技能链（skillChain）"))
+    for (const st of sc) {
+      const row = el("div", "opening-row")
+      row.append(
+        el("span", "chip cat-process", `R${st.round ?? "?"}`),
+        el("span", "chip cat-self", fmt.idName(st.characterDefId)),
+        el("span", "act useSkill", st.skillDefId != null ? fmt.idName(st.skillDefId) : (SKILL_TYPE_CN[st.skillType] ?? st.skillType ?? "技能")),
+      )
+      if (st.reason) row.append(el("span", "reason reason-inline", st.reason))
+      box.append(row)
+    }
+    body.append(box)
+  }
+  return section
+}
+
 /* ── 顶层段（values / budget）的人话渲染：新增 / 删除 / 修改逐条列出 ── */
 
 /**
@@ -2667,10 +3484,91 @@ function renderBudgetEntry(fmt, entry, kind = null, baseEntry = null) {
   return row
 }
 
+/** 单条 handPolicy 条目（正文与变更清单共用） */
+function renderHandPolicyEntryRow(fmt, group, spec, { kind = null, baseSpec = null } = {}) {
+  const row = el("div", "opening-row change-row sw-line")
+  if (kind) {
+    const [text, cls] = CHANGE_LABEL[kind] ?? [kind, "chg"]
+    row.append(el("span", `rbadge ${cls}`, text))
+  }
+  const grpCls = group === "protect" ? "cat-self" : group === "preferDiscard" ? "cat-dice" : "cat-threat"
+  const grpShort = group === "protect" ? "保护" : group === "preferDiscard" ? "优先弃" : "最晚回合"
+  row.append(el("span", `chip ${grpCls}`, grpShort))
+  if (spec?.cardDefId != null) {
+    const cc = el("span", "chip cat-hand")
+    const pic = cardIcon(spec.cardDefId, { size: "sm", title: fmt.idName(spec.cardDefId) })
+    if (pic) cc.append(pic)
+    cc.append(document.createTextNode(`「${fmt.idName(spec.cardDefId)}」`))
+    cc.title = `cardDefId = ${spec.cardDefId}`
+    row.append(cc)
+  }
+  const whens = Array.isArray(spec?.when) ? spec.when : []
+  if (whens.length) {
+    row.append(el("span", "kw", "IF"))
+    for (const c of whens) row.append(chipFor(fmt, c))
+  }
+  if (group === "latePlayMaxRound") {
+    const rnd = el("span", "chip cat-process", `最晚 R${spec?.round ?? "?"}`)
+    rnd.title = `round > ${spec?.round ?? "?"} 时拒打该牌`
+    row.append(rnd)
+    if (kind === "modified" && baseSpec && baseSpec.round !== spec?.round) {
+      row.append(el("span", "delta-item warn", `round ${baseSpec.round} → ${spec?.round}`))
+    }
+  } else {
+    if (spec?.priority != null) row.append(el("span", "chip cat-process", `优先级 ${spec.priority}`))
+    if (spec?.lastRound != null) row.append(el("span", "chip cat-process", `有效期 ≤R${spec.lastRound}`))
+    if (kind === "modified" && baseSpec) {
+      if (baseSpec.priority !== spec?.priority) row.append(el("span", "delta-item warn", `priority ${baseSpec.priority ?? 0} → ${spec?.priority ?? 0}`))
+      if (baseSpec.lastRound !== spec?.lastRound) row.append(el("span", "delta-item warn", `lastRound ${baseSpec.lastRound ?? "—"} → ${spec?.lastRound ?? "—"}`))
+    }
+  }
+  if (spec?.reason) row.append(el("span", "reason reason-inline", spec.reason))
+  return row
+}
+
+function renderHandPolicyDeltaEntry(fmt, entry, kind = null, baseEntry = null) {
+  return renderHandPolicyEntryRow(fmt, entry?.group, entry?.spec, { kind, baseSpec: baseEntry?.spec ?? null })
+}
+
+function localSearchKeyLabel(key) {
+  if (key.startsWith("leafWeights.")) {
+    const k = key.slice("leafWeights.".length)
+    return `权重 · ${LOCAL_SEARCH_WEIGHT_CN[k] ?? k}`
+  }
+  if (key.startsWith("pruning.")) {
+    const k = key.slice("pruning.".length)
+    return `剪枝 · ${LOCAL_SEARCH_PRUNING_CN[k] ?? k}`
+  }
+  return LOCAL_SEARCH_PARAM_CN[key] ?? key
+}
+
+function formatLocalSearchVal(fmt, key, val) {
+  if (val === undefined || val === null) return "—"
+  if (key === "triggers" && Array.isArray(val)) return val.map((t) => LOCAL_SEARCH_TRIGGER_CN[t] ?? t).join(" / ") || "（空）"
+  if (key === "candidateKinds" && Array.isArray(val)) return val.map((k) => ACTION_CN[k] ?? k).join(" / ") || "（空）"
+  if (key === "when" && Array.isArray(val)) return val.length ? val.map((c) => fmt.condition(c).raw).join(" ∧ ") : "恒真"
+  if (typeof val === "boolean") return val ? "是" : "否"
+  return String(val)
+}
+
+function renderLocalSearchDeltaEntry(fmt, entry, kind = null, baseEntry = null) {
+  const row = el("div", "opening-row change-row sw-line")
+  if (kind) {
+    const [text, cls] = CHANGE_LABEL[kind] ?? [kind, "chg"]
+    row.append(el("span", `rbadge ${cls}`, text))
+  }
+  row.append(el("code", "refchip", String(entry?.key ?? "")))
+  row.append(el("span", "chip cat-process", localSearchKeyLabel(String(entry?.key ?? ""))))
+  if (kind === "modified" && baseEntry) {
+    row.append(el("span", "delta-item warn", `${formatLocalSearchVal(fmt, entry?.key, baseEntry.value)} → ${formatLocalSearchVal(fmt, entry?.key, entry?.value)}`))
+  } else {
+    row.append(el("span", "delta-item", formatLocalSearchVal(fmt, entry?.key, entry?.value)))
+  }
+  return row
+}
+
 /**
- * 顶层段（values / budget）的变更块。**整段新增/删除时逐条列全**——
- * 「round1/round2 的 r1 都删了 budget 段」正是这一形态：规则链一字未动，
- * 只有这一段消失，靠这里才看得见。
+ * 顶层段（values / budget / handPolicy / localSearch）的变更块。**整段新增/删除时逐条列全**。
  */
 function renderPlanSectionDelta(fmt, s) {
   const wrap = el("div", "subblock section-delta")
@@ -2691,13 +3589,27 @@ function renderPlanSectionDelta(fmt, s) {
   counts.append(mk("add", s.counts.added, "新增条目"), mk("mod", s.counts.modified, "改写条目"), mk("del", s.counts.removed, "删除条目"), mk("rsn", s.counts.same, "未变条目"))
   wrap.append(counts)
 
-  const render = s.key === "values" ? renderValueEntry : renderBudgetEntry
+  const render =
+    s.key === "values"
+      ? renderValueEntry
+      : s.key === "budget"
+        ? renderBudgetEntry
+        : s.key === "handPolicy"
+          ? renderHandPolicyDeltaEntry
+          : renderLocalSearchDeltaEntry
   for (const j of s.added) wrap.append(render(fmt, s.curList[j], "added"))
   for (const m of s.modified) wrap.append(render(fmt, s.curList[m.curIndex], "modified", s.baseList[m.baseIndex]))
   for (const i of s.removed) wrap.append(render(fmt, s.baseList[i], "removed"))
 
-  const jump = el("button", "fchip", "跳到价值表与骰预算")
-  jump.addEventListener("click", () => document.querySelector('[data-section="plansections"]')?.scrollIntoView({ block: "start", behavior: "smooth" }))
+  const jumpMap = {
+    values: ["跳到价值表与骰预算", '[data-section="plansections"]'],
+    budget: ["跳到价值表与骰预算", '[data-section="plansections"]'],
+    handPolicy: ["跳到手牌策略", '[data-section="handpolicy"]'],
+    localSearch: ["跳到局部搜索", '[data-section="localsearch"]'],
+  }
+  const [jumpText, jumpSel] = jumpMap[s.key] ?? ["跳到对应章节", '[data-section="plansections"]']
+  const jump = el("button", "fchip", jumpText)
+  jump.addEventListener("click", () => document.querySelector(jumpSel)?.scrollIntoView({ block: "start", behavior: "smooth" }))
   wrap.append(jump)
   return wrap
 }
@@ -2746,7 +3658,15 @@ function renderDeltaBody(fmt, delta, basePlan, curPlan, { allGroups = false } = 
       const l = el("div", "intent-line mesh-delta-line")
       l.append(el("code", "intent-id", c.cur.id))
       for (const f of c.fields) {
-        l.append(el("span", "delta-item warn", f.conds ? `${f.key} 条件变化` : `${f.key}: ${JSON.stringify(f.from)} → ${JSON.stringify(f.to)}`))
+        if (f.conds) l.append(el("span", "delta-item warn", `${f.key} 条件变化`))
+        else if (f.key === "evidence") l.append(el("span", "delta-item", `evidence: ${evidenceText(f.from)} → ${evidenceText(f.to)}`))
+        else if (f.key === "phaseClass") l.append(el("span", "delta-item warn", `阶段类别: ${PHASE_CLASS_CN[f.from] ?? f.from ?? "未标"} → ${PHASE_CLASS_CN[f.to] ?? f.to ?? "未标"}`))
+        else if (f.key === "allowEarlyEndForInitiative") l.append(el("span", "delta-item warn", `提前结束抢先手: ${f.from ? "是" : "否"} → ${f.to ? "是" : "否"}`))
+        else if (f.key === "handPolicy") l.append(el("span", "delta-item warn", "意图手牌策略变化"))
+        else if (f.key === "horizon") {
+          const hr = (h) => (h ? `${h.min ?? "—"}–${h.max ?? "—"}` : "无闸")
+          l.append(el("span", "delta-item", `动作数闸: ${hr(f.from)} → ${hr(f.to)}`))
+        } else l.append(el("span", "delta-item warn", `${f.key}: ${JSON.stringify(f.from)} → ${JSON.stringify(f.to)}`))
       }
       if (c.counts.changed) l.append(el("span", "delta-item warn", `局部规则 +${c.counts.added} ~${c.counts.modified} −${c.counts.removed}`))
       if (c.edgesAdded.length) l.append(el("span", "delta-item", `边 +${c.edgesAdded.map((e) => e.to).join("/")}`))
@@ -2761,10 +3681,15 @@ function renderDeltaBody(fmt, delta, basePlan, curPlan, { allGroups = false } = 
   }
   if (delta.totals.openingChanged > 0) {
     const ob = el("div", "subblock")
-    ob.append(el("h4", null, "开局变动", el("span", "tag", "出战 / 换牌 / 重掷 / 选牌")))
-    const labelMap = { chooseActive: "出战角色", mulligan: "换牌", reroll: "重掷", selectCard: "选牌" }
-    const listOf = (planObj, key) => (key === "selectCard" ? (planObj?.selectCard ?? []) : (planObj?.opening?.[key] ?? []))
-    for (const key of ["chooseActive", "mulligan", "reroll", "selectCard"]) {
+    ob.append(el("h4", null, "开局与替补变动", el("span", "tag", "出战 / 换牌 / 重掷 / 选牌 / 阵亡补位")))
+    const labelMap = { chooseActive: "出战角色", mulligan: "换牌", reroll: "重掷", selectCard: "选牌", onDefeatChooseActive: "阵亡补位" }
+    const listOf = (planObj, key) =>
+      key === "selectCard"
+        ? (planObj?.selectCard ?? [])
+        : key === "onDefeatChooseActive"
+          ? (planObj?.onDefeatChooseActive ?? [])
+          : (planObj?.opening?.[key] ?? [])
+    for (const key of ["chooseActive", "mulligan", "reroll", "selectCard", "onDefeatChooseActive"]) {
       const d = delta.opening[key]
       if (!d || d.changed === 0) continue
       const line = el("div", "opening-row change-row")
@@ -2838,10 +3763,11 @@ function renderChangePanel(fmt, baseTree, basePlan, curTree, curPlan, delta) {
       sum.append(o)
     }
   }
+  const SECTION_SHORT = { values: "价值表", budget: "骰预算", handPolicy: "手牌策略", localSearch: "局部搜索" }
   for (const s of delta.sections ?? []) {
     if (!s.counts.changed) continue
     const o = el("span", `ccount ${s.status === "added" ? "add" : s.status === "removed" ? "del" : "mod"}`)
-    const label = s.key === "values" ? "价值表" : "骰预算"
+    const label = SECTION_SHORT[s.key] ?? s.label ?? s.key
     o.append(el("b", null, String(s.counts.changed)), document.createTextNode(` ${label}段变动`))
     o.title = s.status === "added" ? `${s.label}：本代整段新增（上一代无此顶层键）` : s.status === "removed" ? `${s.label}：本代整段删除（顶层键被摘掉，执行期行为回到缺省）` : `${s.label}：+${s.counts.added} ~${s.counts.modified} −${s.counts.removed}`
     sum.append(o)
@@ -2865,7 +3791,7 @@ function renderChangePanel(fmt, baseTree, basePlan, curTree, curPlan, delta) {
   }
   for (const s of delta.sections ?? []) {
     if (!s.counts.changed) continue
-    const label = s.key === "values" ? "价值表" : "骰预算"
+    const label = SECTION_SHORT[s.key] ?? s.label ?? s.key
     const b = el("button", "fchip", `${label}${s.status === "added" ? " 新增" : s.status === "removed" ? " 删除" : ` ${s.counts.changed}`}`)
     b.addEventListener("click", () => document.querySelector(`[data-plan-section="${s.key}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" }))
     tools.append(b)
@@ -2884,19 +3810,29 @@ function renderChangePanel(fmt, baseTree, basePlan, curTree, curPlan, delta) {
 /**
  * 规则卡上的「实战读数」徽章：命中次数（来自 run 目录 summary.json 的 perRuleHits）。
  * `hits` 为 null（没跑过 / 没证据）时完全不渲染，不显示 0——0 与「没数据」必须分开。
+ * `keyOrSpec` 可为字符串（既有直传键）或规则坐标对象（自动兼容 V3 分层前缀键与无前缀旧键）。
  */
-function hitBadge(hits, key) {
+function hitBadge(hits, keyOrSpec, thenMiss = null) {
   if (!hits) return null
-  const n = hits[key]
-  const miss = null
+  let key
+  let n
+  if (typeof keyOrSpec === "string") {
+    key = keyOrSpec
+    n = hits[key]
+  } else {
+    const res = resolveRuleHit(hits, keyOrSpec)
+    key = res.key
+    n = res.count
+  }
+  const missCount = thenMiss && thenMiss[key] != null ? thenMiss[key] : null
   const b = el("span", `hit-badge${n ? "" : " is-zero"}`)
   b.append(svgIcon("TriggerIcon") ?? document.createTextNode(""))
   b.append(el("b", null, n == null ? "—" : String(n)))
   b.append(document.createTextNode(" 次命中"))
   b.title =
     n == null
-      ? `本 run 组从未命中该规则（键 ${key}）`
-      : `实战命中 ${n} 次（规则归因键 ${key}）${miss ?? ""}`
+      ? `本 run 组从未命中该规则（键 ${key}）` + (missCount != null ? `\n动作不可执行落空（thenMiss）：${missCount} 次` : "")
+      : `实战命中 ${n} 次（规则归因键 ${key}）` + (missCount != null ? `\n动作不可执行落空（thenMiss）：${missCount} 次` : "")
   return b
 }
 
@@ -2904,7 +3840,7 @@ function hitBadge(hits, key) {
  * 规则链渲染；rules 为原始规则数组，match 为 matchChains 结果（可空）；baseRules 供改写明细用。
  * `hits` + `hitKey` 同时给出时，每条规则附「实战命中 N 次」（证据来自 battles run 的 perRuleHits）。
  */
-function renderChain(fmt, rules, { match = null, baseRules = null, shadowed = null, layerTag = null, hits = null, hitKey = null } = {}) {
+function renderChain(fmt, rules, { match = null, baseRules = null, shadowed = null, layerTag = null, hits = null, thenMiss = null, hitKey = null } = {}) {
   const chain = el("div", "chain")
   const sorted = [...(rules ?? [])].map((r, i) => ({ r, i })).sort((a, b) => (a.r.priority ?? 0) - (b.r.priority ?? 0) || a.i - b.i)
 
@@ -2912,13 +3848,11 @@ function renderChain(fmt, rules, { match = null, baseRules = null, shadowed = nu
     const row = el("article", "rule")
     const idx = el("div", "rule-idx", String(r.priority ?? "?"))
     const card = el("div", "rule-card")
+    // 单一 .rule-badges 容器：避免命中/变更/遮蔽三个绝对定位盒子彼此覆盖
+    const badges = el("div", "rule-badges")
     if (hits && hitKey) {
-      const hb = hitBadge(hits, hitKey(r))
-      if (hb) {
-        const box = el("div", "rule-badges")
-        box.append(hb)
-        card.append(box)
-      }
+      const hb = hitBadge(hits, hitKey(r), thenMiss)
+      if (hb) badges.append(hb)
     }
     const d = match?.byIndex?.get(i)
     // matchChains：不在 byIndex 里即「本代新增」（removed 只出现在 base 侧）
@@ -2926,7 +3860,6 @@ function renderChain(fmt, rules, { match = null, baseRules = null, shadowed = nu
     if (match) {
       card.dataset.status = status === "same" ? "" : status
       card.dataset.changed = status === "same" ? "0" : "1"
-      const badges = el("div", "rule-badges")
       if (status !== "same") {
         const [text, cls] = CHANGE_LABEL[status] ?? [status, "chg"]
         const b = el("span", `rbadge ${cls}`, text)
@@ -2936,20 +3869,23 @@ function renderChain(fmt, rules, { match = null, baseRules = null, shadowed = nu
         }
         badges.append(b)
       }
-      if (badges.childNodes.length) card.append(badges)
     }
     if (shadowed?.has(i)) {
       card.classList.add("is-shadowed")
-      const b = el("div", "rule-badges")
-      b.append(el("span", "rbadge shadow", "遮蔽"))
-      card.append(b)
+      badges.append(el("span", "rbadge shadow", "遮蔽"))
     }
+    if (badges.childNodes.length) card.append(badges)
 
     const whenLine = el("div", "rule-line")
     whenLine.append(el("span", "kw", "WHEN"))
     const whens = Array.isArray(r.when) ? r.when : []
     // layerTag 是**文本**（层归属标注）；传元素进来会被 textContent 变成 "[object …]"
     if (layerTag) whenLine.append(el("span", "chip layer-tag", layerTag))
+    if (r.insertBefore) {
+      const ib = el("span", "chip v4-tag", `插入锚点 ${r.insertBefore}`)
+      ib.title = `V4 insertBefore：声明插在规则 ${r.insertBefore} 之前`
+      whenLine.append(ib)
+    }
     // 改写时把条件集合差直接标在 WHEN 行：新增条件绿色、被删条件红删除线
     const delta = match && d && baseRules && status !== "added" && status !== "same" ? ruleDelta(baseRules[d.baseIndex], r) : null
     const addedKeys = new Set((delta?.condAdded ?? []).map(conditionKey))
@@ -3021,9 +3957,31 @@ function svgEl(tag, attrs = {}) {
  */
 export function ruleHitKey({ scope = "global", priority, phaseId = null, intentId = null, layerPrefix = null } = {}) {
   const bare =
-    scope === "phase" ? `phase:${phaseId ?? "?"}:${priority}` : scope === "opening" ? "opening:0" : `global:${priority}`
-  if (intentId) return `intent:${intentId}:${bare}`
+    scope === "phase"
+      ? `phase:${phaseId ?? "?"}:${priority}`
+      : scope === "opening"
+        ? "opening:0"
+        : scope === "script"
+          ? `script:${priority}`
+          : `global:${priority}`
+  if (intentId) return `${layerPrefix ?? ""}intent:${intentId}:${bare}`
   return `${layerPrefix ?? ""}${bare}`
+}
+
+/**
+ * 在 perRuleHits 中解析规则命中数：兼容 WP1/V3 分层意图键（`general:intent:...` /
+ * `single:<label>:intent:...`）与旧无层前缀键（`intent:...` / `global:...`）。
+ */
+export function resolveRuleHit(hits, { scope = "global", priority, phaseId = null, intentId = null, layer = null, label = null } = {}) {
+  if (!hits) return { key: ruleHitKey({ scope, priority, phaseId, intentId }), count: null }
+  const lp = layer === "general" ? "general:" : layer === "single" && label ? `single:${label}:` : null
+  const candidates = []
+  if (lp) candidates.push(ruleHitKey({ scope, priority, phaseId, intentId, layerPrefix: lp }))
+  candidates.push(ruleHitKey({ scope, priority, phaseId, intentId }))
+  for (const k of candidates) {
+    if (hits[k] != null) return { key: k, count: hits[k] }
+  }
+  return { key: candidates[0], count: null }
 }
 
 /** 意图 kind → 徽章（未知 kind 原样显示，不吞） */
@@ -3240,7 +4198,11 @@ function renderMeshGraph(fmt, mesh) {
       tabindex: "0",
     })
     const tip = document.createElementNS(SVG_NS, "title")
-    tip.textContent = `${n.id}${n.label ? ` · ${n.label}` : ""}\nkind=${n.kind ?? "未标注"} · 入口 priority ${n.entryPriority ?? "—"}\n${n.rules.length} 条局部规则 · ${n.edges.length} 条出边`
+    tip.textContent = `${n.id}${n.label ? ` · ${n.label}` : ""}\nkind=${n.kind ?? "未标注"}${n.phaseClass ? ` · 阶段=${PHASE_CLASS_CN[n.phaseClass] ?? n.phaseClass}` : ""}${n.allowEarlyEndForInitiative ? " · 允许提前结束抢先手" : ""} · 入口 priority ${n.entryPriority ?? "—"}\n${n.rules.length} 条局部规则 · ${n.edges.length} 条出边`
+    if (n.handPolicy) {
+      const hpN = (n.handPolicy.protect?.length ?? 0) + (n.handPolicy.preferDiscard?.length ?? 0) + (n.handPolicy.latePlayMaxRound?.length ?? 0)
+      if (hpN) tip.textContent += `\n局部手牌策略 ${hpN} 项`
+    }
     if (n.script) {
       tip.textContent += `\n脚本 ${n.script.steps.length} 步 · 耗尽后 ${
         n.script.afterExhausted === "restart" ? "循环复位（游标归零重跑）" : "交回局部规则链"
@@ -3249,11 +4211,18 @@ function renderMeshGraph(fmt, mesh) {
     g.append(tip)
     g.append(svgEl("rect", { width: MESH_NODE_W, height: MESH_NODE_H, rx: 9, class: "mesh-node-box" }))
     const t1 = svgEl("text", { x: 11, y: 21, class: "mesh-node-id" })
-    t1.textContent = n.id.length > 22 ? `${n.id.slice(0, 21)}…` : n.id
+    const maxIdLen = n.phaseClass || mesh.shadowedIds.has(n.id) ? 17 : 22
+    t1.textContent = n.id.length > maxIdLen ? `${n.id.slice(0, maxIdLen - 1)}…` : n.id
     const t2 = svgEl("text", { x: 11, y: 40, class: "mesh-node-sub" })
     const kindText = n.kind ? (INTENT_KIND_CN[n.kind] ?? n.kind) : "未标注"
     t2.textContent = `${kindText} · 规则 ${n.rules.length} · 出边 ${n.edges.length}`
     g.append(t1, t2)
+    if (n.phaseClass) {
+      const px = mesh.shadowedIds.has(n.id) ? MESH_NODE_W - 40 : MESH_NODE_W - 11
+      const tp = svgEl("text", { x: px, y: 21, class: `mesh-node-phase phase-${n.phaseClass}`, "text-anchor": "end" })
+      tp.textContent = PHASE_CLASS_SHORT[n.phaseClass] ?? n.phaseClass
+      g.append(tp)
+    }
     // 脚本徽章（§5）：步数 + restart（循环复位）。restart 是 P2 新增事件，
     // 与 exhausted 互斥——同一拍只落一个，故节点上只标一个符号。
     if (n.script) {
@@ -3310,7 +4279,7 @@ function scriptRateText(r) {
 }
 
 /** 单个脚本步（意图卡里的一行）：步序 · id · checkpoint chips · THEN · 策略 · 步级命中徽章 */
-function renderScriptStep(fmt, node, st, { hits = null } = {}) {
+function renderScriptStep(fmt, node, st, { hits = null, thenMiss = null, layer = null, label = null } = {}) {
   const box = el("div", "script-step")
   box.dataset.step = String(st.idx)
   if (st.hasDiceGate) box.classList.add("has-dice-gate")
@@ -3341,8 +4310,8 @@ function renderScriptStep(fmt, node, st, { hits = null } = {}) {
   const cpfChip = el("span", `chip script-policy script-policy-cpf${st.onCheckpointFail === "fallback-to-rules" ? " is-fallback" : ""}`, `门槛未过→${scriptPolicyLabelCn(st.onCheckpointFail)}`)
   cpfChip.title = "on_checkpoint_fail：轮到此步时 checkpoint 不全真时的行为（缺省 abort）"
   line.append(missChip, cpfChip)
-  // 步级命中徽章：**与规则卡同一套机制**（perRuleHits 的 `intent:<id>:script:<k>` 键）
-  const hb = hitBadge(hits, scriptStepKey(node.id, st.idx))
+  // 步级命中徽章：**与规则卡同一套机制**（兼容分层 intent 键与无前缀 intent:<id>:script:<k>）
+  const hb = hitBadge(hits, { scope: "script", priority: st.idx, intentId: node.id, layer, label }, thenMiss)
   if (hb) line.append(hb)
   box.append(line)
   if (st.reason) box.append(el("div", "script-step-reason", st.reason))
@@ -3622,8 +4591,9 @@ function renderScriptLedgerSection(fmt, plan, tree, { hits = null } = {}) {
 
 /** 单个意图卡：进（entry）/ 在（rules）/ 判定（windows）/ 出（edges） */
 
-function renderIntentCard(fmt, mesh, node, { rank = null, delta = null, hits = null } = {}) {
-  const card = el("article", "intent-card")
+function renderIntentCard(fmt, mesh, node, { rank = null, delta = null, hits = null, thenMiss = null, layer = null, label = null } = {}) {
+  const kindCls = node.kind ? ` kind-${INTENT_KIND_LIST.includes(node.kind) ? node.kind : "other"}` : ""
+  const card = el("article", `intent-card${kindCls}`)
   card.id = `intent-${node.id}`
   card.dataset.text = `${node.id} ${node.label ?? ""} ${node.kind ?? ""}`.toLowerCase()
 
@@ -3631,6 +4601,16 @@ function renderIntentCard(fmt, mesh, node, { rank = null, delta = null, hits = n
   if (rank != null) head.append(el("span", "intent-rank", `#${rank}`))
   head.append(el("span", "intent-pri", `入口 ${node.entryPriority ?? "—"}`))
   head.append(kindBadge(node.kind))
+  if (node.phaseClass) {
+    const pb = el("span", `phase-badge phase-${node.phaseClass}`, PHASE_CLASS_CN[node.phaseClass] ?? node.phaseClass)
+    pb.title = `V4 阶段类别：${PHASE_CLASS_CN[node.phaseClass] ?? node.phaseClass}`
+    head.append(pb)
+  }
+  if (node.allowEarlyEndForInitiative) {
+    const eb = el("span", "badge v4-tag", "提前结束抢先手")
+    eb.title = "allowEarlyEndForInitiative=true：本意图允许在剩余少量骰时提前结束以抢下回合先手"
+    head.append(eb)
+  }
   head.append(el("code", "intent-id", node.id))
   if (node.label) head.append(el("span", "intent-label", node.label))
   if (mesh.shadowedIds.has(node.id)) head.append(el("span", "rbadge shadow", "被恒真入口遮蔽"))
@@ -3672,7 +4652,7 @@ function renderIntentCard(fmt, mesh, node, { rank = null, delta = null, hits = n
     }
     sh.append(el("span", "intent-hint", `${node.script.steps.length} 步 · 数组序 = 执行序（步**没有** priority）· 每步先 checkpoint 后 then`))
     box.append(sh)
-    for (const st of node.script.steps) box.append(renderScriptStep(fmt, node, st, { hits }))
+    for (const st of node.script.steps) box.append(renderScriptStep(fmt, node, st, { hits, thenMiss, layer, label }))
     card.append(box)
   }
 
@@ -3690,10 +4670,22 @@ function renderIntentCard(fmt, mesh, node, { rank = null, delta = null, hits = n
         shadowed: findShadowed(node.rules),
         layerTag: `意图 ${node.id}`,
         hits,
-        hitKey: (rule) => ruleHitKey({ scope: "global", priority: rule?.priority, intentId: node.id }),
+        thenMiss,
+        hitKey: (rule) => ({ scope: "global", priority: rule?.priority, intentId: node.id, layer, label }),
       }),
     )
   card.append(rulesBox)
+
+  if (node.handPolicy) {
+    const hpWrap = el("div", "intent-line intent-handpolicy")
+    hpWrap.append(el("span", "kw", "HAND POLICY"))
+    const list = el("div", "v4-hp-list")
+    for (const grp of ["protect", "preferDiscard", "latePlayMaxRound"]) {
+      for (const spec of node.handPolicy[grp] ?? []) list.append(renderHandPolicyEntryRow(fmt, grp, spec))
+    }
+    hpWrap.append(list)
+    card.append(hpWrap)
+  }
 
   // 窗口判定 + 动作数闸
   const win = el("div", "intent-line")
@@ -3783,6 +4775,24 @@ function renderMeshDiagnostics(mesh) {
     line.append(el("span", "kw", label), el("span", null, list.join("、")))
     box.append(line)
   }
+  if (mesh.v4Stage?.hasAny) {
+    const sc = mesh.v4Stage.counts
+    const earlyN = mesh.nodes.filter((n) => n.allowEarlyEndForInitiative).length
+    const sLine = el("div", "intent-line mesh-v4-stage")
+    sLine.append(
+      el("span", "kw", "V4 阶段"),
+      el("span", "phase-badge phase-opening", `开局 ${sc.opening}`),
+      el("span", "phase-badge phase-convert", `转轴 ${sc.convert}`),
+      el("span", "phase-badge phase-close", `收官 ${sc.close}`),
+    )
+    if (sc.unlabeled) sLine.append(el("span", "chip", `未标 ${sc.unlabeled}`))
+    sLine.append(el("span", "chip", `跨阶段边 ${mesh.v4Stage.crossClassEdges}`))
+    if (earlyN) sLine.append(el("span", "chip v4-tag", `抢先手结束 ${earlyN}`))
+    if (mesh.v4Stage.missingClasses?.length) {
+      sLine.append(el("span", "delta-item warn", `缺失阶段：${mesh.v4Stage.missingClasses.map((c) => PHASE_CLASS_SHORT[c] ?? c).join("/")}`))
+    }
+    box.append(sLine)
+  }
   return box
 }
 
@@ -3790,7 +4800,7 @@ function renderMeshDiagnostics(mesh) {
  * ③ 意图网（GamePlanV2 专用）。与 V1 的「③ 阶段闸」互斥：
  * 有 `intents` 就是 V2 形态，阶段闸在 V2 里仍可能存在（两者并存），故两节都渲染。
  */
-function renderMeshSection(fmt, plan, { meshDelta = null, hits = null } = {}) {
+function renderMeshSection(fmt, plan, { meshDelta = null, hits = null, thenMiss = null, layer = null, label = null } = {}) {
   const mesh = meshOf(plan)
   if (!mesh) return null
   const section = sec(
@@ -3838,6 +4848,9 @@ function renderMeshSection(fmt, plan, { meshDelta = null, hits = null } = {}) {
       for (const f of c.fields) {
         if (f.conds) line.append(el("span", "delta-item warn", `${f.key} 条件变化`))
         else if (f.key === "evidence") line.append(el("span", "delta-item", `evidence: ${evidenceText(f.from)} → ${evidenceText(f.to)}`))
+        else if (f.key === "phaseClass") line.append(el("span", "delta-item warn", `阶段类别: ${PHASE_CLASS_CN[f.from] ?? f.from ?? "未标"} → ${PHASE_CLASS_CN[f.to] ?? f.to ?? "未标"}`))
+        else if (f.key === "allowEarlyEndForInitiative") line.append(el("span", "delta-item warn", `提前结束抢先手: ${f.from ? "是" : "否"} → ${f.to ? "是" : "否"}`))
+        else if (f.key === "handPolicy") line.append(el("span", "delta-item warn", "意图手牌策略变化"))
         else if (f.key === "horizon") {
           const hr = (h) => (h ? `${h.min ?? "—"}–${h.max ?? "—"}` : "无闸")
           line.append(el("span", "delta-item", `动作数闸: ${hr(f.from)} → ${hr(f.to)}`))
@@ -3864,7 +4877,7 @@ function renderMeshSection(fmt, plan, { meshDelta = null, hits = null } = {}) {
 
   const cards = el("div", "intent-cards")
   mesh.entryOrder.forEach((node, i) => {
-    cards.append(renderIntentCard(fmt, mesh, node, { rank: i + 1, delta: statusById.get(node.id) ?? null, hits }))
+    cards.append(renderIntentCard(fmt, mesh, node, { rank: i + 1, delta: statusById.get(node.id) ?? null, hits, thenMiss, layer, label }))
   })
   // 上一代有、本代删掉的意图：列在最后，保留它的局部链供对照
   for (const dead of meshDelta?.removed ?? []) {
@@ -3933,11 +4946,27 @@ function renderOpening(fmt, plan) {
     const row = el("div", "opening-row")
     for (const c of r.when ?? []) row.append(chipFor(fmt, c))
     if (!(r.when ?? []).length) row.append(el("span", "chip cat-process", "恒真"))
-    row.append(el("span", "chip cat-dice", `保留 ${(r.keepElements ?? []).map((e) => ELEMENT_CN[e] ?? e).join("/")}${r.minKeep != null ? ` ≥${r.minKeep}` : ""}`))
+    appendRerollSpecChips(fmt, row, r, { clickableIntent: true })
     if (r.reason) row.append(el("span", "reason reason-inline", r.reason))
     re.append(row)
   }
   wrap.append(re)
+
+  // onDefeatChooseActive（V4）：阵亡换人专用策略；仅在声明了规则时渲染
+  if ((plan.onDefeatChooseActive ?? []).length) {
+    const dc = el("div", "subblock")
+    dc.dataset.section = "defeat-choose-active"
+    dc.append(el("h4", null, "阵亡补位选人", el("span", "tag", "V4 onDefeatChooseActive · 首条 when 全真者生效 · 未中则回落开局出战顺序")))
+    for (const r of plan.onDefeatChooseActive) {
+      const row = el("div", "opening-row")
+      for (const c of r.when ?? []) row.append(chipFor(fmt, c))
+      if (!(r.when ?? []).length) row.append(el("span", "chip cat-process", "恒真"))
+      row.append(el("span", "act switchActive", `补位 ${fmt.idName(r.characterDefId)}`))
+      if (r.reason) row.append(el("span", "reason reason-inline", r.reason))
+      dc.append(row)
+    }
+    wrap.append(dc)
+  }
 
   // selectCard（P2-9）：与 opening 三节同形（数组序求值、无 priority），但是 plan 顶层键。
   // 未命中任何规则 ⇒ 引擎代选第一候选，故这里是纯覆盖，缺省行为必须写清楚。
@@ -3996,7 +5025,145 @@ function cloneBadgeNode(stats) {
  * ⑤ 冗余模式面板：六指标一行式摘要（0 值灰显）+ 代际 delta + 可展开的
  * 克隆家族 Top 5 / hoist 候选 / 全量产物链接。判据来自 pattern-stats.ts。
  */
+/* ── ⑦ 环境随机段（chance · B7-a）───────────────────────────────────────────
+   形状唯一来源 = `src/runtime/plan-oneshot/chance-node.ts`（ChanceNodeV1）。
+   本节**只渲染结构**：概率是作者声明的精确模型读数，EV 是执行期读数（依赖当前公开
+   状态与模型输入），页面不重算——算出来只会是错的。
+   没有 `plan.chance` 的树整节不渲染（不占位、不报 0），与脚本台账同一约定。
+   ───────────────────────────────────────────────────────────────────────── */
+const CHANCE_KIND_CN = {
+  chance: ["环境事件", "chance"],
+  decision: ["候选择高", "decision"],
+  leaf: ["收益端点", "leaf"],
+}
+const CHANCE_EVENT_CN = { diceRoll: "掷骰", draw: "抽牌", roundFirstMover: "回合首位玩家" }
+const CHANCE_LEAF_CN = { terminal: "终局记分", engineFact: "引擎事实", llmPrior: "作者先验" }
+
+/** 前端侧的 chance 结构计数（不依赖 manifest 的 tree.chanceSummary；老索引也能看） */
+function chanceCountsOf(root) {
+  const out = { nodes: 0, branches: 0, leaves: 0, events: [] }
+  const seen = new Set()
+  const events = new Set()
+  const walk = (node, depth) => {
+    if (!node || typeof node !== "object" || depth > 24) return
+    if (typeof node.id === "string") {
+      if (seen.has(node.id)) return
+      seen.add(node.id)
+    }
+    out.nodes++
+    if (node.kind === "chance") {
+      if (typeof node.event?.kind === "string") events.add(node.event.kind)
+      for (const b of Array.isArray(node.branches) ? node.branches : []) {
+        out.branches++
+        walk(b?.continuation, depth + 1)
+      }
+    } else if (node.kind === "decision") {
+      for (const c of Array.isArray(node.candidates) ? node.candidates : []) walk(c?.continuation, depth + 1)
+    } else if (node.kind === "leaf") {
+      out.leaves++
+    }
+  }
+  walk(root, 0)
+  out.events = [...events].sort()
+  return out
+}
+
+function renderChanceNode(fmt, node, parent, depth) {
+  if (!node || typeof node !== "object") return
+  const indent = Math.min(depth, 8) * 14
+  const row = el("div", "subblock chance-node")
+  row.style.marginLeft = `${indent}px`
+  const [label, cls] = CHANCE_KIND_CN[node.kind] ?? [String(node.kind ?? "?"), "unknown"]
+  const head = el("div", "opening-row")
+  head.append(el("span", `chip cat-process chance-kind ${cls}`, label))
+  if (node.id) head.append(el("span", "kw", node.id))
+  if (node.kind === "chance" && node.event && typeof node.event === "object") {
+    const ev = node.event
+    head.append(el("span", "chip", `${CHANCE_EVENT_CN[ev.kind] ?? ev.kind ?? "—"} · ${ev.model ?? "?"} · v${ev.version ?? "?"}`))
+    if (ev.targetDefId != null) head.append(el("span", "chip", `目标牌「${fmt.idName(ev.targetDefId)}」`))
+    if (ev.drawCount != null) head.append(el("span", "chip", `一次抽 ${ev.drawCount} 张`))
+  }
+  if (node.kind === "decision") {
+    head.append(el("span", "chip", `候选 ${(node.candidates ?? []).length}`))
+    if ((node.tieOrder ?? []).length) head.append(el("span", "chip", `并列序 ${node.tieOrder.join(" > ")}`))
+  }
+  if (node.kind === "leaf" && node.leaf && typeof node.leaf === "object") {
+    const lf = node.leaf
+    head.append(el("span", "chip", CHANCE_LEAF_CN[lf.source] ?? String(lf.source ?? "—")))
+    if (lf.source === "terminal" && lf.terminalScoring) {
+      const ts = lf.terminalScoring
+      head.append(el("span", "chip", `胜 ${ts.win ?? "—"} / 平 ${ts.draw ?? "—"} / 负 ${ts.loss ?? "—"}`))
+    }
+    if (lf.factName) head.append(el("span", "chip", `事实 ${lf.factName}`))
+    if (typeof lf.prior === "number") head.append(el("span", "chip", `先验 ${lf.prior}`))
+  }
+  row.append(head)
+  if ((node.when ?? []).length) {
+    const w = el("div", "opening-row")
+    w.append(el("span", "kw", "WHEN"))
+    for (const c of node.when) w.append(chipFor(fmt, c))
+    row.append(w)
+  }
+  parent.append(row)
+
+  const childIndent = Math.min(depth, 8) * 14 + 14
+  if (node.kind === "chance") {
+    for (const b of Array.isArray(node.branches) ? node.branches : []) {
+      if (!b || typeof b !== "object") continue
+      const bh = el("div", "opening-row chance-branch-head")
+      bh.style.marginLeft = `${childIndent}px`
+      const p = Number(b.probability)
+      bh.append(el("span", "chip cat-dice", Number.isFinite(p) ? `p = ${(p * 100).toFixed(2)}%` : "p = —"))
+      if (b.id) bh.append(el("span", "kw", b.id))
+      if (!Array.isArray(b.when) || !b.when.length) bh.append(el("span", "chip cat-process", "无条件（兜底）"))
+      else for (const c of b.when) bh.append(chipFor(fmt, c))
+      parent.append(bh)
+      renderChanceNode(fmt, b.continuation, parent, depth + 1)
+    }
+  } else if (node.kind === "decision") {
+    for (const c of Array.isArray(node.candidates) ? node.candidates : []) {
+      if (!c || typeof c !== "object") continue
+      const ch = el("div", "opening-row chance-branch-head")
+      ch.style.marginLeft = `${childIndent}px`
+      ch.append(el("span", "chip cat-process", `候选 ${c.id ?? "—"}`))
+      parent.append(ch)
+      renderChanceNode(fmt, c.continuation, parent, depth + 1)
+    }
+  }
+}
+
+/**
+ * ⑦ 环境随机段（B7-a）。无 `plan.chance` ⇒ null（不渲染空章节）。
+ */
+function renderChanceSection(fmt, plan) {
+  const root = plan?.chance
+  if (!root || typeof root !== "object") return null
+  const counts = chanceCountsOf(root)
+  const section = sec(
+    "⑦ 环境随机段（chance · B7-a）",
+    `${counts.nodes} 个节点 · ${counts.branches} 条分支 · ${counts.leaves} 个叶子`
+      + ` · 事件 ${counts.events.join(" / ") || "—"} · 只渲染结构，不重算 EV（期望值是执行期读数）`,
+    true,
+  )
+  section.dataset.section = "chance"
+  const body = section.__body
+  const note = el(
+    "div",
+    "muted",
+    "概率是作者声明的精确模型读数（掷骰按多项分布 / 抽牌按超几何 / 回合首位玩家按引擎事实），"
+      + "页面不重新求值；分支条件用计划同一套封闭字段词表。",
+  )
+  body.append(note)
+  const treeBox = el("div", "chance-tree")
+  renderChanceNode(fmt, root, treeBox, 0)
+  body.append(treeBox)
+  return section
+}
+
 function renderRedundancy(tree, baseTree) {
+  // 手动导入的树没有索引期统计（pattern-stats 由 build-manifest 跑）；整节不渲染，
+  // 而不是显示「统计不可用」——那会把「没跑过索引」误读成「桥接失败」。
+  if (tree.imported) return null
   const s = tree.stats
   const section = sec("⑤ 冗余模式（pattern-stats）", "判据唯一来源 src/runtime/plan-oneshot/pattern-stats.ts · 数字为 0 的项灰显", true)
   section.dataset.section = "redundancy"
@@ -4127,16 +5294,71 @@ function renderMeta(fmt, tree) {
   return meta
 }
 
+const V3_STAGE_CN = {
+  author: "冷启动起草",
+  "fast-patch": "快环 patch",
+  "slow-rewrite": "慢环 rewrite",
+  "pop-author": "种群起草",
+  crossover: "杂交 crossover",
+  mutate: "变异 mutate",
+  "meta-inject": "ME 注入",
+  "published-general": "发布 General",
+  "singles-refresh": "Single 刷新",
+}
+
+const V3_METRIC_CN = {
+  fixed_dealt_r1: "R1 造成伤害",
+  fixed_hurt_r1: "R1 受到伤害",
+  fixed_act_hp_end_r1: "R1 末出战 HP",
+  fixed_dice_left_r1: "R1 末剩余骰",
+  fixed_dice_usable_r1: "R1 末可用骰",
+}
+
 function statusBar(tree, baseSummary) {
   const s = tree.summary
   const bar = el("div", "tree-head")
+  const mainRow = el("div", "tree-head-main")
+  const badgeRow = el("div", "tree-head-badges")
+
   const title = el("div", "tree-title")
   title.append(document.createTextNode(`${layerLabel(tree.layer, tree.label, tree)} · `))
   const gen = el("span", null, tree.gen)
   title.append(gen, el("span", "path", tree.relPath))
-  bar.append(title)
+  mainRow.append(title)
 
-  bar.append(badge(tree.gen, "gen"))
+  mainRow.append(badge(tree.gen, "gen"))
+  if (tree.v3) {
+    const v3 = tree.v3
+    if (v3.isPublished) {
+      const pb = badge("★ 已发布", "v3-pub")
+      pb.title = v3.publishedAs ? `最终发布组合（${v3.publishedAs}）` : "最终发布组合"
+      mainRow.append(pb)
+    }
+    if (v3.armVersion === "v4") {
+      const v4b = badge("V4", "v4-tag")
+      v4b.title = "V4 管线臂（含 V4 阶段意图、阵亡补位、分桶重掷或手牌策略等特性）"
+      mainRow.append(v4b)
+    }
+    const sb = badge(V3_STAGE_CN[v3.stageKind] ?? v3.stageKind, "v3-stage")
+    const pipeTitle = v3.armVersion === "v4"
+      ? (v3.pipeline === "population" ? "V4-Me 小种群" : "V4 单线双速")
+      : (v3.pipeline === "population" ? "V3-Me 小种群" : "V3 单线双速")
+    sb.title = `所属臂：${v3.arm} · 管线：${pipeTitle}`
+    mainRow.append(sb)
+    mainRow.append(badge(v3.toolMode === "tool" ? "Tool 沙盒" : "Mental 心算", v3.toolMode === "tool" ? "v3-tool" : ""))
+    if (v3.gate?.decision) {
+      const dec = v3.gate.decision
+      const cls = dec === "adopt" ? "good" : dec === "reject" ? "bad" : "warn"
+      const gb = badge(`闸 ${dec}${v3.gate.guard ? ` (${v3.gate.guard})` : ""}`, cls)
+      if (v3.gate.reason) gb.title = v3.gate.reason
+      mainRow.append(gb)
+    }
+    if (v3.heldout?.winRate != null) {
+      const hb = badge(`H ${(v3.heldout.winRate * 100).toFixed(1)}% (${v3.heldout.wins}-${v3.heldout.losses}-${v3.heldout.draws})`, v3.heldout.winRate >= 0.6 ? "good" : v3.heldout.winRate >= 0.5 ? "" : "warn")
+      hb.title = `后冻结 H 池：${v3.heldout.games} 局${v3.heldout.reused ? "（行为复用观测）" : "（首次观测）"}`
+      mainRow.append(hb)
+    }
+  }
   // 「本代产出模型 ≠ r0 起草者」时必须点明，否则树正文里的 `author` 字段会与
   // 侧栏模型轴对不上：`plan.author` 是 **r0 起草者**（`plan:reflect` 原样沿用、从不改写），
   // 模型轴取的是**本代产出模型**（旁档 `harness.model`，见 README §2.4）。
@@ -4146,7 +5368,7 @@ function statusBar(tree, baseSummary) {
       `本代产出模型：${tree.model}（侧栏模型轴取它，来源 = <out>.harness.json 的 model）\n`
       + `r0 起草者（树正文 plan.author）：${tree.authorModel}\n`
       + "plan:reflect 沿用基线的 author、不重写 ⇒ 两者不同表示本代由另一个模型修订"
-    bar.append(ab)
+    mainRow.append(ab)
   }
   // 形态徽章：V2 = 带意图网的 GamePlanV2；这是 mesh-v2-* 实验真正的对照组
   if (tree.form) {
@@ -4155,13 +5377,15 @@ function statusBar(tree, baseSummary) {
       tree.form === "V2"
         ? "GamePlanV2：intents 意图网 + 全局规则链共同构成决策面"
         : "GamePlanV1：阶段闸 + 全局规则链（无意图网）"
-    bar.append(fb)
+    mainRow.append(fb)
   }
-  bar.append(kvBadge("规则", s.counts.intentRules ? `${s.counts.rules} + 意图 ${s.counts.intentRules}` : s.counts.rules))
-  bar.append(kvBadge("条件", s.counts.conditions))
-  if (s.counts.intents) bar.append(kvBadge("意图", `${s.counts.intents}（+${s.counts.intentEdges} 边）`))
-  bar.append(kvBadge("阶段", `${s.counts.phases}（+${s.counts.phaseRules} 条）`))
-  bar.append(kvBadge("兜底", s.fallback ?? "—"))
+
+  const pushBadge = (node) => badgeRow.append(node)
+  pushBadge(kvBadge("规则", s.counts.intentRules ? `${s.counts.rules} + 意图 ${s.counts.intentRules}` : s.counts.rules))
+  pushBadge(kvBadge("条件", s.counts.conditions))
+  if (s.counts.intents) pushBadge(kvBadge("意图", `${s.counts.intents}（+${s.counts.intentEdges} 边）`))
+  pushBadge(kvBadge("阶段", `${s.counts.phases}（+${s.counts.phaseRules} 条）`))
+  pushBadge(kvBadge("兜底", s.fallback ?? "—"))
   // 这棵树**自己的**牌组（不是单元的）：单元与牌组不是一对一，
   // candidates-ab-v40 的一个目录里就并排躺着三套牌，只看单元标签会张冠李戴
   const deckLabel = treeDeckLabel(tree)
@@ -4170,37 +5394,37 @@ function statusBar(tree, baseSummary) {
     db.title =
       `本树自己的 deckCode 解出的牌组：${tree.ownDeckCode ?? tree.summary?.deckCode ?? "（无）"}` +
       `\n对手：${tree.opponentCharacters ? tree.opponentCharacters.map((c) => state.fmt.idName(c)).join("/") : "—"}`
-    bar.append(db)
+    pushBadge(db)
   }
   const ev = evidenceOf(tree)
   if (ev) {
     const eb = badge(`${ev.wins}胜${ev.losses}负 · ${(ev.winRate * 100).toFixed(0)}%`, ev.winRate >= 0.5 ? "good" : "bad")
     eb.title = `${ev.runs.length} 个 run 目录 · ${ev.games} 局 · 平均 ${ev.avgRounds?.toFixed(2) ?? "—"} 轮 · 覆盖 ${(ev.avgCoverage * 100).toFixed(1)}% · 兜底 ${(ev.fallbackRate * 100).toFixed(1)}%`
-    bar.append(eb)
+    pushBadge(eb)
   }
   if (s.predictions.winRateEstimate != null) {
-    bar.append(badge(`自估胜率 ${(s.predictions.winRateEstimate * 100).toFixed(0)}%`))
-    bar.append(badge(`预期 ${s.predictions.expectedRounds} 轮 · 置信 ${s.predictions.confidence}`))
+    pushBadge(badge(`自估胜率 ${(s.predictions.winRateEstimate * 100).toFixed(0)}%`))
+    pushBadge(badge(`预期 ${s.predictions.expectedRounds} 轮 · 置信 ${s.predictions.confidence}`))
   }
 
   // 评分徽章：模型级 + 单元级
   const ds = state.data
   const rModel = ds?.ratings?.byModel?.[`${tree.model}@${tree.gen}`]
   if (rModel) {
-    bar.append(badge(`Elo ${rModel.mu.toFixed(0)} ±${rModel.phi.toFixed(0)} · ${rModel.wins}胜${rModel.losses}负${rModel.draws}平`, rModel.mu >= 1500 ? "good" : ""))
+    pushBadge(badge(`Elo ${rModel.mu.toFixed(0)} ±${rModel.phi.toFixed(0)} · ${rModel.wins}胜${rModel.losses}负${rModel.draws}平`, rModel.mu >= 1500 ? "good" : ""))
   }
   const rDeck = ds?.ratings?.byModelDeck?.[`${tree.model}@${tree.version}/${tree.unit}@${tree.gen}`]
-  if (rDeck) bar.append(badge(`本单元 Elo ${rDeck.mu.toFixed(0)} · ${rDeck.wins}胜${rDeck.losses}负${rDeck.draws}平`))
+  if (rDeck) pushBadge(badge(`本单元 Elo ${rDeck.mu.toFixed(0)} · ${rDeck.wins}胜${rDeck.losses}负${rDeck.draws}平`))
 
   if (baseSummary) {
     const d = s.counts.rules - baseSummary.counts.rules
     const sign = d > 0 ? `+${d}` : String(d)
-    bar.append(badge(`规则数较基准 ${sign}`, d > 0 ? "good" : d < 0 ? "bad" : ""))
+    pushBadge(badge(`规则数较基准 ${sign}`, d > 0 ? "good" : d < 0 ? "bad" : ""))
     const dc = s.counts.conditions - baseSummary.counts.conditions
-    bar.append(badge(`条件数较基准 ${dc > 0 ? "+" : ""}${dc}`, dc > 0 ? "warn" : ""))
+    pushBadge(badge(`条件数较基准 ${dc > 0 ? "+" : ""}${dc}`, dc > 0 ? "warn" : ""))
   }
   const cb = cloneBadgeNode(tree.stats)
-  if (cb) bar.append(cb)
+  if (cb) pushBadge(cb)
 
   // ── L1 批次：顶层决策面段（values / budget）与加权 tie-break 的**静态面**徽章 ──
   // 计数来自 build 期摘要（counts.valuesKeys / budgetEntries / scoreWeights），
@@ -4208,21 +5432,42 @@ function statusBar(tree, baseSummary) {
   if (s.counts?.valuesKeys) {
     const vb = badge(`价值表 ${s.counts.valuesKeys} 条`, "warn")
     vb.title = "GamePlanV1.values（L1-3/5）：声明式价值表。它本身不参与打分——只有规则的 then.scoreWeights.feature 显式声明 declared_value 权重时才进加权和"
-    bar.append(vb)
+    pushBadge(vb)
   }
   if (s.counts?.budgetEntries) {
     const bb = badge(`骰配额 ${s.counts.budgetEntries} 条`, "warn")
     bb.title = "budget.perTurn（L1-9）：数组序求值、首条 when 全真者生效；本回合净支付骰数达到 diceMax 时耗骰候选被硬滤除"
-    bar.append(bb)
+    pushBadge(bb)
   }
-  if (s.counts?.scoreWeights) bar.append(kvBadge("加权 tie-break", `${s.counts.scoreWeights} 条规则`))
+  if (s.counts?.scoreWeights) pushBadge(kvBadge("加权 tie-break", `${s.counts.scoreWeights} 条规则`))
+  if (s.v4StageCoverage && (s.counts?.phaseClassIntents ?? 0) > 0) {
+    const sc = s.v4StageCoverage
+    const sb = badge(`V4 阶段 ${sc.opening}/${sc.convert}/${sc.close}`, "v4-tag")
+    sb.title = `意图阶段覆盖：开局 ${sc.opening} · 转轴 ${sc.convert} · 收官 ${sc.close}${sc.unlabeled ? ` · 未标 ${sc.unlabeled}` : ""}`
+    pushBadge(sb)
+    if (s.counts?.earlyEndIntents) {
+      pushBadge(badge(`抢先手结束 ${s.counts.earlyEndIntents}`, "v4-tag"))
+    }
+  }
+  if (s.localSearch) {
+    const ls = s.localSearch
+    const lb = badge(
+      ls.enabled ? `局部搜索 D${ls.maxDepth ?? "?"}·B${ls.beamWidth ?? "?"}` : "局部搜索（禁用）",
+      ls.enabled ? "good" : "warn",
+    )
+    lb.title = `LocalSearchV1：triggers=${(ls.triggers ?? []).join(",") || "—"} · maxNodes=${ls.maxNodes ?? "—"} · overrideMargin=${ls.overrideMargin ?? "—"}${ls.includeOpponentReply ? " · 含对手回应" : ""}`
+    pushBadge(lb)
+  }
+  if (s.counts?.defeatChooseActive) pushBadge(badge(`阵亡补位 ${s.counts.defeatChooseActive} 条`, "v4-tag"))
+  if (s.counts?.handPolicyEntries) pushBadge(badge(`手牌策略 ${s.counts.handPolicyEntries} 项`, "v4-tag"))
+  if (s.counts?.rerollBuckets) pushBadge(badge(`分桶重掷 ${s.counts.rerollBuckets} 条`, "v4-tag"))
 
   // ── L1 批次：落盘留痕（sampling 的两个增量可选键）与反思产物（按 basePlanId 挂回）──
   const burnIds = discardBurnRiskOf(s.sampling)
   if (burnIds) {
     const b = badge(`弃牌烧牌风险 ${burnIds.length} 张`, "bad")
     b.title = `sampling.discardBurnRisk = [${burnIds.join(", ")}]：落盘时某条调和规则的选择器仍可能弃掉本树自己引用的牌（lint ⑨b 点名，重试预算用尽 ⇒ 按现状落盘但留痕）`
-    bar.append(b)
+    pushBadge(b)
   }
   const note = adoptionNoteOf(s.sampling)
   if (note) {
@@ -4230,7 +5475,7 @@ function statusBar(tree, baseSummary) {
     b.title = note.error
       ? `sampling.adoptionNote（带 :error ⇒ **根本没测成**，不是"测了但不确定"）：${note.note}`
       : `sampling.adoptionNote（测了但裁决 inconclusive ⇒ 放行留痕）：${note.note}`
-    bar.append(b)
+    pushBadge(b)
   }
   const rs = tree.reflectionSummary
   if (rs) {
@@ -4239,18 +5484,18 @@ function statusBar(tree, baseSummary) {
     if (total > 0) {
       const cb2 = badge(`结果 claim ${claims.hit ?? 0}✓ ${claims.miss ?? 0}✗ ${(claims.deferred ?? 0) + (claims.noTarget ?? 0)}⏳`, claims.miss ? "bad" : claims.hit ? "good" : "warn")
       cb2.title = "resultClaims（replay-report 顶层）：挂 plan.winRate / plan.avgRounds 这类**结果指标**的 claim，由配对强度闸回填 hit/miss；deferred/no-target = 本轮没有可用读数，**不得读作失败**"
-      bar.append(cb2)
+      pushBadge(cb2)
     }
     if (rs.gates) {
       const gb = badge(`强度闸 ×${rs.gates}`, rs.verdicts?.includes("rejected") ? "bad" : rs.verdicts?.includes("supported") ? "good" : "warn")
       gb.title = `<out>.strength-gate/<label>/ 的 gate-report 裁决：${(rs.verdicts ?? []).join("、") || "（无）"}；rounds 差见「①f 反思产物」`
-      bar.append(gb)
+      pushBadge(gb)
     }
     // 修订稿的弃牌留痕（sampling.discardBurnRisk 挂在**修订稿**上，本树自己的 sampling 里没有）
     if (rs.burnRisk) {
       const bb = badge(`修订稿弃牌烧牌风险 ${rs.burnRisk} 张`, "bad")
       bb.title = "本树的下一轮修订稿（replay-report / strength-gate 的 candidate）的 sampling.discardBurnRisk 非空：落盘时某条调和规则仍可能弃掉该树自己引用的牌（③）；明细见「①f 反思产物」"
-      bar.append(bb)
+      pushBadge(bb)
     }
   }
 
@@ -4260,30 +5505,40 @@ function statusBar(tree, baseSummary) {
   if (tree?.scriptLedgerError) {
     const eb = badge("台账桥接失败", "bad")
     eb.title = `索引侧读取该树的脚本台账时报错（tree.scriptLedgerError）：${tree.scriptLedgerError}\n静态脚本步仍可在「③a 脚本台账」里看，实战读数不可用`
-    bar.append(eb)
+    pushBadge(eb)
+  }
+  // B7-a 环境随机段徽章：**没有 tree.chanceSummary 就不加**（老索引 / 无 chance 段的树）。
+  if (tree?.chanceSummary) {
+    const ch = tree.chanceSummary
+    const cb2 = badge(`环境随机段 ${ch.nodes} 节点`, "warn")
+    cb2.title = `B7-a plan.chance：环境事件 ${ch.chanceNodes ?? "—"} · 决策 ${ch.decisions ?? "—"} · 叶子 ${ch.leaves ?? "—"}`
+      + ` · 分支 ${ch.branches ?? "—"} · 最大深度 ${ch.maxDepth ?? "—"}`
+      + ` · 事件 ${(ch.events ?? []).join(" / ") || "—"} · 叶子来源 ${(ch.leafSources ?? []).join(" / ") || "—"}`
+    pushBadge(cb2)
   }
   if (led?.declared) {
-    bar.append(kvBadge("脚本", `${led.steps ?? 0} 步/${led.intents ?? 0} 意图`))
-    if (led.restartIntents) bar.append(badge(`循环复位 ×${led.restartIntents}`, "warn"))
-    if (led.diceGateSteps) bar.append(badge(`骰闸 ${led.diceGateSteps} 步`))
-    if (led.pinnedSkillSteps) bar.append(badge(`pinned 技能 ${led.pinnedSkillSteps} 步`, "bad"))
+    pushBadge(kvBadge("脚本", `${led.steps ?? 0} 步/${led.intents ?? 0} 意图`))
+    if (led.restartIntents) pushBadge(badge(`循环复位 ×${led.restartIntents}`, "warn"))
+    if (led.diceGateSteps) pushBadge(badge(`骰闸 ${led.diceGateSteps} 步`))
+    if (led.pinnedSkillSteps) pushBadge(badge(`pinned 技能 ${led.pinnedSkillSteps} 步`, "bad"))
     if ((led.restartNoHorizon ?? []).length) {
       const rb = badge(`restart 无动作数闸 ×${led.restartNoHorizon.length}`, "bad")
       rb.title = `validate #20d：after_exhausted="restart" 且 intent.horizon.max == null ⇒ 唯一的动作数硬顶缺位（${led.restartNoHorizon.join("、")}）`
-      bar.append(rb)
+      pushBadge(rb)
     }
     const rr = scriptRatesOf(led)
     if (rr.yieldRate != null) {
       const yb = badge(`让位总量 ${(rr.yieldRate * 100).toFixed(1)}%`, rr.yieldRate >= 0.6 ? "bad" : rr.yieldRate >= 0.4 ? "warn" : "good")
       yb.title = `(step_miss + cpf-frozen) / E = (${led.eventTotals?.stepMiss ?? 0} + ${led.eventTotals?.checkpointFailFrozen ?? 0}) / ${led.events ?? 0} —— 脚本把决策点交回规则链的比例（契约 §3）`
-      bar.append(yb)
+      pushBadge(yb)
     }
     if (rr.advanceRestartRate != null) {
       const ab = badge(`推进量 ${(rr.advanceRestartRate * 100).toFixed(1)}%`)
       ab.title = `(advance + restart) / E = (${led.eventTotals?.advance ?? 0} + ${led.eventTotals?.restart ?? 0}) / ${led.events ?? 0}（契约 §3）`
-      bar.append(ab)
+      pushBadge(ab)
     }
   }
+  bar.append(mainRow, badgeRow)
   return bar
 }
 
@@ -4563,6 +5818,38 @@ function traceCoverageRows(fmt, t) {
     st?.games ? `${st.games} 局 · 合计 ${st.keys} 次（${Object.keys(st.perRule).length} 个规则键）` : "无",
     "trace 自带 summary 的**整局**口径表（覆盖该局全部决策点，比抽样出来的条目级计数可信）；两栏都给，便于对读",
   )
+  if (t.localSearch?.entries) {
+    const ls = t.localSearch
+    const avgNodes = ls.ran ? (ls.nodesSum / ls.ran).toFixed(1) : "0"
+    const avgMs = ls.ran ? (ls.msSum / ls.ran).toFixed(1) : "0"
+    push(
+      "localSearch",
+      `运行 ${ls.ran}/${ls.entries} 条 · 改写 ${ls.overridden} · 弃权 ${ls.abstain}（均值 ${avgNodes} 节点 · ${avgMs}ms）`,
+      "LocalSearchV1 在行动阶段 action RPC 上的运行时触发、改写与弃权统计",
+    )
+  }
+  if (t.tacticalSolver?.entries) {
+    const ts = t.tacticalSolver
+    const decStr = Object.entries(ts.byDecision ?? {}).map(([k, v]) => `${k}:${v}`).join(" ")
+    push(
+      "tacticalSolver",
+      `${ts.entries} 条（拦截 ${ts.guardsBlocked} · 放行 ${ts.guardsAllowed}${decStr ? ` · ${decStr}` : ""}）`,
+      "V4 战术求解/防护闸读数",
+    )
+  }
+  if (t.defeatReplacement?.entries) {
+    const dr = t.defeatReplacement
+    const srcStr = Object.entries(dr.bySource ?? {}).map(([k, v]) => `${DEFEAT_SOURCE_CN[k] ?? k}:${v}`).join(" / ")
+    push("defeatReplacement", `${dr.entries} 次${srcStr ? `（${srcStr}）` : ""}`, "chooseActive 阵亡补位触发来源统计")
+  }
+  if (t.diceGuard?.entries) {
+    const dg = t.diceGuard
+    push("diceGuard", `${dg.entries} 条（拦截 ${dg.blocked} · 放行 ${dg.allowed} · 弃权 ${dg.abstain}）`, "V4 骰子防护闸读数")
+  }
+  if (t.endPhaseSnapshot?.entries) {
+    const ep = t.endPhaseSnapshot
+    push("endPhaseSnapshot", `${ep.entries} 条（推演 ${ep.projected}）`, "End Phase 推演快照覆盖数")
+  }
   return rows
 }
 
@@ -4654,6 +5941,21 @@ function renderRunReadingPanel(fmt, tree) {
         }
         box.append(det)
       }
+      if (t.localSearch?.overrides?.length) {
+        const det = el("details", "stats-details")
+        det.append(el("summary", null, `localSearch 改写样本（${t.localSearch.overrides.length} 条 · 共改写 ${t.localSearch.overridden} 次）`))
+        for (const o of t.localSearch.overrides) {
+          const line = el("div", "family")
+          line.append(
+            el("span", "ts-key", `${o.game ?? "?"} seq${o.seq ?? "?"} r${o.round ?? "?"}`),
+            el("span", "chip cat-process", LOCAL_SEARCH_TRIGGER_CN[o.trigger] ?? o.trigger ?? "action"),
+            el("span", "delta-item warn", `${ACTION_CN[o.baselineActionCase] ?? o.baselineActionCase ?? "?"} → ${ACTION_CN[o.bestActionCase] ?? o.bestActionCase ?? "?"}`),
+          )
+          if (o.margin != null) line.append(el("span", "chip", `优势 +${roundNum(o.margin, 3)}`))
+          det.append(line)
+        }
+        box.append(det)
+      }
       if (t.samples?.length) {
         const det = el("details", "stats-details")
         det.append(el("summary", null, `条目录像（前 ${t.samples.length} 个带新键的取舍点）`))
@@ -4666,6 +5968,11 @@ function renderRunReadingPanel(fmt, tree) {
           if (s.scoreKeys != null) line.append(el("span", null, `scoreBreakdown ${s.scoreKeys} 项`))
           if (s.threatKeys?.length) line.append(el("span", null, `threat ${s.threatKeys.join("/")}`))
           if (s.thenMissBudget?.length) line.append(el("span", null, `thenMissBudget ${s.thenMissBudget.join("、")}`))
+          if (s.localSearch) {
+            const ls = s.localSearch
+            line.append(el("span", ls.overridden ? "delta-item warn" : null, `localSearch(${LOCAL_SEARCH_TRIGGER_CN[ls.trigger] ?? ls.trigger ?? "?"}) ${ls.baseline ?? "?"}→${ls.best ?? "?"}${ls.overridden ? " ✓改写" : ""}`))
+          }
+          if (s.defeatReplacement) line.append(el("span", "chip cat-self", `补位 ${DEFEAT_SOURCE_CN[s.defeatReplacement] ?? s.defeatReplacement}`))
           if (s.fallback) line.append(el("span", "warn-text", "fallback"))
           det.append(line)
         }
@@ -5068,16 +6375,242 @@ function renderAnchorPanel(fmt, tree) {
   return section
 }
 
+/** ①g V3 / V3-Me 演化与血缘档案（仅 V3 layout 树渲染） */
+function renderV3TreeSection(fmt, tree, ds) {
+  const v3 = tree?.v3
+  if (!v3) return null
+  const hint = `${v3.arm} · ${V3_STAGE_CN[v3.stageKind] ?? v3.stageKind}`
+  const isV4 = v3.armVersion === "v4"
+  const section = sec(`①g ${isV4 ? "V4" : "V3"} 演化档案`, hint, true)
+  section.dataset.section = "v3-evolution"
+  const body = section.__body
+
+  // 1. 血缘、行为指纹与父代链接
+  const linBox = el("div", "subblock")
+  linBox.append(el("h4", null, "血缘与身份"))
+  const row1 = el("div", "opening-row")
+  if (isV4) row1.append(el("span", "badge v4-tag", "V4"))
+  row1.append(
+    el("span", "chip cat-process", `臂 ${v3.arm}`),
+    el("span", "chip cat-board", isV4 ? (v3.pipeline === "population" ? "V4-Me 种群" : "V4 单线双速") : (v3.pipeline === "population" ? "MeEvo 种群" : "V3 单线双速")),
+    el("span", "chip cat-hand", v3.toolMode === "tool" ? "Tool 沙盒臂" : "Mental 心算臂"),
+  )
+  if (v3.behaviorId) row1.append(el("span", "chip", `behaviorId ${v3.behaviorId.slice(0, 12)}`))
+  if (v3.checkpointRounds?.length) row1.append(el("span", "chip cat-self", `检查点 ${v3.checkpointRounds.map((r) => `r${r}`).join("/")}`))
+  if (v3.isPublished) row1.append(el("span", "chip cat-self", `★ 最终发布${v3.publishedAs ? ` (${v3.publishedAs})` : ""}`))
+  linBox.append(row1)
+
+  const pop = v3.population
+  if (pop?.parentBehaviorIds?.length) {
+    const prow = el("div", "opening-row")
+    prow.append(el("span", "kw", "血缘父代"))
+    for (const pbid of pop.parentBehaviorIds) {
+      const pt = treesOf(ds).find((x) => x.unit === v3.arm && x.layer === "general" && x.v3?.behaviorId === pbid)
+      const chip = el("button", "chip cat-hand v3-parent-link", pt ? `${pt.gen} (${pbid.slice(0, 8)}) →` : pbid.slice(0, 12))
+      chip.type = "button"
+      if (pt) {
+        chip.title = `跳转到父代 ${pt.gen} (${pt.relPath})`
+        chip.addEventListener("click", () => selectTree(pt))
+      }
+      prow.append(chip)
+    }
+    linBox.append(prow)
+  }
+  if (pop?.mechanism) {
+    const mrow = el("div", "opening-row")
+    mrow.append(el("span", "kw", "机制指纹"), el("code", "refchip", pop.mechanism))
+    linBox.append(mrow)
+  }
+  if (pop?.summary) {
+    linBox.append(el("div", "kw", "公开设计说明 TH"), el("div", "v3-prose", pop.summary))
+  }
+  if (pop?.mutationSummary) {
+    linBox.append(el("div", "kw", "变异说明 mutationSummary"), el("div", "v3-prose", pop.mutationSummary))
+  }
+  body.append(linBox)
+
+  // 2. 单线采纳闸（gate.json）与慢环重写摘要（rewrite.v3.summary.json）
+  if (v3.gate) {
+    const g = v3.gate
+    const gbox = el("div", "subblock")
+    const gh = el("h4")
+    gh.append(
+      document.createTextNode("单线采纳闸（gate.json）"),
+      el("span", "tag", `${g.mode === "slow" ? "慢环 rewrite" : "快环 patch"} · ${g.decision ?? "—"}${g.guard ? ` / ${g.guard}` : ""}`),
+    )
+    gbox.append(gh)
+    if (g.reason) gbox.append(el("div", "v3-prose", g.reason))
+    if (g.pools?.length) {
+      const wrap = el("div", "ov-wrap")
+      const tab = el("table", "script-table")
+      const th = el("thead")
+      const htr = el("tr")
+      for (const h of ["池", "类型", "配对 n", "Δ (pp)", "95% CI (pp)", "裁决", "退化"]) htr.append(el("th", null, h))
+      th.append(htr)
+      tab.append(th)
+      const tb = el("tbody")
+      for (const p of g.pools) {
+        const tr = el("tr")
+        const ciStr = p.ci ? `[${(p.ci[0] * 100).toFixed(1)}, ${(p.ci[1] * 100).toFixed(1)}]` : "—"
+        tr.append(
+          el("td", null, p.label ?? "—"),
+          el("td", null, p.kind ?? "—"),
+          el("td", "num", p.n != null ? String(p.n) : "—"),
+          el("td", "num", p.meanDiffPp != null ? `${p.meanDiffPp >= 0 ? "+" : ""}${p.meanDiffPp.toFixed(1)}` : "—"),
+          el("td", "num", ciStr),
+          el("td", null, p.verdict ?? "—"),
+          el("td", null, p.regressed ? "是" : "否"),
+        )
+        tb.append(tr)
+      }
+      tab.append(tb)
+      wrap.append(tab)
+      gbox.append(wrap)
+    }
+    body.append(gbox)
+  }
+
+  if (v3.rewrite) {
+    const rw = v3.rewrite
+    const rbox = el("div", "subblock")
+    rbox.append(el("h4", null, `慢环重写摘要（${rw.turns ?? "—"} 轮）`))
+    const rrow = el("div", "opening-row")
+    rrow.append(
+      el("span", "chip", `规则 ${rw.oldRules ?? "?"} → ${rw.newRules ?? "?"}`),
+      el("span", "chip", `planId ${rw.oldPlanId ?? "—"} → ${rw.newPlanId ?? "—"}`),
+    )
+    if (rw.replayDiff?.changeRate != null) {
+      rrow.append(el("span", "chip cat-process", `静态回放变化 ${(rw.replayDiff.changeRate * 100).toFixed(1)}% (${rw.replayDiff.changedPoints}/${rw.replayDiff.totalPoints})`))
+    }
+    if (rw.tokens?.prompt != null) {
+      rrow.append(el("span", "chip", `Token ${(rw.tokens.prompt + rw.tokens.completion).toLocaleString()} (缓存 ${(rw.tokens.cached ?? 0).toLocaleString()})`))
+    }
+    rbox.append(rrow)
+    if (rw.replayDiff?.openingSummary) rbox.append(el("div", "muted plan-note", rw.replayDiff.openingSummary))
+    body.append(rbox)
+  }
+
+  // 3. 种群评测历史与自主中间指标 PlanMetricV1
+  if (pop?.evaluations?.length) {
+    const ebox = el("div", "subblock")
+    ebox.append(el("h4", null, "种群 CRN 评测与自主中间指标（PlanMetricV1）"))
+    for (const ev of pop.evaluations) {
+      const erow = el("div", "opening-row")
+      erow.append(
+        el("span", "chip gen", `g${ev.generation ?? "?"}`),
+        el("span", "chip cat-process", `${ev.phase ?? "eval"} · ${ev.poolId ?? ""}`),
+        el("span", "chip cat-self", `得分 ${ev.score != null ? (ev.score * 100).toFixed(1) + "%" : "—"} (${ev.games ?? "?"} 局)`),
+      )
+      const metrics = ev.metrics ?? {}
+      for (const mId of ["fixed_dealt_r1", "fixed_hurt_r1", "fixed_act_hp_end_r1", "fixed_dice_left_r1", "fixed_dice_usable_r1"]) {
+        const mean = metrics[`${mId}.mean`]
+        if (mean == null) continue
+        const rate = metrics[`${mId}.measurableRate`]
+        const chip = el("span", "chip cat-board", `${V3_METRIC_CN[mId] ?? mId} ${Number(mean).toFixed(2)}`)
+        if (rate != null) chip.title = `可测率 ${(rate * 100).toFixed(0)}% (n=${metrics[`${mId}.n`] ?? "?"})`
+        erow.append(chip)
+      }
+      ebox.append(erow)
+    }
+    body.append(ebox)
+  }
+
+  // 4. 条件多轴开局声明（route-compare v3）
+  if (v3.routeCompare) {
+    const rc = v3.routeCompare
+    const rcbox = el("div", "subblock")
+    rcbox.append(el("h4", null, `条件多轴开局声明（${rc.status ?? "—"} · ${rc.skeletonPolicy ?? ""}）`))
+    if (rc.sharedPrefix?.length) {
+      const srow = el("div", "opening-row")
+      srow.append(el("span", "kw", "共用前手"))
+      for (const a of rc.sharedPrefix) srow.append(el("span", "chip cat-hand", `${a.kind}: ${a.defId ? fmt.idName(a.defId) : "—"}`))
+      rcbox.append(srow)
+    }
+    const renderAxis = (ax, isMain) => {
+      if (!ax) return
+      const ac = el("div", "v3-axis-card")
+      const top = el("div", "opening-row")
+      top.append(
+        el("span", `chip ${isMain ? "cat-process" : "cat-dice"}`, `${isMain ? "主轴" : "条件轴"} ${ax.id ?? ""}`),
+        el("span", "chip cat-hand", ax.keyCard ? `关键牌「${fmt.idName(ax.keyCard)}」` : "默认线（无关键牌）"),
+      )
+      if (ax.r1Dice) top.append(el("span", "chip cat-dice", `R1 骰 ${ax.r1Dice.start ?? 8} → 花 ${ax.r1Dice.totalSpent ?? "?"} 余 ${ax.r1Dice.end ?? "?"}`))
+      for (const en of ax.r1EndEnergy ?? []) {
+        top.append(el("span", "chip cat-self", `R1 末「${fmt.idName(en.characterDefId)}」充能 ${en.energy}`))
+      }
+      ac.append(top)
+      if (ax.actions?.length) {
+        const arow = el("div", "opening-row")
+        arow.append(el("span", "kw", "序列"))
+        for (const a of ax.actions) arow.append(el("span", "chip", `${a.kind}:${a.defId ? fmt.idName(a.defId) : "—"}`))
+        ac.append(arow)
+      }
+      if (ax.rationale) ac.append(el("div", "muted plan-note", `理由：${ax.rationale}`))
+      if (ax.tradeoff) ac.append(el("div", "muted plan-note", `权衡：${ax.tradeoff}`))
+      rcbox.append(ac)
+    }
+    renderAxis(rc.mainAxis, true)
+    for (const b of rc.branches ?? []) renderAxis(b, false)
+    body.append(rcbox)
+  }
+
+  // 5. Tool 沙盒推演 & 分层 lintObservations
+  if (v3.sandbox || v3.lintObservations) {
+    const tbox = el("div", "subblock")
+    tbox.append(el("h4", null, "Tool 沙盒推演与 V3 静态观测"))
+    if (v3.sandbox) {
+      const sb = v3.sandbox
+      const srow = el("div", "opening-row")
+      srow.append(
+        el("span", "chip cat-board", `受理 ${sb.callsAccepted ?? 0} · 拒绝 ${sb.callsRejected ?? 0}`),
+        el("span", "chip cat-process", `COR 授予 ${sb.corGranted ?? 0} / 上限 ${sb.corMax ?? "—"}`),
+      )
+      tbox.append(srow)
+      for (const rec of sb.records ?? []) {
+        const rdiv = el("div", "v3-axis-card")
+        const head = el("div", "opening-row")
+        head.append(
+          el("span", "chip", `#${rec.seq ?? "?"} turn ${rec.turn ?? "?"} · ${rec.tool ?? "sandbox"}`),
+          el("span", `chip ${rec.accepted ? "cat-self" : "cat-opponent"}`, rec.accepted ? "受理" : `拒绝 (${rec.code ?? "err"})`),
+        )
+        if (rec.wallMs != null) head.append(el("span", "chip", `${rec.wallMs} ms`))
+        rdiv.append(head)
+        if (rec.steps?.length) {
+          const pills = el("div", "v3-step-pills")
+          for (const st of rec.steps) {
+            pills.append(el("span", `v3-step-pill ${st.ok ? "ok" : "bad"}`, `步${st.index + 1} ${st.ok ? "✓" : st.code ?? "✗"}`))
+          }
+          rdiv.append(pills)
+        }
+        if (rec.detailRedacted) rdiv.append(el("div", "muted plan-note", rec.detailRedacted))
+        tbox.append(rdiv)
+      }
+    }
+    if (v3.lintObservations && Object.keys(v3.lintObservations).length) {
+      const lrow = el("div", "opening-row")
+      lrow.append(el("span", "kw", "Advisory 观测"))
+      for (const [k, v] of Object.entries(v3.lintObservations)) lrow.append(el("span", "chip", `${k}: ${v}`))
+      tbox.append(lrow)
+    }
+    body.append(tbox)
+  }
+
+  return section
+}
+
 /** 主渲染：一棵树 */
 function renderTree(card, fmt, plan, tree, { diffBase, diffBasePlan } = {}) {
   const s = tree.summary
 
   card.append(statusBar(tree, diffBase?.summary))
   card.append(renderMeta(fmt, tree))
+  const tocAnchor = el("div", "section-toc")
+  card.append(tocAnchor)
 
   // 实战命中表（有证据才非 null；renderChain 据此在每张规则卡上标命中次数）
   const ev = state.showHits ? evidenceOf(tree) : null
   const hits = ev?.perRuleHits ?? null
+  const thenMiss = ev?.perRuleThenMiss ?? null
   const mesh = meshOf(plan)
 
   // 代际差异：全局链 + 各阶段 + 开局（一次算出，面板与规则链共用，避免两套口径）
@@ -5122,6 +6655,10 @@ function renderTree(card, fmt, plan, tree, { diffBase, diffBasePlan } = {}) {
   const reflectPanel = renderReflectionPanel(fmt, tree)
   if (reflectPanel) card.append(reflectPanel)
 
+  // ── ①g V3 / V3-Me 演化档案（仅 V3 数据集渲染）──
+  const v3Panel = renderV3TreeSection(fmt, tree, state.data)
+  if (v3Panel) card.append(v3Panel)
+
   // ── 开局 ──
   const opening = sec("② 开局与选牌（opening / selectCard）", "赛前定牌：出战 / 换牌 / 重掷 / selectCard 选牌")
   opening.__body.append(renderOpening(fmt, plan))
@@ -5130,7 +6667,7 @@ function renderTree(card, fmt, plan, tree, { diffBase, diffBasePlan } = {}) {
   card.append(opening)
 
   // ── ③ 意图网（GamePlanV2 才有）──
-  const meshSection = renderMeshSection(fmt, plan, { meshDelta: delta?.mesh ?? null, hits })
+  const meshSection = renderMeshSection(fmt, plan, { meshDelta: delta?.mesh ?? null, hits, thenMiss, layer: tree.layer, label: tree.label })
   if (meshSection) card.append(meshSection)
 
   // ── ③a 脚本台账（option sequences P1/P2；无脚本面的树返回 null ⇒ 不渲染空章节）──
@@ -5160,7 +6697,8 @@ function renderTree(card, fmt, plan, tree, { diffBase, diffBasePlan } = {}) {
         baseRules: phaseGroup?.baseRules ?? null,
         shadowed: findShadowed(ph.rules),
         hits,
-        hitKey: (rule) => ruleHitKey({ scope: "phase", phaseId: ph.phaseId, priority: rule?.priority }),
+        thenMiss,
+        hitKey: (rule) => ({ scope: "phase", phaseId: ph.phaseId, priority: rule?.priority, layer: tree.layer, label: tree.label }),
       }),
     )
     phases.__body.append(box)
@@ -5179,7 +6717,8 @@ function renderTree(card, fmt, plan, tree, { diffBase, diffBasePlan } = {}) {
       baseRules: globalGroup?.baseRules ?? null,
       shadowed: findShadowed(plan.rules),
       hits,
-      hitKey: (rule) => ruleHitKey({ scope: "global", priority: rule?.priority }),
+      thenMiss,
+      hitKey: (rule) => ({ scope: "global", priority: rule?.priority, layer: tree.layer, label: tree.label }),
     }),
   )
   if (globalGroup?.match?.removed.length) {
@@ -5200,14 +6739,42 @@ function renderTree(card, fmt, plan, tree, { diffBase, diffBasePlan } = {}) {
   const planSections = renderPlanSections(fmt, plan)
   if (planSections) card.append(planSections)
 
+  // ── ④d~④f V4 增量顶层段（handPolicy / localSearch / roles）：未声明 ⇒ null，不渲染 ──
+  const handPolicySection = renderHandPolicySection(fmt, plan)
+  if (handPolicySection) card.append(handPolicySection)
+  const localSearchSection = renderLocalSearchSection(fmt, plan)
+  if (localSearchSection) card.append(localSearchSection)
+  const rolesSection = renderRolesSection(fmt, plan)
+  if (rolesSection) card.append(rolesSection)
+
+  // ── ⑦ 环境随机段（B7-a `plan.chance`；无该段 ⇒ null，不渲染空章节）──
+  const chanceSection = renderChanceSection(fmt, plan)
+  if (chanceSection) card.append(chanceSection)
+
   // ── 冗余模式（pattern-stats）──
-  card.append(renderRedundancy(tree, diffBase))
+  const redundancy = renderRedundancy(tree, diffBase)
+  if (redundancy) card.append(redundancy)
 
   // ── 兜底 ──
   const fb = sec("⑥ 兜底（fallback）", "全部规则未命中时的策略")
   const fbox = el("div", "fallback", FALLBACK_CN[s.fallback] ?? s.fallback ?? "—")
   fb.__body.append(fbox)
   card.append(fb)
+
+  // 填充章节快速跳转条
+  tocAnchor.append(el("span", "toc-label", "章节"))
+  for (const secNode of card.querySelectorAll(":scope > .section")) {
+    const headText = secNode.querySelector(".section-head")?.childNodes?.[1]?.textContent?.trim() ?? ""
+    if (!headText) continue
+    const shortTitle = headText.replace(/（.*$/, "").trim()
+    const b = el("button", "toc-btn", shortTitle)
+    b.type = "button"
+    b.addEventListener("click", () => {
+      secNode.classList.remove("collapsed")
+      secNode.scrollIntoView({ behavior: "smooth", block: "start" })
+    })
+    tocAnchor.append(b)
+  }
 
   return card
 }
@@ -5284,6 +6851,12 @@ async function renderMain() {
     return
   }
 
+  if (state.view === "v3") {
+    if (ds.v3) main.append(renderV3Dashboard(ds))
+    else main.append(el("div", "error", "当前数据集不是 V3 / V3-Me 演化管线产物。"))
+    return
+  }
+
   const tree = findTree(ds, state.sel)
   if (!tree) {
     main.append(el("div", "error", "未找到匹配的决策树，请检查上方选择。"))
@@ -5296,9 +6869,56 @@ async function renderMain() {
     return
   }
 
+  if (state.view === "flow") {
+    const primaryPlan = await loadPlan(tree.relPath)
+    let other = null
+    if (state.compareTo?.startsWith("form:") || state.compareTo?.startsWith("unit:")) {
+      const key = state.compareTo.slice(state.compareTo.indexOf(":") + 1)
+      other = treesOf(ds).find((x) => x.key === key) ?? null
+    } else if (state.compareTo && state.compareTo !== tree.model) {
+      other = findTreeOf(ds, tree, { model: state.compareTo }) ?? null
+    }
+    const baseOf = async (t) => {
+      if (!state.diffOn) return { diffBase: null, diffBasePlan: null }
+      const bt = findBaseTree(ds, t)
+      const bp = bt ? await loadPlan(bt.relPath) : null
+      return { diffBase: bt, diffBasePlan: bp }
+    }
+    if (other) {
+      const otherPlan = await loadPlan(other.relPath)
+      const leftDiff = await baseOf(tree)
+      const split = el("div", "flow-split")
+      split.append(
+        renderFlowView(ds, tree, primaryPlan, {
+          ...leftDiff,
+          paneLabel: "基准（左）",
+        }),
+        renderFlowView(ds, other, otherPlan, {
+          diffBase: tree,
+          diffBasePlan: primaryPlan,
+          crossCompare: true,
+          paneLabel: "对比（右 ← 左）",
+          onExitCompare: () => {
+            state.compareTo = ""
+            syncControls()
+            updateHash()
+            void renderMain()
+          },
+        }),
+      )
+      main.append(split)
+    } else {
+      const singleDiff = await baseOf(tree)
+      main.append(renderFlowView(ds, tree, primaryPlan, singleDiff))
+    }
+    applyFilter()
+    return
+  }
+
   const panes = el("div", `panes${state.compareTo ? " split" : ""}`)
   const build = async (t, compareMode, primary = null) => {
     const card = el("div", "tree")
+    if (t.imported) card.append(renderImportBanner(t))
     const plan = await loadPlan(t.relPath)
 
     // 基准代：baseMode=auto 时自动取 r(N-1)（「从 r1 开始标记变动」），r0 无基准。
@@ -5517,6 +7137,33 @@ function mixBar(mix) {
 
 function renderOverview(ds) {
   const wrap = el("div")
+  if (ds.v3) {
+    const vTitle = ds.v3.hasV4 ? "V3 / V4" : "V3 / V3-Me"
+    const banner = el("div", "v3-banner")
+    const left = el("div")
+    left.append(el("div", "v3-banner-text", `本数据集为 ${vTitle} 演化实验（${ds.v3.arms?.length ?? 0} 臂 · ${treesOf(ds).length} 棵树）`))
+    left.append(
+      el(
+        "div",
+        "v3-banner-sub",
+        ds.v3.heldout?.executed
+          ? `含后冻结 H 池 ${ds.v3.heldout.completedGames} 局等预算轨迹、6 组 Bootstrap 配对区间与 MetaInsight`
+          : ds.v3.v4Analysis
+            ? `含单线快慢环 / 种群谱系与 ${ds.v3.v4Analysis.dir} 配对复测/成本分析`
+            : "含单线快慢环 / 种群谱系、采纳闸与自主中间指标总览",
+      ),
+    )
+    const btn = el("button", "btn is-on", `打开 ${vTitle} 演化总览 →`)
+    btn.type = "button"
+    btn.addEventListener("click", () => {
+      state.view = "v3"
+      for (const x of document.querySelectorAll(".seg-btn")) x.classList.toggle("is-on", x.dataset.view === "v3")
+      updateHash()
+      void renderMain()
+    })
+    banner.append(left, btn)
+    wrap.append(banner)
+  }
   const bar = el("div", "ov-toolbar")
   bar.append(el("div", "ov-title", `总览 · ${ds.id}`))
   bar.append(el("div", "muted", `${treesOf(ds).length} 棵决策树 · 代际 ${ds.generations.join(" / ")} · 点击任意行进入决策树视图`))
@@ -5825,7 +7472,573 @@ function renderStatsAggregate(ds) {
   return wrap
 }
 
-/* ────────────────────────── 侧栏 / 控件 ────────────────────────── */
+/* ────────────────────────── V3 / V3-Me 演化总览 ────────────────────────── */
+
+const V3_ARM_COLORS = {
+  "v3-mental": "#6b7a8f",
+  "v3-tool": "#2b8fd4",
+  "v3-me-mental": "#25945a",
+  "v3-me-tool": "#7052f5",
+}
+
+const V3_OP_LABEL = {
+  author: "起草",
+  crossover: "杂交",
+  mutate: "变异",
+  "meta-inject": "ME 注入",
+  "singles-refresh": "Single 刷新",
+}
+
+function v3ArmColor(armName, idx = 0) {
+  if (V3_ARM_COLORS[armName]) return V3_ARM_COLORS[armName]
+  const palette = ["#25945a", "#2b8fd4", "#7052f5", "#c98a12", "#d9483f"]
+  return palette[idx % palette.length]
+}
+
+function v3RenderTrajectorySvg(heldout, arms, xAxis) {
+  const rows = (heldout?.rows ?? []).filter((r) => r && r.heldout && typeof r.heldout.winRate === "number")
+  if (!rows.length) return null
+  const byArm = new Map()
+  for (const r of rows) {
+    if (!byArm.has(r.arm)) byArm.set(r.arm, [])
+    byArm.get(r.arm).push(r)
+  }
+  const armNames = arms.map((a) => a.arm).filter((a) => byArm.has(a))
+  for (const a of byArm.keys()) if (!armNames.includes(a)) armNames.push(a)
+
+  const W = 760
+  const H = 260
+  const pad = { l: 52, r: 22, t: 18, b: 36 }
+  const pw = W - pad.l - pad.r
+  const ph = H - pad.t - pad.b
+
+  const xVals = rows.map((r) => Number(r[xAxis] ?? 0))
+  const xMin = 0
+  const xMax = Math.max(1, ...xVals) * 1.05
+  const yMin = 0.35
+  const yMax = 0.9
+
+  const sx = (v) => pad.l + ((v - xMin) / (xMax - xMin)) * pw
+  const sy = (v) => pad.t + (1 - Math.max(0, Math.min(1, (v - yMin) / (yMax - yMin)))) * ph
+
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, class: "v3-traj-svg" })
+
+  // Y 网格线
+  for (const pct of [40, 50, 60, 70, 80]) {
+    const y = sy(pct / 100)
+    svg.append(svgEl("line", { x1: pad.l, y1: y, x2: W - pad.r, y2: y, stroke: "var(--line)", "stroke-dasharray": pct === 50 ? "4 3" : "2 3" }))
+    const lbl = svgEl("text", { x: pad.l - 6, y: y + 3, "text-anchor": "end", fill: "var(--fg-faint)", "font-size": 10, "font-family": "var(--mono)" })
+    lbl.textContent = `${pct}%`
+    svg.append(lbl)
+  }
+
+  // X 刻度
+  for (let i = 0; i <= 4; i++) {
+    const val = (xMax * i) / 4
+    const x = sx(val)
+    svg.append(svgEl("line", { x1: x, y1: pad.t, x2: x, y2: H - pad.b, stroke: "var(--line)", "stroke-opacity": 0.45 }))
+    const lbl = svgEl("text", { x, y: H - 12, "text-anchor": "middle", fill: "var(--fg-faint)", "font-size": 10, "font-family": "var(--mono)" })
+    lbl.textContent = xAxis === "cumulativeTokens" ? `${(val / 1e6).toFixed(1)}M` : `${Math.round(val)}`
+    svg.append(lbl)
+  }
+
+  armNames.forEach((arm, idx) => {
+    const pts = byArm.get(arm).slice().sort((a, b) => (a[xAxis] ?? 0) - (b[xAxis] ?? 0))
+    const color = v3ArmColor(arm, idx)
+    const d = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${sx(p[xAxis] ?? 0).toFixed(1)} ${sy(p.heldout.winRate).toFixed(1)}`).join(" ")
+    svg.append(svgEl("path", { d, fill: "none", stroke: color, "stroke-width": 2.2 }))
+    for (const p of pts) {
+      const cx = sx(p[xAxis] ?? 0)
+      const cy = sy(p.heldout.winRate)
+      const reused = Boolean(p.reusedHeldoutObservation)
+      const dot = svgEl("circle", {
+        cx,
+        cy,
+        r: reused ? 3.8 : 4.8,
+        fill: reused ? "var(--bg-elev)" : color,
+        stroke: color,
+        "stroke-width": 2,
+      })
+      const t = svgEl("title")
+      t.textContent = `${arm} · round ${p.round} · ${(p.heldout.winRate * 100).toFixed(2)}% (${p.heldout.wins}-${p.heldout.losses}-${p.heldout.draws}) · ${p.cumulativeGames} 局 · ${(p.cumulativeTokens ?? 0).toLocaleString()} Token${reused ? " · 行为复用观测" : " · 首次 H 观测"}`
+      dot.append(t)
+      svg.append(dot)
+    }
+  })
+
+  return { svg, armNames }
+}
+
+function v3ForestSvg(meanDiffPp, lower, upper) {
+  const W = 148
+  const H = 20
+  const minPp = -50
+  const maxPp = 50
+  const sx = (pp) => 8 + ((Math.max(minPp, Math.min(maxPp, pp)) - minPp) / (maxPp - minPp)) * (W - 16)
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: "v3-ci-svg" })
+  const x0 = sx(0)
+  svg.append(svgEl("line", { x1: x0, y1: 2, x2: x0, y2: H - 2, stroke: "var(--line-strong)", "stroke-dasharray": "2 2" }))
+  const loPp = lower * 100
+  const hiPp = upper * 100
+  const color = loPp > 0 ? "var(--ok)" : hiPp < 0 ? "var(--bad)" : "var(--fg-dim)"
+  svg.append(svgEl("line", { x1: sx(loPp), y1: H / 2, x2: sx(hiPp), y2: H / 2, stroke: color, "stroke-width": 2.2 }))
+  svg.append(svgEl("circle", { cx: sx(meanDiffPp), cy: H / 2, r: 3.4, fill: color }))
+  return svg
+}
+
+function renderV3Dashboard(ds) {
+  const v3 = ds.v3
+  const wrap = el("div", "v3-dashboard")
+
+  // 1. Hero 实验摘要
+  const hero = el("section", "v3-panel v3-hero")
+  const hHead = el("div", "v3-panel-head")
+  hHead.append(
+    el("div", "v3-panel-title", `${v3.hasV4 ? "V3 / V4" : "V3 / V3-Me"} 演化管线总览 · ${v3.comparisonGroup ?? ds.id}`),
+    el(
+      "div",
+      "v3-panel-sub",
+      `${v3.model ?? "—"} · ${v3.gameVersion ?? "—"}${v3.comparisonSha256 ? ` · sha256 ${v3.comparisonSha256.slice(0, 12)}` : ""}`,
+    ),
+  )
+  hero.append(hHead)
+
+  const kpis = el("div", "v3-kpi-row")
+  const addKpi = (k, v, sub = "") => {
+    const c = el("div", "v3-kpi")
+    c.append(el("div", "v3-kpi-k", k), el("div", "v3-kpi-v", String(v)))
+    if (sub) c.append(el("div", "v3-kpi-sub", sub))
+    kpis.append(c)
+  }
+  const tot = v3.total
+  const auth = v3.costAuthorization
+  addKpi("臂数量 / 树数", `${v3.arms?.length ?? 0} 臂 / ${treesOf(ds).length} 棵`, v3.arms?.map((a) => a.arm).join(" · "))
+  if (tot) {
+    addKpi("实跑训练/评级局", `${(tot.games ?? 0).toLocaleString()} 局`, `模型调用 ${tot.callsSettled ?? "?"}/${tot.callsReserved ?? "?"}`)
+    addKpi(
+      "已结算 Token",
+      `${((tot.tokensSettled ?? 0) / 1e6).toFixed(2)}M`,
+      tot.tokensUpperBound ? `含未结上界 +${(tot.tokensUpperBound / 1e3).toFixed(0)}k` : "全部已结算",
+    )
+    addKpi(
+      "实际结算 CNY",
+      `¥${Number(tot.cnySettledActual ?? tot.cnySpent ?? 0).toFixed(2)}`,
+      auth?.totalMaxCny != null ? `总授权 ¥${auth.totalMaxCny}（承诺 ¥${Number(tot.cnyCommittedUpper ?? tot.cnySpent ?? 0).toFixed(2)}）` : "",
+    )
+  }
+  if (v3.heldout?.executed) {
+    addKpi(
+      "后冻结 H 评估",
+      `${v3.heldout.completedGames ?? 0} / ${v3.heldout.scheduleGames ?? 0} 局`,
+      `独立观测 ${v3.heldout.uniqueObservations ?? "?"} · 复用 ${v3.heldout.reusedObservations ?? "?"}`,
+    )
+  }
+  if (v3.productionDefaults) {
+    const pd = v3.productionDefaults
+    addKpi("生产配置", `author=${pd.authorTurns} fast=${pd.fastTurns} rw=${pd.rewriteTurns}`, `CRN=${pd.gamesPerOpponentPerRound}/对手/轮`)
+  }
+  hero.append(kpis)
+  wrap.append(hero)
+
+  // 2. 四臂对比卡片网格
+  const armsGrid = el("section", "v3-arms-grid")
+  for (const arm of v3.arms ?? []) {
+    const card = el("article", `v3-arm-card arm-${arm.arm}`)
+    const top = el("div", "v3-arm-top")
+    top.append(el("span", "v3-arm-name", arm.arm))
+    const tags = el("div", "btn-group")
+    if (arm.armVersion === "v4") tags.append(el("span", "badge v4-tag", "V4"))
+    tags.append(
+      el("span", "badge", arm.armVersion === "v4" ? (arm.pipeline === "population" ? "V4-Me 种群" : "V4 单线") : (arm.pipeline === "population" ? "MeEvo 种群" : "V3 单线")),
+      el("span", `badge ${arm.toolMode === "tool" ? "v3-tool" : ""}`, arm.toolMode === "tool" ? "Tool" : "Mental"),
+    )
+    top.append(tags)
+    card.append(top)
+
+    const hArm = arm.heldout
+    if (hArm && typeof hArm.winRate === "number") {
+      card.append(el("div", "v3-arm-wr", `${(hArm.winRate * 100).toFixed(2)}%`))
+      card.append(el("div", "v3-arm-wr-sub", `后冻结 H 总战绩 ${hArm.wins}-${hArm.losses}-${hArm.draws} (${hArm.games} 局)`))
+      const bars = el("div", "v3-opp-bars")
+      for (const opp of ["train", "pub-a", "pub-b"]) {
+        const od = hArm.byOpponent?.[opp]
+        if (!od) continue
+        const row = el("div", "v3-opp-row")
+        row.append(el("span", "v3-opp-lbl", opp))
+        const track = el("div", "v3-bar-track")
+        const fill = el("div", `v3-bar-fill ${od.winRate >= 0.7 ? "is-high" : od.winRate >= 0.5 ? "is-mid" : "is-low"}`)
+        fill.style.width = `${Math.round(od.winRate * 100)}%`
+        track.append(fill)
+        row.append(track)
+        row.append(el("span", "v3-opp-val", `${od.wins}-${od.losses} ${(od.winRate * 100).toFixed(0)}%`))
+        bars.append(row)
+      }
+      card.append(bars)
+    } else if (arm.finalV?.byOpponent) {
+      const fv = arm.finalV.byOpponent
+      card.append(el("div", "v3-arm-wr-sub", `最终评级池 ${arm.finalV.pool ?? "V"}`))
+      const bars = el("div", "v3-opp-bars")
+      for (const [opp, od] of Object.entries(fv)) {
+        const row = el("div", "v3-opp-row")
+        row.append(el("span", "v3-opp-lbl", opp))
+        const track = el("div", "v3-bar-track")
+        const fill = el("div", `v3-bar-fill ${od.winRate >= 0.7 ? "is-high" : od.winRate >= 0.5 ? "is-mid" : "is-low"}`)
+        fill.style.width = `${Math.round((od.winRate ?? 0) * 100)}%`
+        track.append(fill)
+        row.append(track)
+        row.append(el("span", "v3-opp-val", `${od.wins}-${od.losses} ${((od.winRate ?? 0) * 100).toFixed(0)}%`))
+        bars.append(row)
+      }
+      card.append(bars)
+    }
+
+    const meta = el("div", "v3-arm-meta")
+    if (arm.budget) {
+      meta.append(
+        el("span", "chip", `${arm.budget.games ?? "?"} 局`),
+        el("span", "chip", `${arm.budget.callsSettled ?? arm.budget.calls ?? "?"} 次调用`),
+        el("span", "chip", `¥${Number(arm.budget.cnySettledActual ?? arm.budget.cnySpent ?? arm.budget.cny ?? 0).toFixed(2)}`),
+      )
+    }
+    if (arm.evolutionChildrenProduced != null) {
+      meta.append(el("span", "chip", `子代 ${arm.evolutionChildrenProduced} · 采纳 ${arm.evolutionChildrenAdopted ?? 0}`))
+    }
+    if (arm.sandbox && arm.toolMode === "tool") {
+      meta.append(el("span", "chip cat-board", `沙盒 ${arm.sandbox.accepted}/${arm.sandbox.records} (失败步 ${arm.sandbox.failedSteps ?? 0})`))
+    }
+    if (arm.runConfig) {
+      if (arm.runConfig.schema) meta.append(el("span", "chip v4-tag", arm.runConfig.schema))
+      if (arm.runConfig.planFeatures?.length) {
+        const fc = el("span", "chip", `特性 ${arm.runConfig.planFeatures.length} 项`)
+        fc.title = arm.runConfig.planFeatures.join(", ")
+        meta.append(fc)
+      }
+      if (arm.runConfig.turnSolver && typeof arm.runConfig.turnSolver === "object") {
+        const tsSummary = Object.entries(arm.runConfig.turnSolver).filter(([, v]) => v === true).map(([k]) => k).join("+")
+        if (tsSummary) meta.append(el("span", "chip cat-process", `turnSolver: ${tsSummary}`))
+      }
+    }
+    card.append(meta)
+
+    const actions = el("div", "v3-arm-actions")
+    const pubTree =
+      treesOf(ds).find((t) => t.unit === arm.arm && t.layer === "general" && t.v3?.isPublished) ??
+      treesOf(ds).find((t) => t.unit === arm.arm && t.layer === "general")
+    if (pubTree) {
+      const b = el("button", "btn btn-mini is-on", `查看发布 General (${pubTree.gen})`)
+      b.type = "button"
+      b.addEventListener("click", () => selectTree(pubTree))
+      actions.append(b)
+    }
+    const singleTree = treesOf(ds).find((t) => t.unit === arm.arm && t.layer === "single")
+    if (singleTree) {
+      const b2 = el("button", "btn btn-mini", `Single (${singleTree.gen})`)
+      b2.type = "button"
+      b2.addEventListener("click", () => selectTree(singleTree))
+      actions.append(b2)
+    }
+    card.append(actions)
+    armsGrid.append(card)
+  }
+  wrap.append(armsGrid)
+
+  if (v3.v4Analysis) {
+    const va = v3.v4Analysis
+    const aPanel = el("section", "v3-panel")
+    const aHead = el("div", "v3-panel-head")
+    aHead.append(
+      el("div", "v3-panel-title", `V4 配对复测与成本核验 · ${va.dir}`),
+      el("div", "v3-panel-sub", [va.schema, va.scope ? `scope=${va.scope}` : null].filter(Boolean).join(" · ") || "独立分析产物"),
+    )
+    aPanel.append(aHead)
+    const aKpis = el("div", "v3-kpi-row")
+    const pushAKpi = (k, v, sub = "") => {
+      const c = el("div", "v3-kpi")
+      c.append(el("div", "v3-kpi-k", k), el("div", "v3-kpi-v", String(v)))
+      if (sub) c.append(el("div", "v3-kpi-sub", sub))
+      aKpis.append(c)
+    }
+    if (va.pairedOverall && typeof va.pairedOverall === "object") {
+      for (const repoKey of ["01", "02"]) {
+        const r = va.pairedOverall[repoKey]
+        if (!r || typeof r !== "object") continue
+        const deltaPp = r.delta != null ? `${r.delta >= 0 ? "+" : ""}${(r.delta * 100).toFixed(1)} pp` : "—"
+        const ci = Array.isArray(r.interval95) ? `[${(r.interval95[0] * 100).toFixed(1)}, ${(r.interval95[1] * 100).toFixed(1)}] pp` : ""
+        pushAKpi(
+          `仓库 ${repoKey} (V4 − V3)`,
+          deltaPp,
+          `V3 ${(r.v3?.rate * 100).toFixed(1)}% · V4 ${(r.v4?.rate * 100).toFixed(1)}%${ci ? ` · ${ci}` : ""}`,
+        )
+      }
+      if (va.pairedOverall.changeInV4MinusV3 != null) {
+        const chg = va.pairedOverall.changeInV4MinusV3
+        const ci = Array.isArray(va.pairedOverall.exactBlockBootstrapChangeInterval95)
+          ? `[${(va.pairedOverall.exactBlockBootstrapChangeInterval95[0] * 100).toFixed(1)}, ${(va.pairedOverall.exactBlockBootstrapChangeInterval95[1] * 100).toFixed(1)}] pp`
+          : ""
+        pushAKpi("仓间差 Δ(02−01)", `${chg >= 0 ? "+" : ""}${(chg * 100).toFixed(1)} pp`, ci ? `95% CI ${ci}` : "")
+      }
+    }
+    if (va.pairCost && typeof va.pairCost === "object") {
+      const pc = va.pairCost
+      if (pc.settledFromKnownUsageCny != null) {
+        pushAKpi(
+          "账本已结算 / 上限",
+          `¥${Number(pc.settledFromKnownUsageCny).toFixed(2)}`,
+          pc.lightCapCny != null ? `committed ¥${Number(pc.committedCny ?? 0).toFixed(2)} · cap ¥${pc.lightCapCny}` : "",
+        )
+      }
+      const lt = pc.ledgerTotals
+      const cacheRate = pc.observed?.weightedCacheRateOnKnownSplits?.value
+      if (lt) {
+        pushAKpi(
+          "调用与缓存命中",
+          `${lt.callsSettled ?? "?"}/${lt.callsReserved ?? "?"} 次`,
+          `${((lt.tokensSettled ?? 0) / 1e6).toFixed(2)}M tok${cacheRate != null ? ` · cache ${(cacheRate * 100).toFixed(1)}%` : ""}`,
+        )
+      }
+    }
+    if (aKpis.childNodes.length) {
+      aPanel.append(aKpis)
+      wrap.append(aPanel)
+    }
+  }
+
+  // 3. 等预算后冻结 H 胜率轨迹
+  if (v3.heldout?.rows?.length) {
+    const tPanel = el("section", "v3-panel")
+    const tHead = el("div", "v3-panel-head")
+    tHead.append(
+      el("div", "v3-panel-title", "等预算后冻结 H 池胜率轨迹"),
+      el("div", "v3-panel-sub", "实心圆 = 首次 H 观测 · 空心圆 = 行为复用观测（不重复计独立样本）"),
+    )
+    const axisSeg = el("div", "seg")
+    for (const [ax, lbl] of [["cumulativeGames", "按累计对局数"], ["cumulativeTokens", "按累计 Token"]]) {
+      const b = el("button", `seg-btn${state.v3TrajAxis === ax ? " is-on" : ""}`, lbl)
+      b.type = "button"
+      b.addEventListener("click", () => {
+        state.v3TrajAxis = ax
+        void renderMain()
+      })
+      axisSeg.append(b)
+    }
+    tHead.append(axisSeg)
+    tPanel.append(tHead)
+
+    const chart = v3RenderTrajectorySvg(v3.heldout, v3.arms ?? [], state.v3TrajAxis)
+    if (chart) {
+      const tw = el("div", "v3-traj-wrap")
+      tw.append(chart.svg)
+      tPanel.append(tw)
+      const leg = el("div", "v3-traj-legend")
+      chart.armNames.forEach((arm, idx) => {
+        const item = el("span", "v3-legend-item")
+        const dot = el("span", "v3-legend-dot")
+        dot.style.background = v3ArmColor(arm, idx)
+        item.append(dot, document.createTextNode(arm))
+        leg.append(item)
+      })
+      tPanel.append(leg)
+    }
+    wrap.append(tPanel)
+  }
+
+  // 4. 配对 Bootstrap 95% CI 森林图与表
+  if (v3.heldout?.comparisons?.length) {
+    const cPanel = el("section", "v3-panel")
+    const cHead = el("div", "v3-panel-head")
+    cHead.append(
+      el("div", "v3-panel-title", "同种子同座次 95% Bootstrap 配对区间（revised − base）"),
+      el("div", "v3-panel-sub", "总体 n=144、单对手 n=48 · 未做多重比较校正，不夸大显著性"),
+    )
+    cPanel.append(cHead)
+
+    const ovWrap = el("div", "ov-wrap")
+    const tab = el("table", "ov")
+    const thead = el("thead")
+    const htr = el("tr")
+    for (const h of ["配对 (revised − base)", "总体 Δ (pp) & 95% CI", "森林图", "train 95% CI", "pub-a 95% CI", "pub-b 95% CI"]) htr.append(el("th", null, h))
+    thead.append(htr)
+    tab.append(thead)
+    const tbody = el("tbody")
+    const fmtCi = (o) => {
+      if (!o || !o.ci) return "—"
+      const sign = o.meanDiffPp >= 0 ? "+" : ""
+      return `${sign}${o.meanDiffPp.toFixed(2)} [${(o.ci.lower * 100).toFixed(2)}, ${(o.ci.upper * 100).toFixed(2)}]`
+    }
+    for (const cmp of v3.heldout.comparisons) {
+      const tr = el("tr")
+      tr.append(el("td", null, `${cmp.revisedArm} − ${cmp.baseArm}`))
+      tr.append(el("td", "num", fmtCi(cmp.overall)))
+      const ftd = el("td")
+      if (cmp.overall?.ci) {
+        const box = el("div", "v3-ci-cell")
+        box.append(v3ForestSvg(cmp.overall.meanDiffPp, cmp.overall.ci.lower, cmp.overall.ci.upper))
+        ftd.append(box)
+      } else ftd.textContent = "—"
+      tr.append(ftd)
+      tr.append(el("td", "num", fmtCi(cmp.perOpponent?.train)))
+      tr.append(el("td", "num", fmtCi(cmp.perOpponent?.["pub-a"])))
+      tr.append(el("td", "num", fmtCi(cmp.perOpponent?.["pub-b"])))
+      tbody.append(tr)
+    }
+    tab.append(tbody)
+    ovWrap.append(tab)
+    cPanel.append(ovWrap)
+    wrap.append(cPanel)
+  }
+
+  // 5. 单线臂快慢环日程 & 种群臂谱系板 + MetaInsight
+  const singleArms = (v3.arms ?? []).filter((a) => a.pipeline === "single-line")
+  if (singleArms.length) {
+    const sPanel = el("section", "v3-panel")
+    sPanel.append(el("div", "v3-panel-head", el("div", "v3-panel-title", "单线双速演化日程（点击轮次跳转对应决策树）")))
+    const list = el("div", "v3-schedule-list")
+    for (const arm of singleArms) {
+      const blk = el("div", "v3-arm-block")
+      const bHead = el("div", "v3-arm-block-head")
+      bHead.append(
+        el("strong", null, arm.arm),
+        el("span", "badge", `快环 ${arm.evolution?.fast?.triggers ?? 0} 次 · 慢环 ${arm.evolution?.slow?.triggers ?? 0} 次 · 采纳 ${arm.evolutionChildrenAdopted ?? 0}`),
+      )
+      blk.append(bHead)
+      const strip = el("div", "v3-rounds-strip")
+      for (const r of arm.roundsTimeline ?? []) {
+        const t = treesOf(ds).find((x) => x.unit === arm.arm && x.layer === "general" && x.gen === r.gen)
+        const cls =
+          r.decision === "adopt"
+            ? "is-adopt"
+            : r.guard === "reject" || r.decision === "reject"
+              ? "is-reject"
+              : r.mode === "slow"
+                ? "is-slow"
+                : "is-fast"
+        const pill = el("button", `v3-round-pill ${cls}`)
+        pill.type = "button"
+        pill.append(
+          el("span", "v3-round-top", `${r.gen} · ${r.mode === "slow" ? "慢环" : r.mode === "author" ? "起草" : "快环"}`),
+          el("span", "v3-round-sub", r.guard ? `${r.decision} (${r.guard})` : r.decision ?? "—"),
+        )
+        if (r.reason) pill.title = r.reason
+        if (t) pill.addEventListener("click", () => selectTree(t))
+        strip.append(pill)
+      }
+      blk.append(strip)
+      list.append(blk)
+    }
+    sPanel.append(list)
+    wrap.append(sPanel)
+  }
+
+  const popArms = (v3.arms ?? []).filter((a) => a.pipeline === "population")
+  for (const arm of popArms) {
+    const pPanel = el("section", "v3-panel")
+    const pHead = el("div", "v3-panel-head")
+    pHead.append(
+      el("div", "v3-panel-title", `种群谱系与元认知演化 · ${arm.arm}`),
+      el(
+        "div",
+        "v3-panel-sub",
+        `子代 ${arm.evolutionChildrenProduced ?? 0} · 共享历史错误 ${arm.population?.errors?.length ?? 0} 条`,
+      ),
+    )
+    pPanel.append(pHead)
+
+    const cols = el("div", "v3-pop-cols")
+    const genNums = [...new Set((arm.population?.candidates ?? []).map((c) => c.generation))].sort((a, b) => a - b)
+    for (const gNum of genNums) {
+      const gInfo = arm.population?.generations?.find((x) => x.generation === gNum)
+      const col = el("div", "v3-pop-col")
+      const colHead = el("div", "v3-pop-col-head")
+      colHead.append(
+        el("span", null, `g${gNum} · ${gNum === 0 ? "异构起草" : gInfo?.stage === "me" ? "ME 周期" : "NE 演化"}`),
+        el("span", "tag", gInfo?.poolId ?? ""),
+      )
+      col.append(colHead)
+      const cands = (arm.population?.candidates ?? []).filter((c) => c.generation === gNum)
+      for (const c of cands) {
+        const t = treesOf(ds).find((x) => x.key === c.treeKey)
+        const card = el("div", `v3-cand-card${c.isPublished ? " is-champ" : c.inParentPool ? " is-pool" : ""}`)
+        const cTop = el("div", "v3-cand-top")
+        cTop.append(el("span", "v3-cand-id", `${c.gen}${c.behaviorId ? ` · ${c.behaviorId.slice(0, 8)}` : ""}`))
+        const cBadges = el("div", "btn-group")
+        cBadges.append(el("span", "badge", V3_OP_LABEL[c.operator] ?? c.operator))
+        if (c.isPublished) cBadges.append(el("span", "badge v3-pub", "★ 发布"))
+        else if (c.inParentPool) cBadges.append(el("span", "badge", "父代池"))
+        cTop.append(cBadges)
+        card.append(cTop)
+
+        if (c.parentBehaviorIds?.length) {
+          card.append(el("div", "v3-round-sub", `父代: ${c.parentBehaviorIds.map((p) => p.slice(0, 7)).join(" × ")}`))
+        }
+        const mRow = el("div", "v3-cand-metrics")
+        const confirmEv = c.evaluations?.find((e) => e.phase === "confirm") ?? c.evaluations?.[0]
+        for (const ev of c.evaluations ?? []) {
+          if (ev.score != null) mRow.append(el("span", null, `${ev.phase === "quick" ? "Q" : ev.phase === "confirm" ? "C" : ev.phase}:${(ev.score * 100).toFixed(0)}%`))
+        }
+        if (confirmEv?.metrics?.["fixed_dealt_r1.mean"] != null) {
+          mRow.append(el("span", null, `输出 ${Number(confirmEv.metrics["fixed_dealt_r1.mean"]).toFixed(2)}`))
+          mRow.append(el("span", null, `余骰 ${Number(confirmEv.metrics["fixed_dice_left_r1.mean"] ?? 0).toFixed(2)}`))
+        }
+        if (mRow.childNodes.length) card.append(mRow)
+        if (t) card.addEventListener("click", () => selectTree(t))
+        col.append(card)
+      }
+      cols.append(col)
+    }
+    pPanel.append(cols)
+
+    // MetaInsight 卡片
+    for (const mi of arm.population?.metaInsights ?? []) {
+      const box = el("div", "v3-insight-card")
+      const mh = el("div", "v3-panel-head")
+      mh.append(
+        el("div", "v3-panel-title", `MetaInsight (g${mi.generation})`),
+        el("span", "badge warn", `收敛状态: ${mi.convergence ?? "—"}`),
+      )
+      box.append(mh)
+      if (mi.publicSummary) box.append(el("div", "v3-prose", mi.publicSummary))
+      if (mi.strongComponents?.length) {
+        box.append(el("div", "kw", "强组件 strongComponents"))
+        const ul = el("ul", "v3-insight-list")
+        for (const s of mi.strongComponents) ul.append(el("li", null, s))
+        box.append(ul)
+      }
+      if (mi.blindSpots?.length) {
+        box.append(el("div", "kw", "盲区 blindSpots"))
+        const ul = el("ul", "v3-insight-list")
+        for (const s of mi.blindSpots) ul.append(el("li", null, s))
+        box.append(ul)
+      }
+      if (mi.directions?.length) {
+        box.append(el("div", "kw", "重构方向 directions"))
+        const dg = el("div", "v3-dir-grid")
+        for (const d of mi.directions) {
+          const dc = el("div", "v3-dir-card")
+          dc.append(el("div", "v3-dir-title", `${d.id ?? ""} ${d.name ?? ""}`))
+          if (d.rationale) dc.append(el("div", "v3-round-sub", d.rationale))
+          dg.append(dc)
+        }
+        box.append(dg)
+      }
+      pPanel.append(box)
+    }
+
+    if (arm.population?.errors?.length) {
+      const det = el("details", "stats-details")
+      det.append(el("summary", null, `共享历史错误事件（${arm.population.errors.length} 条）`))
+      for (const er of arm.population.errors) {
+        det.append(el("div", "opening-row", `g${er.generation ?? "?"} [${er.stage ?? ""}/${er.code ?? ""}] ${er.message ?? ""}`))
+      }
+      pPanel.append(det)
+    }
+
+    wrap.append(pPanel)
+  }
+
+  return wrap
+}
+
+// ── 侧栏 / 控件 ──
 
 /**
  * 分组行（模型 / 卡组 / 层）：**不可点选**，样式上刻意与可点选的叶子行区分开
@@ -5855,6 +8068,7 @@ function renderSidebar() {
   const ds = state.data
   const nav = $("nav-tree")
   clear(nav)
+  const nf = (state.navFilter ?? "").trim().toLowerCase()
 
   // 只展开**当前**数据集，其余收进列表底部的折叠区（顶部「数据集」下拉是主入口）。
   // 旧实现在这里遍历全部数据集，每个非当前数据集占「表头 + 点击切换」两行，
@@ -5872,6 +8086,7 @@ function renderSidebar() {
       const mrow = navNode(1, m.id, String(treesOf(d).filter((t) => t.model === m.id).length), `模型 ${m.id} — 分组，不可点选`)
       if (state.sel.model === m.id) mrow.classList.add("is-ancestor")
       g.append(mrow)
+      let modelVisibleLeaves = 0
       for (const unit of unitsOf(d, m.id)) {
         // 侧栏：无单棵树时按单元说（多牌组单元会自行标注）。plans 布局里单元目录名
         // 常与模型同名（plans/<模型>/ 就是单元），此时去掉重复的模型前缀，
@@ -5880,7 +8095,7 @@ function renderSidebar() {
         const label = raw.startsWith(m.id) ? (raw.slice(m.id.length).replace(/^[\s·\-_]+/, "").trim() || raw) : raw
         const urow = navNode(2, label, String(treesOf(d).filter((t) => t.model === m.id && t.unit === unit).length), `卡组 ${unit} — 分组，不可点选`)
         if (state.sel.model === m.id && state.sel.unit === unit) urow.classList.add("is-ancestor")
-        g.append(urow)
+        const unitEls = []
 
         for (const L of layersOf(d, m.id, unit)) {
           // 层名必须回缀 label：plans 布局下同一个（模型, 卡组）里会有十几个只有
@@ -5897,18 +8112,29 @@ function renderSidebar() {
             const opp = t?.opponentCharacters
             if (opp) lrow.append(el("span", "cnt", opp.map((c) => state.fmt.idName(c)).join("/")))
           }
-          g.append(lrow)
+          const layerLeaves = []
 
           for (const gen of gensOfModel(d, m.id).filter((gen) => treesOf(d).some((t) => t.model === m.id && t.unit === unit && t.layer === L.layer && (t.label ?? null) === (L.label ?? null) && t.gen === gen))) {
             const t = treesOf(d).find(
               (x) => x.model === m.id && x.unit === unit && x.layer === L.layer && (x.label ?? null) === (L.label ?? null) && x.gen === gen,
             )
+            if (nf) {
+              const hay = `${t?.unit ?? ""} ${t?.layer ?? ""} ${t?.label ?? ""} ${t?.gen ?? ""} ${t?.v3?.stageKind ?? ""} ${t?.v3?.behaviorId ?? ""} ${t?.summary?.planId ?? ""}`.toLowerCase()
+              if (!hay.includes(nf)) continue
+            }
             const on = ds === d && state.sel.model === m.id && state.sel.unit === unit && state.sel.layer === L.layer && (state.sel.label ?? null) === (L.label ?? null) && state.sel.gen === gen
             const b = el("button", `nav-item nav-leaf nav-lv4${on ? " is-on" : ""}`)
             b.append(el("span", "nav-label", gen))
             // 形态徽章：同一 (单元, 代) 下 V1 / V2 并列时，导航里必须能一眼分开
             if (t?.form) b.append(el("span", `nav-form nav-form-${t.form.toLowerCase()}`, t.form))
             else if (L.tree?.form) b.append(el("span", `nav-form nav-form-${L.tree.form.toLowerCase()}`, L.tree.form))
+            if (t?.v3) {
+              if (t.v3.isPublished) b.append(el("span", "nav-v3-tag is-pub", "★"))
+              else if (t.v3.gate?.decision === "adopt") b.append(el("span", "nav-v3-tag is-adopt", "✓"))
+              else if (t.v3.stageKind === "slow-rewrite") b.append(el("span", "nav-v3-tag is-slow", "RW"))
+              else if (t.v3.stageKind === "crossover") b.append(el("span", "nav-v3-tag is-cross", "CR"))
+              else if (t.v3.stageKind === "mutate") b.append(el("span", "nav-v3-tag is-mut", "MU"))
+            }
             const cs = t?.changeSummary
             if (cs && cs.changed > 0) {
               const chip = el("span", "nav-change")
@@ -5927,11 +8153,18 @@ function renderSidebar() {
             }
             b.title = `${t?.relPath}\n规则 ${t?.summary.counts.rules} · 条件 ${t?.summary.counts.conditions}${cs ? `\n对比 ${cs.base}：+${cs.added} ~${cs.modified} −${cs.removed}${cs.openingChanged ? ` · 开局 ${cs.openingChanged}` : ""}` : "\n首代，无对比"}${t?.stats ? `\n克隆覆盖 ${(cloneCoverageRate(t.stats) * 100).toFixed(1)}% · 跨 scope 多余 ${t.stats.crossScopeExtra} · reason ${t.stats.reasonChars} 字符` : "\n（无统计）"}`
             b.addEventListener("click", () => selectTree(t))
-            g.append(b)
+            layerLeaves.push(b)
+          }
+          if (layerLeaves.length) {
+            unitEls.push(lrow, ...layerLeaves)
           }
         }
+        if (unitEls.length) {
+          g.append(urow, ...unitEls)
+          modelVisibleLeaves += unitEls.length
+        }
       }
-      nav.append(g)
+      if (modelVisibleLeaves || !nf) nav.append(g)
     }
   }
 
@@ -5974,6 +8207,1587 @@ function renderLegend() {
   }
 }
 
+/* ══════════════════ 流程图视图（Plan A：图标主导 + 弹出详情 + 分组折叠）══════════════════ */
+
+const ACTION_RING_CLS = {
+  useSkill: "skill",
+  playCard: "card",
+  switchActive: "switch",
+  elementalTuning: "tune",
+  declareEnd: "end",
+}
+
+const TAIL_GROUP_ORDER = ["useSkill", "playCard", "switchActive", "elementalTuning", "declareEnd"]
+
+function flowOpStr(op) {
+  return OP_CN[op] ?? String(op ?? "")
+}
+
+function flowShortVal(value) {
+  if (typeof value === "boolean") return value ? "✓" : "✗"
+  if (typeof value === "string" && value.startsWith("$")) {
+    const tail = value.slice(1).split(".").slice(-1)[0]
+    if (tail === "maxEnergy") return "满充能"
+    if (tail === "maxHealth") return "满血"
+    return `$${tail}`
+  }
+  if (value == null) return "—"
+  const s = String(value)
+  return s.length > 10 ? `${s.slice(0, 9)}…` : s
+}
+
+/**
+ * 把单条 when 条件浓缩为「图标主导」徽章描述符（纯函数，可在 Node 单测）。
+ * 画布上只渲染图标 + 运算符/阈值微章；完整中文描述与原始表达式留在 hover / 详情抽屉。
+ */
+export function compactCondBadge(fmt, cond) {
+  if (isAnyOfCond(cond)) {
+    const members = cond.anyOf.map((m) => compactCondBadge(fmt, m))
+    const fc = fmt.condition(cond)
+    return {
+      kind: "anyof",
+      svg: null,
+      cardId: null,
+      sideTag: "",
+      miniTag: "任一",
+      shortLabel: "",
+      op: "",
+      valText: "",
+      cat: fc.cat,
+      title: fc.raw,
+      raw: fc.raw,
+      members,
+    }
+  }
+  const field = String(cond?.field ?? "")
+  const opRaw = String(cond?.op ?? "")
+  const op = flowOpStr(opRaw)
+  const val = cond?.value
+  const fc = fmt.condition(cond)
+  const info = fmt.fieldInfo(field)
+  const title = `${fc.label} ${fc.op} ${fc.val.text}\n(${fc.raw})`
+  const isEnemy = field.startsWith("opponent.") || field.startsWith("opp.")
+  const sideTag = isEnemy ? "对手" : ""
+
+  // ① 骰子字段：直接用元素骰 SVG + op + 数字
+  const elem = diceElementOf(field)
+  if (elem) {
+    return {
+      kind: "dice",
+      svg: ELEMENT_DICE_SVG[elem] ?? "DiceVoid",
+      cardId: null,
+      sideTag: "",
+      miniTag: field.includes("withinTunings") ? "含调和" : "",
+      shortLabel: "",
+      op,
+      valText: flowShortVal(val),
+      cat: "dice",
+      title,
+      raw: fc.raw,
+      members: null,
+    }
+  }
+  if (/^dice\.(?:total|omni|same|void|legend)$/.test(field) || /^opponent\.dice\.total$/.test(field)) {
+    const sub = field.split(".").pop()
+    const svg = sub === "omni" ? "DiceOmniS" : sub === "same" ? "DiceSame" : sub === "legend" ? "DiceLegend" : "DiceVoid"
+    const diceSubTag = { total: "总骰", omni: "万能", same: "同色", void: "无色", legend: "秘传" }[sub] ?? ""
+    return {
+      kind: "dice",
+      svg,
+      cardId: null,
+      sideTag: isEnemy ? "对手" : "",
+      miniTag: diceSubTag,
+      shortLabel: "",
+      op,
+      valText: flowShortVal(val),
+      cat: isEnemy ? "opponent" : "dice",
+      title,
+      raw: fc.raw,
+      members: null,
+    }
+  }
+  if (field === "self.diceSpentThisTurn") {
+    return { kind: "svg", svg: "DiceVoid", cardId: null, sideTag: "", miniTag: "已花骰", shortLabel: "", op, valText: flowShortVal(val), cat: "dice", title, raw: fc.raw, members: null }
+  }
+  if (field === "self.tuningsThisGame") {
+    return { kind: "svg", svg: "TuningIcon", cardId: null, sideTag: "", miniTag: "本局调和", shortLabel: "", op, valText: flowShortVal(val), cat: "history", title, raw: fc.raw, members: null }
+  }
+
+  // ② 角色 defId / 出战 / 存活 / HP / 充能 / 状态 / V4 控制与顺位
+  if (field === "endPhase.ifBothEndNow.opponent.active.projectedHp") {
+    return { kind: "svg", svg: "HourglassIcon", cardId: null, sideTag: "对手", miniTag: "结束HP", shortLabel: "", op, valText: flowShortVal(val), cat: "threat", title, raw: fc.raw, members: null }
+  }
+  if (field === "endPhase.ifBothEndNow.opponent.active.projectedHpIsExact") {
+    return { kind: "svg", svg: "HourglassIcon", cardId: null, sideTag: "", miniTag: "精确预测", shortLabel: "", op: opRaw === "==" && typeof val === "boolean" ? "" : op, valText: flowShortVal(val), cat: "process", title, raw: fc.raw, members: null }
+  }
+  const nextMatch = /^(self|opponent)\.nextActive\.(defId|hp|aura|alive)$/.exec(field)
+  if (nextMatch) {
+    const [, who, prop] = nextMatch
+    const enemy = who === "opponent"
+    const valStr = typeof val === "string" ? val.toLowerCase() : ""
+    const svg = prop === "hp" ? "HealthIcon" : prop === "aura" ? (ELEMENT_DICE_SVG[valStr] ?? "SkillButtonReactIcon") : "SwitchActiveIcon"
+    const sub = { defId: "顺位下位", hp: "顺位HP", aura: "顺位附着", alive: "顺位存活" }[prop]
+    return { kind: "svg", svg, cardId: null, sideTag: enemy ? "对手" : "", miniTag: sub, shortLabel: "", op: opRaw === "==" && (typeof val === "boolean" || ELEMENT_DICE_SVG[valStr]) ? "" : op, valText: ELEMENT_DICE_SVG[valStr] ? "" : flowShortVal(val), cat: enemy ? "opponent" : "self", title, raw: fc.raw, members: null }
+  }
+  const withAuraMatch = /^(self|opponent)\.characters\.withAura\.(cryo|hydro|pyro|electro|anemo|geo|dendro)\.count$/.exec(field)
+  if (withAuraMatch) {
+    const [, who, elem] = withAuraMatch
+    const enemy = who === "opponent"
+    return { kind: "svg", svg: ELEMENT_DICE_SVG[elem] ?? "SkillButtonReactIcon", cardId: null, sideTag: enemy ? "对手" : "", miniTag: "附着数", shortLabel: "", op, valText: flowShortVal(val), cat: "board", title, raw: fc.raw, members: null }
+  }
+
+  const charMatch = /^(self|opponent)\.(?:active|characters\.(\d+))\.(hp|maxHealth|energy|maxEnergy|alive|satied|aura|element|defId|shield|nightsoul|frozen|canAct)$/.exec(field)
+  if (charMatch) {
+    const [, who, charIdRaw, prop] = charMatch
+    const enemy = who === "opponent"
+    const charId = charIdRaw ? Number(charIdRaw) : prop === "defId" && typeof val === "number" ? val : null
+    if (prop === "defId") {
+      return {
+        kind: charId != null ? "card" : "svg",
+        svg: charId != null ? null : "SwitchActiveIcon",
+        cardId: charId,
+        sideTag: enemy ? "对手" : "我方",
+        miniTag: "出战",
+        shortLabel: charId != null ? "" : flowShortVal(val),
+        op: opRaw === "==" ? "" : op,
+        valText: charId != null ? "" : flowShortVal(val),
+        cat: enemy ? "opponent" : "self",
+        title,
+        raw: fc.raw,
+        members: null,
+      }
+    }
+    if (prop === "hp" || prop === "maxHealth") {
+      return { kind: "svg", svg: "HealthIcon", cardId: charId, sideTag: enemy ? "对手" : "", miniTag: prop === "maxHealth" ? "血量上限" : "血量", shortLabel: "", op, valText: flowShortVal(val), cat: enemy ? "opponent" : "self", title, raw: fc.raw, members: null }
+    }
+    if (prop === "energy" || prop === "maxEnergy") {
+      return { kind: "svg", svg: val === 0 && opRaw === "==" ? "EnergyIconEmpty" : "EnergyIconActive", cardId: charId, sideTag: enemy ? "对手" : "", miniTag: prop === "maxEnergy" ? "充能上限" : "充能", shortLabel: "", op, valText: flowShortVal(val), cat: enemy ? "opponent" : "self", title, raw: fc.raw, members: null }
+    }
+    if (prop === "alive") {
+      const deadCheck = (opRaw === "==" && val === false) || (opRaw === "!=" && val === true)
+      return { kind: "svg", svg: deadCheck ? "DefeatedIcon" : "HealthIcon", cardId: charId, sideTag: enemy ? "对手" : "", miniTag: deadCheck ? "已阵亡" : "存活", shortLabel: "", op: "", valText: "", cat: enemy ? "opponent" : "self", title, raw: fc.raw, members: null }
+    }
+    if (prop === "shield") {
+      return { kind: "svg", svg: "BarrierIcon", cardId: charId, sideTag: enemy ? "对手" : "", miniTag: "护盾", shortLabel: "", op, valText: flowShortVal(val), cat: enemy ? "opponent" : "board", title, raw: fc.raw, members: null }
+    }
+    if (prop === "aura" || prop === "element") {
+      const valStr = typeof val === "string" ? val.toLowerCase() : ""
+      const elemSvg = ELEMENT_DICE_SVG[valStr] ?? "SkillButtonReactIcon"
+      return { kind: "svg", svg: elemSvg, cardId: charId, sideTag: enemy ? "对手" : "", miniTag: prop === "aura" ? "附着" : "元素", shortLabel: "", op: opRaw === "==" ? "" : op, valText: ELEMENT_DICE_SVG[valStr] ? "" : flowShortVal(val), cat: "board", title, raw: fc.raw, members: null }
+    }
+    if (prop === "frozen" || prop === "canAct") {
+      return { kind: "svg", svg: prop === "frozen" ? "DiceCryo" : "TriggerIcon", cardId: charId, sideTag: enemy ? "对手" : "", miniTag: prop === "frozen" ? "冻结" : "可行动", shortLabel: "", op: opRaw === "==" && typeof val === "boolean" ? "" : op, valText: flowShortVal(val), cat: enemy ? "opponent" : "self", title, raw: fc.raw, members: null }
+    }
+    return { kind: "svg", svg: prop === "satied" ? "ArtifactIcon" : "SkillButtonReactIcon", cardId: charId, sideTag: enemy ? "对手" : "", miniTag: prop === "satied" ? "饱腹" : "夜魂", shortLabel: "", op, valText: flowShortVal(val), cat: "observability", title, raw: fc.raw, members: null }
+  }
+
+  // ③ 卡牌 / 技能 / 召唤物 / 支援 / 状态（携带 defId 实体图标）
+  const idVal = info.id != null ? Number(info.id) : null
+  if (idVal != null && Number.isFinite(idVal)) {
+    let miniTag = ""
+    let fallbackSvg = "ExchangeCard"
+    if (field.startsWith("hand.hasCard")) { miniTag = "手牌"; fallbackSvg = "ExchangeCard" }
+    else if (field.startsWith("endPhase.ifBothEndNow.self.supports.")) { miniTag = "结束触发"; fallbackSvg = "ArtifactIcon" }
+    else if (field.includes("canAfford")) { miniTag = "可支付"; fallbackSvg = "DiceOmniS" }
+    else if (field.includes("cardPlayedThisTurn")) { miniTag = "本回合用"; fallbackSvg = "ClockIcon" }
+    else if (field.includes("cardPlayedThisGame")) { miniTag = "本局用"; fallbackSvg = "HistoryIcon" }
+    else if (field.includes("summons")) { miniTag = "召唤"; fallbackSvg = "CardFrameSummon" }
+    else if (field.includes("supports")) { miniTag = "支援"; fallbackSvg = "ArtifactIcon" }
+    else if (field.includes("combatStatus") || field.includes("hasStatus")) { miniTag = "状态"; fallbackSvg = "SkillButtonReactIcon" }
+    else if (field.includes("holdP") || field.includes("hasCardP")) { miniTag = "持有率"; fallbackSvg = "CardCountHintBlue" }
+    const conciseBool =
+      typeof val === "boolean" && opRaw === "=="
+        ? { op: "", valText: val ? "✓" : "✗" }
+        : typeof val === "number" && opRaw === ">=" && val === 1
+          ? { op: "", valText: "✓" }
+          : { op, valText: flowShortVal(val) }
+    return {
+      kind: "card",
+      svg: fallbackSvg,
+      cardId: idVal,
+      sideTag,
+      miniTag,
+      shortLabel: "",
+      op: conciseBool.op,
+      valText: conciseBool.valText,
+      cat: fc.cat,
+      title,
+      raw: fc.raw,
+      members: null,
+    }
+  }
+
+  // ④ 常见语义计数器与流程字段
+  if (/^(hand|opponent\.hand)\.count$/.test(field)) {
+    return { kind: "svg", svg: "CardCountHintBlue", cardId: null, sideTag: isEnemy ? "对手" : "", miniTag: "手牌", shortLabel: "", op, valText: flowShortVal(val), cat: fc.cat, title, raw: fc.raw, members: null }
+  }
+  if (/^hand\.countWithTag\.(\w+)$/.test(field)) {
+    const tag = field.split(".").pop()
+    const tagSvg = tag === "weapon" ? "WeaponIcon" : tag === "artifact" ? "ArtifactIcon" : tag === "talent" ? "TalentIcon" : "CardCountHintBlue"
+    return { kind: "svg", svg: tagSvg, cardId: null, sideTag: "", miniTag: TAG_CN[tag] ?? tag, shortLabel: "", op, valText: flowShortVal(val), cat: "hand", title, raw: fc.raw, members: null }
+  }
+  if (field === "round" || field === "actionsTakenThisTurn") {
+    return { kind: "svg", svg: field === "round" ? "RoundTurnBlue" : "ClockIcon", cardId: null, sideTag: "", miniTag: field === "round" ? "回合" : "行动数", shortLabel: "", op, valText: flowShortVal(val), cat: "process", title, raw: fc.raw, members: null }
+  }
+  if (field.startsWith("self.summons.") || field.startsWith("opponent.summons.")) {
+    return { kind: "svg", svg: "CardFrameSummon", cardId: null, sideTag, miniTag: "召唤物", shortLabel: "", op, valText: flowShortVal(val), cat: "board", title, raw: fc.raw, members: null }
+  }
+  if (field.startsWith("self.supports.") || field.startsWith("opponent.supports.")) {
+    return { kind: "svg", svg: "ArtifactIcon", cardId: null, sideTag, miniTag: "支援区", shortLabel: "", op, valText: flowShortVal(val), cat: "board", title, raw: fc.raw, members: null }
+  }
+  if (field.startsWith("opp.threat.")) {
+    const isBurst = field.includes("burst")
+    const sub = field.includes("lethal") ? "可斩杀" : isBurst ? "满爆发" : "威胁伤"
+    return { kind: "svg", svg: isBurst ? "EnergyIconActive" : "DamageIcon", cardId: null, sideTag: "对手", miniTag: sub, shortLabel: "", op: opRaw === "==" && typeof val === "boolean" ? "" : op, valText: flowShortVal(val), cat: "threat", title, raw: fc.raw, members: null }
+  }
+  if (field.startsWith("opp.estimate.")) {
+    return { kind: "svg", svg: "CardCountHintBlue", cardId: null, sideTag: "对手", miniTag: "手牌估", shortLabel: "", op, valText: flowShortVal(val), cat: "threat", title, raw: fc.raw, members: null }
+  }
+  if (field.startsWith("plan.flag.") || field.startsWith("plan.turnFlag.")) {
+    const fname = field.split(".").pop() ?? ""
+    return { kind: "svg", svg: "TriggerIcon", cardId: null, sideTag: "", miniTag: fname.length > 10 ? `${fname.slice(0, 9)}…` : fname, shortLabel: "", op: opRaw === "==" && typeof val === "boolean" ? "" : op, valText: flowShortVal(val), cat: "flag", title, raw: fc.raw, members: null }
+  }
+  if (field.includes("aliveCount")) {
+    return { kind: "svg", svg: "HealthIcon", cardId: null, sideTag, miniTag: "存活数", shortLabel: "", op, valText: flowShortVal(val), cat: fc.cat, title, raw: fc.raw, members: null }
+  }
+  if (field.includes("declaredEnd")) {
+    return { kind: "svg", svg: "Exit", cardId: null, sideTag, miniTag: "已结束", shortLabel: "", op: "", valText: flowShortVal(val), cat: fc.cat, title, raw: fc.raw, members: null }
+  }
+
+  // ⑤ 兜底短文本（截断不出现 unknown/undefined）
+  const rawLab = String(fc.label || field || "条件").replace(/（.*?）/g, "").trim()
+  const shortLabel = rawLab.length > 10 ? `${rawLab.slice(0, 10)}…` : rawLab
+  return {
+    kind: "text",
+    svg: null,
+    cardId: null,
+    sideTag,
+    miniTag: "",
+    shortLabel,
+    op,
+    valText: flowShortVal(val),
+    cat: fc.cat,
+    title,
+    raw: fc.raw,
+    members: null,
+  }
+}
+
+/** 合并 plan.selectCard 与 plan.opening.selectCard（去重） */
+function collectSelectCard(plan) {
+  const top = Array.isArray(plan?.selectCard) ? plan.selectCard : []
+  const nested = Array.isArray(plan?.opening?.selectCard) ? plan.opening.selectCard : []
+  return top.length ? top : nested
+}
+
+let flowInstanceSeq = 0
+
+/**
+ * 构建决策流程图的数据模型（纯函数，可在 Node 单测）。
+ * 按真实执行结构组织：Opening → (mesh-dag / intent-ladder) → Phases → Global Primary + Tail Groups。
+ */
+export function buildFlowModel(fmt, plan, tree = null, { diff = null, hits = null, thenMiss = null, shadowedGlobal = null } = {}) {
+  const o = plan?.opening ?? {}
+  const opening = {
+    chooseActive: Array.isArray(o.chooseActive) ? o.chooseActive : [],
+    mulliganKeep: (Array.isArray(o.mulligan) ? o.mulligan : []).filter((x) => x?.keep),
+    mulliganToss: (Array.isArray(o.mulligan) ? o.mulligan : []).filter((x) => x?.toss),
+    reroll: Array.isArray(o.reroll) ? o.reroll : [],
+    selectCard: collectSelectCard(plan),
+    defeatChooseActive: Array.isArray(plan?.onDefeatChooseActive) ? plan.onDefeatChooseActive : [],
+  }
+  opening.totalCount =
+    opening.chooseActive.length +
+    opening.mulliganKeep.length +
+    opening.mulliganToss.length +
+    opening.reroll.length +
+    opening.selectCard.length +
+    opening.defeatChooseActive.length
+
+  const globalGroup = diff?.groups?.find((g) => g.key === "global") ?? null
+  const shadowMap = shadowedGlobal ?? findShadowed(plan?.rules ?? [])
+  const layer = tree?.layer ?? null
+  const label = tree?.label ?? null
+
+  const buildRuleItem = (rule, origIdx, { scope, phaseId = null, intentId = null, match = null, baseRules = null, shadowed = null, baseIntent = null, forceStatus = null }) => {
+    const a = fmt.action(rule?.then)
+    const d = match?.byIndex?.get(origIdx)
+    const status = forceStatus ?? (match ? (d?.status ?? "added") : null)
+    const baseRule = status && status !== "added" && status !== "same" && status !== "removed" && baseRules ? baseRules[d.baseIndex] : null
+    const delta = baseRule ? ruleDelta(baseRule, rule) : null
+    const hitRes = hits && status !== "removed" ? resolveRuleHit(hits, { scope, phaseId, intentId, priority: rule?.priority, layer, label }) : null
+    const hitCount = hitRes ? hitRes.count : null
+    const missCount = hitRes && thenMiss && thenMiss[hitRes.key] != null ? thenMiss[hitRes.key] : null
+    const whenBadges = (Array.isArray(rule?.when) ? rule.when : []).map((c) => compactCondBadge(fmt, c))
+    return {
+      uid: `${scope}:${phaseId ?? ""}:${intentId ?? ""}:${status ?? "cur"}:${origIdx}:${rule?.priority ?? origIdx}`,
+      origIdx,
+      scope,
+      phaseId,
+      intentId,
+      rule,
+      action: a,
+      actionRing: ACTION_RING_CLS[a.kind] ?? "end",
+      priority: rule?.priority ?? 0,
+      whenBadges,
+      hitKey: hitRes?.key ?? null,
+      hitCount,
+      missCount,
+      status: status === "same" ? null : status,
+      delta,
+      baseRule,
+      baseIntent,
+      shadowedBy: shadowed?.has(origIdx) ? shadowed.get(origIdx) : null,
+      searchText: fmt.ruleText(rule),
+      baseSearchText: baseRule ? fmt.ruleText(baseRule) : "",
+    }
+  }
+
+  // Intents（mesh-dag vs intent-ladder）
+  const mesh = meshOf(plan)
+  const mode = !mesh ? "linear" : mesh.edges.length > 0 ? "mesh-dag" : "intent-ladder"
+  const meshLayout = mesh ? layoutMesh(mesh) : null
+  const meshChangedById = new Map((diff?.mesh?.changed ?? []).map((x) => [x.cur.id, x]))
+  const meshAddedIds = new Set((diff?.mesh?.added ?? []).map((x) => x.id))
+
+  const intentNodesRaw = mesh
+    ? mesh.entryOrder.map((n) => {
+        const ch = meshChangedById.get(n.id) ?? null
+        const intentStatus = meshAddedIds.has(n.id) ? "added" : ch ? "modified" : null
+        const intentShadow = findShadowed(n.rules)
+        const ruleItems = n.rules
+          .map((r, i) => ({ r, i }))
+          .sort((a, b) => (a.r.priority ?? 0) - (b.r.priority ?? 0) || a.i - b.i)
+          .map(({ r, i }) =>
+            buildRuleItem(r, i, {
+              scope: "global",
+              intentId: n.id,
+              match: ch?.match ?? null,
+              baseRules: ch?.baseRules ?? null,
+              shadowed: intentShadow,
+              baseIntent: ch?.base ?? null,
+            }),
+          )
+        const scriptSteps = (n.script?.steps ?? []).map((st) => {
+          const hitRes = hits ? resolveRuleHit(hits, { scope: "script", intentId: n.id, priority: st.idx, layer, label }) : null
+          return {
+            ...st,
+            action: fmt.action(st.then),
+            hitCount: hitRes?.count ?? null,
+            hitKey: hitRes?.key ?? null,
+            whenBadges: (st.checkpoint ?? []).map((c) => compactCondBadge(fmt, c)),
+          }
+        })
+        const totalHits = hits
+          ? ruleItems.reduce((s, it) => s + (it.hitCount ?? 0), 0) + scriptSteps.reduce((s, st) => s + (st.hitCount ?? 0), 0)
+          : null
+        return {
+          ...n,
+          uid: `intent:${n.id}`,
+          kindIcon: INTENT_KIND_ICON[n.kind] ?? "TechniqueNormal",
+          kindLabel: INTENT_KIND_CN[n.kind] ?? n.kind ?? "意图",
+          phaseClass: n.phaseClass ?? null,
+          allowEarlyEndForInitiative: Boolean(n.allowEarlyEndForInitiative),
+          hasHandPolicy: Boolean(n.handPolicy),
+          entryWhenBadges: (n.entryWhen ?? []).map((c) => compactCondBadge(fmt, c)),
+          rules: ruleItems,
+          scriptSteps,
+          totalHits,
+          status: intentStatus,
+          diffInfo: ch,
+          shadowed: mesh.shadowedIds.has(n.id),
+          unreachable: mesh.unreachableIntents.some((u) => u.id === n.id),
+          level: meshLayout?.level?.get(n.id) ?? 0,
+        }
+      })
+    : []
+
+  // Phases
+  const phases = (plan?.phases ?? []).map((ph) => {
+    const pg = diff?.groups?.find((g) => g.key === `phase:${ph.phaseId}`) ?? null
+    const sh = findShadowed(ph.rules ?? [])
+    const items = (ph.rules ?? [])
+      .map((r, i) => ({ r, i }))
+      .sort((a, b) => (a.r.priority ?? 0) - (b.r.priority ?? 0) || a.i - b.i)
+      .map(({ r, i }) =>
+        buildRuleItem(r, i, {
+          scope: "phase",
+          phaseId: ph.phaseId,
+          match: pg?.match ?? null,
+          baseRules: pg?.baseRules ?? null,
+          shadowed: sh,
+        }),
+      )
+    return {
+      uid: `phase:${ph.phaseId}`,
+      phaseId: ph.phaseId,
+      when: ph.when ?? [],
+      whenBadges: (ph.when ?? []).map((c) => compactCondBadge(fmt, c)),
+      rules: items,
+      totalHits: hits ? items.reduce((s, x) => s + (x.hitCount ?? 0), 0) : null,
+      gateChanged: Boolean(pg?.gateChanged),
+    }
+  })
+
+  // Global Rules：按真实求值序（priority 升序）排好，分成主干链（<= 10 条 + 全部命中/改写条）和可折叠尾部动作组
+  const globalSorted = (plan?.rules ?? [])
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => (a.r.priority ?? 0) - (b.r.priority ?? 0) || a.i - b.i)
+    .map(({ r, i }) =>
+      buildRuleItem(r, i, {
+        scope: "global",
+        match: globalGroup?.match ?? null,
+        baseRules: globalGroup?.baseRules ?? null,
+        shadowed: shadowMap,
+      }),
+    )
+
+  const primaryRules = []
+  const tailPool = []
+  const PRIMARY_LIMIT = 10
+  for (let idx = 0; idx < globalSorted.length; idx++) {
+    const item = globalSorted[idx]
+    const hot = (item.hitCount ?? 0) > 0 || Boolean(item.status)
+    if (primaryRules.length < PRIMARY_LIMIT || (hot && primaryRules.length < 16)) {
+      primaryRules.push(item)
+    } else {
+      tailPool.push(item)
+    }
+  }
+  const tailMap = new Map()
+  for (const item of tailPool) {
+    const k = item.action.kind
+    if (!tailMap.has(k)) tailMap.set(k, [])
+    tailMap.get(k).push(item)
+  }
+  const tailGroups = [...tailMap.entries()]
+    .sort((a, b) => {
+      const ia = TAIL_GROUP_ORDER.indexOf(a[0])
+      const ib = TAIL_GROUP_ORDER.indexOf(b[0])
+      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a[0].localeCompare(b[0])
+    })
+    .map(([kind, items]) => ({
+      kind,
+      label: ACTION_CN[kind] ?? kind,
+      icon: ACTION_ICON[kind] ?? "ExchangeCard",
+      items,
+      totalHits: hits ? items.reduce((s, x) => s + (x.hitCount ?? 0), 0) : null,
+    }))
+
+  const removedGlobal = (globalGroup?.match?.removed ?? []).map((i) =>
+    buildRuleItem(globalGroup.baseRules[i], i, { scope: "global", forceStatus: "removed" }),
+  )
+  const removedIntents = diff?.mesh?.removed ?? []
+  const diffCounts = diff
+    ? {
+        added: diff.totals?.added ?? 0,
+        modified: (diff.totals?.modified ?? 0) + (diff.totals?.priority ?? 0) + (diff.totals?.reason ?? 0),
+        removed: diff.totals?.removed ?? 0,
+        openingChanged: diff.totals?.openingChanged ?? 0,
+        intentsAdded: diff.mesh?.totals?.added ?? 0,
+        intentsRemoved: diff.mesh?.totals?.removed ?? 0,
+        intentsChanged: diff.mesh?.totals?.changed ?? 0,
+      }
+    : null
+
+  return {
+    mode,
+    mesh,
+    meshLayout,
+    opening,
+    intents: intentNodesRaw,
+    phases,
+    global: {
+      total: globalSorted.length,
+      primaryRules,
+      tailGroups,
+      allRules: globalSorted,
+    },
+    removedGlobal,
+    removedIntents,
+    diffCounts,
+    fallback: (() => {
+      const rawFb = plan?.fallback ?? tree?.summary?.fallback ?? "baseline"
+      return typeof rawFb === "string" ? rawFb : (rawFb?.strategy ?? rawFb?.kind ?? rawFb?.mode ?? "baseline")
+    })(),
+    v4: {
+      defeatChooseActiveCount: opening.defeatChooseActive.length,
+      localSearchEnabled: Boolean(plan?.localSearch?.enabled),
+      localSearchSummary: plan?.localSearch ? `D${plan.localSearch.maxDepth ?? "?"}·B${plan.localSearch.beamWidth ?? "?"}` : null,
+      hasPhaseClass: intentNodesRaw.some((n) => Boolean(n.phaseClass)),
+      handPolicyCount: flattenHandPolicy(plan?.handPolicy).length,
+    },
+  }
+}
+
+/** 将 compactCondBadge 描述渲染成高密度小徽章 DOM */
+function renderCompactBadge(b, { maxAnyOf = 2, fmt = null } = {}) {
+  if (b.kind === "anyof") {
+    const g = el("span", `flow-cond-pill is-anyof cat-${b.cat}`)
+    g.title = b.title
+    g.append(el("span", "flow-cond-tag", "任一"))
+    const shown = b.members.slice(0, maxAnyOf)
+    for (let i = 0; i < shown.length; i++) {
+      if (i) g.append(el("span", "flow-cond-or", "或"))
+      g.append(renderCompactBadge(shown[i], { fmt }))
+    }
+    if (b.members.length > shown.length) g.append(el("span", "flow-cond-more", `+${b.members.length - shown.length}`))
+    return g
+  }
+  const p = el("span", `flow-cond-pill cat-${b.cat}`)
+  p.title = b.title
+  if (b.sideTag) p.append(el("span", `flow-cond-side${b.sideTag === "对手" ? " is-enemy" : ""}`, b.sideTag))
+  if (b.cardId != null) {
+    const cardTitle = fmt ? fmt.idName(b.cardId) : String(b.cardId)
+    const ci = cardIcon(b.cardId, { size: "sm", title: cardTitle })
+    if (ci) {
+      p.append(ci)
+      // 角色属性（HP / 充能 / 护盾 / 附着 / 存活）必须紧接着保留属性矢量图标，避免只留头像丢语义
+      if (b.kind === "svg" && b.svg) {
+        const si = svgIcon(b.svg, { size: "sm" })
+        if (si) p.append(si)
+      }
+    } else if (b.svg) {
+      p.append(svgIcon(b.svg, { size: "sm" }) ?? document.createTextNode(""))
+    }
+  } else if (b.svg) {
+    const si = svgIcon(b.svg, { size: "sm" })
+    if (si) p.append(si)
+  }
+  if (b.miniTag) p.append(el("span", "flow-cond-tag", b.miniTag))
+  if (b.shortLabel) p.append(el("span", "flow-cond-txt", b.shortLabel))
+  const opVal = `${b.op}${b.valText}`
+  if (opVal) p.append(el("span", "flow-cond-val", opVal))
+  return p
+}
+
+/** 渲染流程图视图（Plan A：图标主导 + 悬停 Popover + 点击详情抽屉 + 尾部按动作折叠 + 支持对比） */
+function renderFlowView(ds, tree, plan, { diffBase = null, diffBasePlan = null, crossCompare = false, paneLabel = null, onExitCompare = null } = {}) {
+  const fmt = state.fmt
+  const ev = state.showHits ? evidenceOf(tree) : null
+  const hits = ev?.perRuleHits ?? null
+  const thenMiss = ev?.perRuleThenMiss ?? null
+  const diff = diffBasePlan ? diffPlans(diffBasePlan, plan) : null
+  const model = buildFlowModel(fmt, plan, tree, { diff, hits, thenMiss })
+  const markerId = `flow-arrow-${++flowInstanceSeq}`
+
+  const root = el("div", "flow-view")
+
+  // ── 顶部紧凑工具栏 ──
+  const bar = el("div", "flow-toolbar")
+  const left = el("div", "flow-tb-left")
+  if (paneLabel) left.append(el("span", `badge flow-pane-badge${crossCompare ? " ok" : ""}`, paneLabel))
+  if (Array.isArray(tree.ownCharacters) && tree.ownCharacters.length) {
+    const roster = el("div", "flow-roster")
+    for (const cid of tree.ownCharacters) {
+      const pic = cardIcon(cid, { size: "md", title: fmt.idName(cid) })
+      if (pic) roster.append(pic)
+      else roster.append(badge(fmt.idName(cid)))
+    }
+    left.append(roster)
+  }
+  const titleWrap = el("div", "flow-tb-title")
+  titleWrap.append(
+    el("span", "flow-tb-name", `${tree.unit} · ${tree.gen}`),
+    el("span", `badge form-badge ${tree.form === "V2" ? "ok" : ""}`.trim(), `形态 ${tree.form ?? "V1"}`),
+    el("span", "badge", `${model.intents.length ? `${model.intents.length} 意图 · ` : ""}${model.global.total} 全局规则`),
+  )
+  if (ev && ev.games > 0) {
+    const wr = ((ev.wins / ev.games) * 100).toFixed(0)
+    titleWrap.append(el("span", `badge ${ev.wins / ev.games >= 0.5 ? "ok" : "bad"}`, `实战 ${wr}%（${ev.wins}/${ev.games}）`))
+  }
+  if (model.v4?.localSearchSummary) {
+    titleWrap.append(el("span", `badge ${model.v4.localSearchEnabled ? "ok" : "warn"}`, model.v4.localSearchEnabled ? `局部搜索 ${model.v4.localSearchSummary}` : "局部搜索（禁用）"))
+  }
+  if (model.v4?.defeatChooseActiveCount) {
+    titleWrap.append(el("span", "badge v4-tag", `阵亡补位 ${model.v4.defeatChooseActiveCount}`))
+  }
+  if (model.v4?.handPolicyCount) {
+    titleWrap.append(el("span", "badge v4-tag", `手牌策略 ${model.v4.handPolicyCount}`))
+  }
+  if (diffBase) {
+    const baseTag = diffBase.unit !== tree.unit ? `${diffBase.unit} · ${diffBase.gen}` : diffBase.gen
+    titleWrap.append(el("span", "badge", `对比 ← ${baseTag}`))
+  }
+  left.append(titleWrap)
+
+  const right = el("div", "flow-tb-right")
+  const densityBtn = el("button", `btn btn-mini${state.flowCompact ? " is-active" : ""}`, state.flowCompact ? "密度: 极简图标" : "密度: 含短标签")
+  densityBtn.type = "button"
+  densityBtn.title = "切换节点仅显示图标+微章，还是附带一行动作短标签"
+
+  const zoomOut = el("button", "btn btn-mini", "−")
+  zoomOut.type = "button"
+  zoomOut.title = "缩小画布"
+  const zoomLabel = el("span", "flow-zoom-val", `${Math.round(state.flowZoom * 100)}%`)
+  const zoomIn = el("button", "btn btn-mini", "+")
+  zoomIn.type = "button"
+  zoomIn.title = "放大画布"
+  const zoomReset = el("button", "btn btn-mini", "1:1")
+  zoomReset.type = "button"
+  zoomReset.title = "重置缩放"
+
+  const toTextBtn = el("button", "btn btn-mini", "查看完整文本 ↗")
+  toTextBtn.type = "button"
+  toTextBtn.addEventListener("click", () => {
+    state.view = "tree"
+    syncControls()
+    updateHash()
+    void renderMain()
+  })
+
+  right.append(densityBtn, el("div", "flow-zoom-group", zoomOut, zoomLabel, zoomIn, zoomReset), toTextBtn)
+  if (onExitCompare) {
+    const exitCmpBtn = el("button", "btn btn-mini", "退出并排")
+    exitCmpBtn.type = "button"
+    exitCmpBtn.addEventListener("click", onExitCompare)
+    right.append(exitCmpBtn)
+  }
+  bar.append(left, right)
+  root.append(bar)
+
+  // ── 对比摘要条（当启用了代际对比或跨树并排对比时显示）──
+  if (model.diffCounts && diffBase) {
+    const dc = model.diffCounts
+    const strip = el("div", "flow-diff-strip")
+    const baseTitle = crossCompare
+      ? `左 ← 右（${diffBase.unit} ${diffBase.gen} → ${tree.unit} ${tree.gen}）`
+      : `自动对比 ← ${diffBase.unit !== tree.unit ? `${diffBase.unit} ` : ""}${diffBase.gen}`
+    strip.append(el("span", "flow-diff-title", baseTitle))
+    const mkCnt = (cls, txt) => el("span", `ccount ${cls}`, txt)
+    strip.append(
+      mkCnt(`add${dc.added === 0 ? " zero" : ""}`, `＋新增 ${dc.added}`),
+      mkCnt(`mod${dc.modified === 0 ? " zero" : ""}`, `~改写 ${dc.modified}`),
+      mkCnt(`del${dc.removed === 0 ? " zero" : ""}`, `−删除 ${dc.removed}`),
+    )
+    if (dc.intentsAdded || dc.intentsChanged || dc.intentsRemoved) {
+      strip.append(mkCnt("rsn", `意图 +${dc.intentsAdded}/~${dc.intentsChanged}/−${dc.intentsRemoved}`))
+    }
+    if (dc.openingChanged) {
+      strip.append(mkCnt("pri", `开局变动 ${dc.openingChanged}`))
+    }
+    const onlyBtn = el("button", `btn btn-mini flow-onlychg-btn${state.onlyChanges ? " is-active" : ""}`, state.onlyChanges ? "✓ 只看变动" : "只看变动")
+    onlyBtn.type = "button"
+    onlyBtn.addEventListener("click", () => {
+      state.onlyChanges = !state.onlyChanges
+      const cb = $("opt-onlychanges")
+      if (cb) cb.checked = state.onlyChanges
+      updateHash()
+      onlyBtn.classList.toggle("is-active", state.onlyChanges)
+      onlyBtn.textContent = state.onlyChanges ? "✓ 只看变动" : "只看变动"
+      applyFilter()
+      requestAnimationFrame(drawWires)
+    })
+    strip.append(onlyBtn)
+    root.append(strip)
+  }
+
+  // ── 悬停 Popover & 主壳（画布 + 右侧检查抽屉）──
+  const shell = el("div", "flow-shell")
+  const canvasWrap = el("div", "flow-canvas-wrap")
+  const canvas = el("div", "flow-canvas")
+  const sizer = el("div", "flow-stage-sizer")
+  const board = el("div", `flow-board${state.flowCompact ? " is-compact" : ""}`)
+  const wireSvg = svgEl("svg", { class: "flow-wires", "aria-hidden": "true" })
+  board.append(wireSvg)
+
+  const popover = el("div", "flow-popover")
+  popover.hidden = true
+  const inspector = el("aside", "flow-inspector")
+  inspector.hidden = true
+  root.append(popover)
+  shell.append(canvasWrap, inspector)
+  canvas.append(sizer)
+  sizer.append(board)
+  canvasWrap.append(canvas)
+  root.append(shell)
+
+  // 注册可点击/悬停节点 payload
+  const payloads = new Map()
+  let activeNodeEl = null
+  let hidePopTimer = null
+
+  const showPopoverFor = (anchor, item) => {
+    if (hidePopTimer) {
+      clearTimeout(hidePopTimer)
+      hidePopTimer = null
+    }
+    clear(popover)
+    popover.append(renderFlowPopoverContent(fmt, item))
+    popover.hidden = false
+    const ar = anchor.getBoundingClientRect()
+    const rr = root.getBoundingClientRect()
+    const pw = Math.min(360, window.innerWidth - 24)
+    popover.style.maxWidth = `${pw}px`
+    const pr = popover.getBoundingClientRect()
+    let leftPx = ar.left - rr.left + ar.width / 2 - pr.width / 2
+    leftPx = Math.max(8, Math.min(leftPx, rr.width - pr.width - 8))
+    let topPx = ar.bottom - rr.top + 8
+    if (ar.bottom + pr.height + 16 > window.innerHeight) {
+      topPx = Math.max(8, ar.top - rr.top - pr.height - 8)
+    }
+    popover.style.left = `${Math.round(leftPx)}px`
+    popover.style.top = `${Math.round(topPx)}px`
+  }
+
+  const scheduleHidePopover = () => {
+    if (hidePopTimer) clearTimeout(hidePopTimer)
+    hidePopTimer = setTimeout(() => {
+      popover.hidden = true
+    }, 120)
+  }
+
+  const openInspector = (id, triggerEl = null) => {
+    const item = payloads.get(id)
+    if (!item) return
+    state.flowSelectedId = id
+    if (activeNodeEl) activeNodeEl.classList.remove("is-selected")
+    if (triggerEl) {
+      triggerEl.classList.add("is-selected")
+      activeNodeEl = triggerEl
+    }
+    clear(inspector)
+    inspector.append(
+      renderFlowInspectorContent(fmt, item, tree, {
+        onClose: () => {
+          state.flowSelectedId = null
+          if (activeNodeEl) activeNodeEl.classList.remove("is-selected")
+          activeNodeEl = null
+          inspector.hidden = true
+          shell.classList.remove("has-inspector")
+          requestAnimationFrame(drawWires)
+        },
+        onSwitchToTree: () => {
+          state.view = "tree"
+          syncControls()
+          updateHash()
+          void renderMain()
+        },
+      }),
+    )
+    inspector.hidden = false
+    shell.classList.add("has-inspector")
+    popover.hidden = true
+    requestAnimationFrame(drawWires)
+  }
+
+  const wireInteractive = (nodeEl, id, item) => {
+    payloads.set(id, item)
+    nodeEl.dataset.flowId = id
+    nodeEl.tabIndex = 0
+    nodeEl.addEventListener("mouseenter", () => showPopoverFor(nodeEl, item))
+    nodeEl.addEventListener("mouseleave", scheduleHidePopover)
+    nodeEl.addEventListener("focus", () => showPopoverFor(nodeEl, item))
+    nodeEl.addEventListener("blur", scheduleHidePopover)
+    nodeEl.addEventListener("click", (e) => {
+      e.stopPropagation()
+      openInspector(id, nodeEl)
+    })
+    nodeEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault()
+        openInspector(id, nodeEl)
+      }
+    })
+  }
+
+  popover.addEventListener("mouseenter", () => {
+    if (hidePopTimer) clearTimeout(hidePopTimer)
+  })
+  popover.addEventListener("mouseleave", scheduleHidePopover)
+
+  // ── 规则图标块构造 ──
+  const buildRuleTile = (item, rankNum = null) => {
+    const tile = el("div", `flow-tile act-${item.actionRing}${item.status ? ` is-${item.status}` : ""}${item.shadowedBy != null ? " is-shadowed" : ""}`)
+    tile.dataset.text = item.searchText
+    if (item.baseSearchText) tile.dataset.baseText = item.baseSearchText
+    tile.dataset.action = item.action.kind
+    if (item.status) tile.dataset.changed = "1"
+    else if (diff) tile.dataset.changed = "0"
+
+    // 主视觉图标区（有 defId 用高清卡面/技能图，角落叠小动作类型 svg；无 defId 用高亮容器包动作 svg）
+    const iconBox = el("div", "flow-tile-ico")
+    const actTitle = item.action.iconId != null ? `${item.action.label}：${fmt.idName(item.action.iconId)}` : `${item.action.label} ${item.action.parts.join(" ")}`.trim()
+    const mainPic = item.action.iconId != null ? cardIcon(item.action.iconId, { size: "lg", title: actTitle }) : null
+    if (mainPic) {
+      iconBox.append(mainPic)
+      const subSvg = svgIcon(item.action.icon, { cls: "flow-tile-subico", size: "sm", title: item.action.label })
+      if (subSvg) iconBox.append(subSvg)
+    } else {
+      iconBox.classList.add("is-svg-only")
+      const genericSvgName = item.action.kind === "useSkill" ? "DamageIcon" : item.action.icon
+      const actSvg = svgIcon(genericSvgName, { cls: "flow-tile-mainsvg", size: "lg", title: actTitle })
+      if (actSvg) iconBox.append(actSvg)
+      else iconBox.append(el("span", "flow-tile-fallback", item.action.label.slice(0, 2)))
+    }
+
+    const body = el("div", "flow-tile-body")
+    const condRow = el("div", "flow-tile-conds")
+    if (item.whenBadges.length === 0) {
+      const always = el("span", "flow-cond-pill cat-process")
+      always.append(svgIcon("TriggerIcon", { size: "sm" }) ?? document.createTextNode(""), el("span", "flow-cond-txt", "恒真"))
+      condRow.append(always)
+    } else {
+      const showN = Math.min(3, item.whenBadges.length)
+      for (let i = 0; i < showN; i++) condRow.append(renderCompactBadge(item.whenBadges[i], { fmt }))
+      if (item.whenBadges.length > showN) {
+        condRow.append(el("span", "flow-cond-more", `+${item.whenBadges.length - showN}`))
+      }
+    }
+    body.append(condRow)
+
+    // 短标签仅在「含短标签」模式下显示（极简图标模式 CSS 隐藏）
+    const capText = item.action.parts.join(" ") || item.action.label
+    body.append(el("div", "flow-tile-cap", capText))
+
+    const meta = el("div", "flow-tile-meta")
+    if (rankNum != null) meta.append(el("span", "flow-tile-rank", `#${rankNum}`))
+    else meta.append(el("span", "flow-tile-rank", `P${item.priority}`))
+    if (item.hitCount != null) {
+      const hc = el("span", `flow-hit-pill${item.hitCount === 0 ? " is-zero" : ""}`, String(item.hitCount))
+      hc.title = `命中 ${item.hitCount} 次`
+      meta.append(hc)
+    }
+    if (item.status) {
+      const dotCls = item.status === "added" ? "add" : item.status === "removed" ? "del" : "mod"
+      meta.append(el("span", `flow-diff-dot ${dotCls}`, item.status === "added" ? "+" : item.status === "removed" ? "−" : "~"))
+    }
+    if (item.shadowedBy != null) {
+      meta.append(el("span", "flow-warn-dot", "⚠"))
+    }
+
+    tile.append(iconBox, body, meta)
+    wireInteractive(tile, item.uid, { kind: "rule", item })
+    return tile
+  }
+
+  // ── 阶段 0：开局节点（Opening 分组明确标注：出战 / 留牌 / 换牌 / 重投留骰 / 选牌） ──
+  const stageOpening = el("section", "flow-stage flow-stage-opening")
+  const opNode = el("div", "flow-opening-card")
+  opNode.dataset.wireId = "opening"
+  const opHead = el("div", "flow-stage-head")
+  opHead.append(svgIcon("HistoryIcon", { size: "sm" }) ?? document.createTextNode(""), el("span", "flow-stage-title", "开局"), el("span", "flow-stage-cnt", `${model.opening.totalCount}`))
+  const opStrip = el("div", "flow-opening-strip")
+  const addOpSep = () => {
+    if (opStrip.childNodes.length) opStrip.append(el("span", "flow-op-sep", ""))
+  }
+
+  if (model.opening.chooseActive.length) {
+    const grp = el("div", "flow-op-group")
+    grp.append(el("span", "flow-op-tag is-active", "出战"))
+    for (const e of model.opening.chooseActive.slice(0, 3)) {
+      const cname = fmt.idName(e.characterDefId)
+      const chip = el("span", "flow-op-chip is-active")
+      chip.title = `开局出战角色：${cname}`
+      chip.append(cardIcon(e.characterDefId, { size: "sm" }) ?? svgIcon("SwitchActiveIcon", { size: "sm" }) ?? document.createTextNode(cname))
+      grp.append(chip)
+    }
+    if (model.opening.chooseActive.length > 3) grp.append(el("span", "flow-cond-more", `+${model.opening.chooseActive.length - 3}`))
+    opStrip.append(grp)
+  }
+
+  if (model.opening.mulliganKeep.length) {
+    addOpSep()
+    const grp = el("div", "flow-op-group")
+    grp.append(el("span", "flow-op-tag is-keep", "保留"))
+    for (const e of model.opening.mulliganKeep.slice(0, 4)) {
+      const k = e.keep
+      const chip = el("span", "flow-op-chip is-keep")
+      if (k.cardDefId != null) {
+        const nm = fmt.idName(k.cardDefId)
+        chip.title = `起手保留行动牌：${nm}`
+        chip.append(cardIcon(k.cardDefId, { size: "sm" }) ?? svgIcon("ExchangeCard", { size: "sm" }) ?? document.createTextNode(nm))
+      } else {
+        const tn = TAG_CN[k.cardTag] ?? k.cardTag ?? "行动牌"
+        chip.title = `起手保留 ${tn} 类牌`
+        chip.append(svgIcon("ExchangeCard", { size: "sm" }) ?? document.createTextNode(""), el("span", null, tn))
+      }
+      grp.append(chip)
+    }
+    if (model.opening.mulliganKeep.length > 4) grp.append(el("span", "flow-cond-more", `+${model.opening.mulliganKeep.length - 4}`))
+    opStrip.append(grp)
+  }
+
+  if (model.opening.mulliganToss.length) {
+    addOpSep()
+    const grp = el("div", "flow-op-group")
+    grp.append(el("span", "flow-op-tag is-toss", "换掉"))
+    for (const e of model.opening.mulliganToss.slice(0, 3)) {
+      const t = e.toss
+      const chip = el("span", "flow-op-chip is-toss")
+      if (t.cardDefId != null) {
+        const nm = fmt.idName(t.cardDefId)
+        chip.title = `起手换掉行动牌：${nm}`
+        chip.append(cardIcon(t.cardDefId, { size: "sm" }) ?? svgIcon("SkillAbandonIcon", { size: "sm" }) ?? document.createTextNode(nm))
+      } else {
+        const tn = TAG_CN[t.cardTag] ?? t.cardTag ?? "换牌"
+        chip.title = `起手换掉 ${tn} 类牌`
+        chip.append(svgIcon("SkillAbandonIcon", { size: "sm" }) ?? document.createTextNode(""), el("span", null, tn))
+      }
+      grp.append(chip)
+    }
+    if (model.opening.mulliganToss.length > 3) grp.append(el("span", "flow-cond-more", `+${model.opening.mulliganToss.length - 3}`))
+    opStrip.append(grp)
+  }
+
+  if (model.opening.reroll.length) {
+    addOpSep()
+    const grp = el("div", "flow-op-group")
+    grp.append(el("span", "flow-op-tag is-reroll", "重投留骰"))
+    const seenReroll = new Set()
+    for (const e of model.opening.reroll) {
+      const elems = e.keepElements ?? []
+      const sig = `${elems.join(",")}:${e.minKeep ?? ""}`
+      if (seenReroll.has(sig)) continue
+      seenReroll.add(sig)
+      const chip = el("span", "flow-op-chip is-dice")
+      const elemNames = elems.map((elKey) => ELEMENT_CN[elKey] ?? elKey).join("/")
+      chip.title = `投掷阶段重投保留元素骰（非行动牌）：${elemNames}${e.minKeep != null ? `，至少保留 ${e.minKeep} 颗` : ""}`
+      for (const elem of elems.slice(0, 3)) {
+        const si = svgIcon(ELEMENT_DICE_SVG[elem] ?? "DiceVoid", { size: "sm" })
+        if (si) chip.append(si)
+      }
+      if (e.minKeep != null) chip.append(el("span", "flow-cond-val", `≥${e.minKeep}`))
+      grp.append(chip)
+      if (seenReroll.size >= 2) break
+    }
+    opStrip.append(grp)
+  }
+
+  if (model.opening.selectCard.length) {
+    addOpSep()
+    const grp = el("div", "flow-op-group")
+    grp.append(el("span", "flow-op-tag is-select", "选牌"))
+    for (const e of model.opening.selectCard.slice(0, 3)) {
+      const ch = e?.choose ?? {}
+      const chip = el("span", "flow-op-chip is-select")
+      if (ch.cardDefId != null) {
+        const nm = fmt.idName(ch.cardDefId)
+        chip.title = `主动选牌：${nm}`
+        chip.append(cardIcon(ch.cardDefId, { size: "sm" }) ?? svgIcon("CardCountHintBlue", { size: "sm" }) ?? document.createTextNode(nm))
+      } else {
+        const tn = TAG_CN[ch.cardTag] ?? ch.cardTag ?? "行动牌"
+        chip.title = `主动选牌：${tn} 类`
+        chip.append(svgIcon("CardCountHintBlue", { size: "sm" }) ?? document.createTextNode(""), el("span", null, tn))
+      }
+      grp.append(chip)
+    }
+    if (model.opening.selectCard.length > 3) grp.append(el("span", "flow-cond-more", `+${model.opening.selectCard.length - 3}`))
+    opStrip.append(grp)
+  }
+
+  if (!opStrip.childNodes.length) opStrip.append(el("span", "muted", "无开局规则"))
+  opNode.append(opHead, opStrip)
+  wireInteractive(opNode, "opening:root", { kind: "opening", opening: model.opening, tree })
+  stageOpening.append(opNode)
+  board.append(stageOpening)
+
+  // ── 阶段 1：意图仲裁梯 / 意图有向图（mesh-dag vs intent-ladder） ──
+  const edgeWireSpecs = []
+  if (model.intents.length > 0) {
+    const intentSec = el("section", `flow-stage flow-stage-intents is-${model.mode}`)
+    const secHead = el("div", "flow-stage-label")
+    secHead.append(
+      svgIcon("TechniqueNormal", { size: "sm" }) ?? document.createTextNode(""),
+      el("span", null, model.mode === "mesh-dag" ? "意图状态图（显式转移）" : "意图仲裁层（按 entry_priority 降序）"),
+      el("span", "flow-stage-cnt", `${model.intents.length} 个`),
+    )
+    intentSec.append(secHead)
+
+    const buildIntentCard = (n) => {
+      const box = el("div", `flow-intent-node kind-${n.kind ?? "none"}${n.shadowed ? " is-shadowed" : ""}${n.status ? ` is-${n.status}` : ""}`)
+      box.dataset.wireId = `intent:${n.id}`
+
+      const head = el("div", "flow-intent-head")
+      const ico = svgIcon(n.kindIcon, { size: "sm" })
+      if (ico) head.append(ico)
+      head.append(el("span", "flow-intent-name", n.label || n.id))
+      if (n.phaseClass) head.append(el("span", `phase-badge phase-${n.phaseClass}`, PHASE_CLASS_SHORT[n.phaseClass] ?? n.phaseClass))
+      if (n.allowEarlyEndForInitiative) head.append(el("span", "badge v4-tag", "抢先手"))
+      head.append(el("span", "flow-intent-ep", `P${n.entryPriority ?? "—"}`))
+      if (n.totalHits != null) {
+        const hb = el("span", `flow-hit-pill${n.totalHits === 0 ? " is-zero" : ""}`, String(n.totalHits))
+        head.append(hb)
+      }
+      if (n.shadowed || n.unreachable) head.append(el("span", "flow-warn-dot", "⚠"))
+      wireInteractive(head, `intent-node:${n.id}`, { kind: "intent", node: n })
+      box.append(head)
+
+      if (n.entryWhenBadges.length) {
+        const gateRow = el("div", "flow-intent-gate")
+        gateRow.append(el("span", "flow-gate-kw", "入口"))
+        const maxG = Math.min(3, n.entryWhenBadges.length)
+        for (let i = 0; i < maxG; i++) gateRow.append(renderCompactBadge(n.entryWhenBadges[i], { fmt }))
+        if (n.entryWhenBadges.length > maxG) gateRow.append(el("span", "flow-cond-more", `+${n.entryWhenBadges.length - maxG}`))
+        box.append(gateRow)
+      }
+
+      if (n.scriptSteps.length) {
+        const strip = el("div", "flow-step-strip")
+        for (let idx = 0; idx < n.scriptSteps.length; idx++) {
+          if (idx > 0) strip.append(el("span", "flow-step-arrow", "→"))
+          const st = n.scriptSteps[idx]
+          const chip = el("button", "flow-step-chip")
+          chip.type = "button"
+          const stPic = st.action.iconId != null ? cardIcon(st.action.iconId, { size: "sm" }) : svgIcon(st.action.icon, { size: "sm" })
+          if (stPic) chip.append(stPic)
+          chip.append(el("span", null, `${idx + 1}`))
+          if (st.hitCount != null) chip.append(el("span", "flow-hit-mini", String(st.hitCount)))
+          wireInteractive(chip, `step:${n.id}:${idx}`, { kind: "step", node: n, step: st })
+          strip.append(chip)
+        }
+        box.append(strip)
+      }
+
+      if (n.rules.length) {
+        const tilesWrap = el("div", "flow-intent-tiles")
+        const DIRECT = 4
+        for (const rItem of n.rules.slice(0, DIRECT)) tilesWrap.append(buildRuleTile(rItem))
+        if (n.rules.length > DIRECT) {
+          const moreBox = el("div", "flow-intent-more")
+          moreBox.hidden = true
+          for (const rItem of n.rules.slice(DIRECT)) moreBox.append(buildRuleTile(rItem))
+          const toggleMore = el("button", "btn btn-mini flow-more-btn", `+${n.rules.length - DIRECT} 展开局部规则`)
+          toggleMore.type = "button"
+          toggleMore.addEventListener("click", (e) => {
+            e.stopPropagation()
+            moreBox.hidden = !moreBox.hidden
+            toggleMore.textContent = moreBox.hidden ? `+${n.rules.length - DIRECT} 展开局部规则` : "收起多余规则"
+            requestAnimationFrame(drawWires)
+          })
+          box.append(tilesWrap, moreBox, toggleMore)
+        } else {
+          box.append(tilesWrap)
+        }
+      } else {
+        box.append(el("div", "muted flow-empty-mini", "无局部规则"))
+      }
+
+      return box
+    }
+
+    if (model.mode === "mesh-dag" && model.meshLayout) {
+      const colsGrid = el("div", "flow-mesh-cols")
+      for (const [, list] of [...model.meshLayout.cols.entries()].sort((a, b) => a[0] - b[0])) {
+        const colDiv = el("div", "flow-mesh-col")
+        for (const n of list) {
+          const rich = model.intents.find((x) => x.id === n.id)
+          if (rich) colDiv.append(buildIntentCard(rich))
+        }
+        colsGrid.append(colDiv)
+      }
+      intentSec.append(colsGrid)
+      for (const e of model.mesh.edges) {
+        if (model.mesh.byId.has(e.to)) {
+          edgeWireSpecs.push({ from: `intent:${e.from}`, to: `intent:${e.to}`, edge: e, label: `P${e.priority ?? "—"}` })
+        }
+      }
+    } else {
+      const ladderRow = el("div", "flow-intent-grid")
+      const hub = el("div", "flow-hub-node")
+      hub.dataset.wireId = "intent-hub"
+      hub.append(svgIcon("TriggerIcon", { size: "sm" }) ?? document.createTextNode(""), el("span", null, "入口仲裁"))
+      intentSec.append(hub, ladderRow)
+      for (const n of model.intents) {
+        ladderRow.append(buildIntentCard(n))
+        edgeWireSpecs.push({ from: "intent-hub", to: `intent:${n.id}`, ladder: true })
+      }
+    }
+    board.append(intentSec)
+  }
+
+  // ── 阶段 2：Phases（仅当树声明了 phases 时渲染） ──
+  if (model.phases.length > 0) {
+    const phSec = el("section", "flow-stage flow-stage-phases")
+    phSec.dataset.wireId = "phases-sec"
+    const phHead = el("div", "flow-stage-label")
+    phHead.append(svgIcon("ClockIcon", { size: "sm" }) ?? document.createTextNode(""), el("span", null, "阶段闸（优先于全局）"), el("span", "flow-stage-cnt", `${model.phases.length} 段`))
+    phSec.append(phHead)
+    for (const ph of model.phases) {
+      const pCard = el("div", "flow-phase-card")
+      const pTop = el("div", "flow-phase-head")
+      pTop.append(el("span", "flow-intent-name", `阶段 ${ph.phaseId}`), el("span", "flow-stage-cnt", `${ph.rules.length} 条`))
+      for (const wb of ph.whenBadges.slice(0, 3)) pTop.append(renderCompactBadge(wb, { fmt }))
+      pCard.append(pTop)
+      const pTiles = el("div", "flow-tiles-row")
+      for (const it of ph.rules) pTiles.append(buildRuleTile(it))
+      pCard.append(pTiles)
+      phSec.append(pCard)
+    }
+    board.append(phSec)
+  }
+
+  // ── 阶段 3：全局兜底主干 + 按动作折叠尾链 ──
+  const gSec = el("section", "flow-stage flow-stage-global")
+  gSec.dataset.wireId = "global-sec"
+  const gHead = el("div", "flow-stage-label")
+  gHead.append(
+    svgIcon("RoundTurnBlue", { size: "sm" }) ?? document.createTextNode(""),
+    el("span", null, "全局决策链（按 priority 升序首条命中生效）"),
+    el("span", "flow-stage-cnt", `主干 ${model.global.primaryRules.length} / 共 ${model.global.total}`),
+  )
+  gSec.append(gHead)
+
+  const primaryGrid = el("div", "flow-tiles-grid")
+  model.global.primaryRules.forEach((item, idx) => primaryGrid.append(buildRuleTile(item, idx + 1)))
+  if (!model.global.primaryRules.length) primaryGrid.append(el("div", "muted", "（无全局规则）"))
+  gSec.append(primaryGrid)
+
+  if (model.global.tailGroups.length > 0) {
+    const tailWrap = el("div", "flow-tail-groups")
+    for (const tg of model.global.tailGroups) {
+      const det = el("details", "flow-tail-details")
+      const sum = el("summary", "flow-tail-summary")
+      const ico = svgIcon(tg.icon, { size: "sm" })
+      if (ico) sum.append(ico)
+      sum.append(el("span", "flow-tail-label", tg.label), el("span", "flow-tail-cnt", `${tg.items.length} 条`))
+      // 折叠态直接展示前 4 个动作缩略图作为视觉预览
+      const prevRow = el("span", "flow-tail-previews")
+      const seenPrev = new Set()
+      for (const it of tg.items) {
+        if (it.action.iconId == null || seenPrev.has(it.action.iconId)) continue
+        seenPrev.add(it.action.iconId)
+        const pic = cardIcon(it.action.iconId, { size: "sm" })
+        if (pic) prevRow.append(pic)
+        if (seenPrev.size >= 4) break
+      }
+      sum.append(prevRow)
+      if (tg.totalHits != null) sum.append(el("span", `flow-hit-pill${tg.totalHits === 0 ? " is-zero" : ""}`, `${tg.totalHits} 命中`))
+      det.append(sum)
+      const gTiles = el("div", "flow-tiles-grid flow-tail-grid")
+      for (const it of tg.items) gTiles.append(buildRuleTile(it))
+      det.append(gTiles)
+      det.addEventListener("toggle", () => requestAnimationFrame(drawWires))
+      tailWrap.append(det)
+    }
+    gSec.append(tailWrap)
+  }
+
+  if (model.removedGlobal.length > 0 || model.removedIntents.length > 0) {
+    const remCount = model.removedGlobal.length + model.removedIntents.length
+    const remDet = el("details", "flow-tail-details is-removed-block")
+    const remSum = el("summary", "flow-tail-summary")
+    remSum.append(
+      el("span", "rbadge del", `− 已删除 ${remCount}`),
+      el("span", "flow-tail-label", "相对基准在本代被删除的规则 / 意图"),
+    )
+    remDet.append(remSum)
+    const remBody = el("div", "flow-tiles-grid flow-tail-grid")
+    for (const ri of model.removedIntents) {
+      const rc = el("div", "flow-tile is-removed")
+      rc.append(
+        el("div", "flow-tile-ico is-svg-only", svgIcon(INTENT_KIND_ICON[ri.kind] ?? "TechniqueNormal", { size: "lg" }) ?? document.createTextNode("")),
+        el("div", "flow-tile-body", el("div", "flow-cond-pill cat-process", `已删意图 ${ri.id}`)),
+        el("div", "flow-tile-meta", el("span", "flow-diff-dot del", "−")),
+      )
+      remBody.append(rc)
+    }
+    for (const rg of model.removedGlobal) {
+      remBody.append(buildRuleTile(rg))
+    }
+    remDet.append(remBody)
+    remDet.addEventListener("toggle", () => requestAnimationFrame(drawWires))
+    gSec.append(remDet)
+  }
+
+  const fbChip = el("div", "flow-fallback-pill")
+  fbChip.append(svgIcon("Exit", { size: "sm" }) ?? document.createTextNode(""), el("span", null, `兜底: ${FALLBACK_CN[model.fallback] ?? model.fallback}`))
+  gSec.append(fbChip)
+  board.append(gSec)
+
+  // ── SVG 连线绘制（基于 unscaled 本地坐标，缩放时随 board 同步变换）──
+  function drawWires() {
+    if (!board.isConnected) return
+    const w = Math.max(1, board.scrollWidth)
+    const h = Math.max(1, board.scrollHeight)
+    const zoom = state.flowZoom || 1
+    sizer.style.width = `${Math.ceil(w * zoom)}px`
+    sizer.style.height = `${Math.ceil(h * zoom)}px`
+    board.style.transform = `scale(${zoom})`
+
+    wireSvg.setAttribute("viewBox", `0 0 ${w} ${h}`)
+    wireSvg.style.width = `${w}px`
+    wireSvg.style.height = `${h}px`
+    clear(wireSvg)
+
+    const defs = svgEl("defs")
+    const mk = svgEl("marker", { id: markerId, viewBox: "0 0 10 10", refX: "8", refY: "5", markerWidth: "6", markerHeight: "6", orient: "auto-start-reverse" })
+    mk.append(svgEl("path", { d: "M 0 1 L 9 5 L 0 9 z", class: "flow-arrowhead" }))
+    defs.append(mk)
+    wireSvg.append(defs)
+
+    const br = board.getBoundingClientRect()
+    const byWireId = new Map()
+    for (const n of board.querySelectorAll("[data-wire-id]")) byWireId.set(n.dataset.wireId, n)
+    const boxOf = (wid) => {
+      const node = byWireId.get(wid)
+      if (!node) return null
+      const r = node.getBoundingClientRect()
+      if (r.width === 0 && r.height === 0) return null
+      return { x: (r.left - br.left) / zoom, y: (r.top - br.top) / zoom, w: r.width / zoom, h: r.height / zoom }
+    }
+
+    const addWire = (d, cls, edgeData = null, labelText = null, labelPos = null) => {
+      const path = svgEl("path", { d, class: cls, "marker-end": `url(#${markerId})` })
+      if (edgeData) {
+        path.style.pointerEvents = "stroke"
+        path.style.cursor = "pointer"
+        path.addEventListener("click", (e) => {
+          e.stopPropagation()
+          const id = `edge:${edgeData.from}->${edgeData.to}:${edgeData.idx}`
+          payloads.set(id, { kind: "edge", edge: edgeData })
+          openInspector(id)
+        })
+      }
+      wireSvg.append(path)
+      if (labelText && labelPos) {
+        const t = svgEl("text", { x: labelPos.x, y: labelPos.y, class: "flow-wire-label", "text-anchor": "middle" })
+        t.textContent = labelText
+        wireSvg.append(t)
+      }
+    }
+
+    // 纵向主脊柱连线（Opening → Intents/Hub → Phases → Global）
+    const spineIds = ["opening", byWireId.has("intent-hub") ? "intent-hub" : null, byWireId.has("phases-sec") ? "phases-sec" : null, "global-sec"].filter(
+      (id) => id && boxOf(id),
+    )
+    for (let i = 0; i < spineIds.length - 1; i++) {
+      const a = boxOf(spineIds[i])
+      const b = boxOf(spineIds[i + 1])
+      if (!a || !b) continue
+      const x1 = a.x + a.w / 2
+      const y1 = a.y + a.h
+      const x2 = b.x + b.w / 2
+      const y2 = b.y
+      const my = (y1 + y2) / 2
+      addWire(`M ${x1} ${y1} C ${x1} ${my}, ${x2} ${my}, ${x2} ${y2}`, "flow-wire flow-wire-spine")
+    }
+
+    // 意图连线（mesh-dag 边 / ladder 分发线）
+    for (const spec of edgeWireSpecs) {
+      const a = boxOf(spec.from)
+      const b = boxOf(spec.to)
+      if (!a || !b) continue
+      if (spec.ladder) {
+        const x1 = a.x + a.w / 2
+        const y1 = a.y + a.h
+        const x2 = b.x + b.w / 2
+        const y2 = b.y
+        const my = (y1 + y2) / 2
+        addWire(`M ${x1} ${y1} C ${x1} ${my}, ${x2} ${my}, ${x2} ${y2}`, "flow-wire flow-wire-ladder")
+        continue
+      }
+      if (spec.from === spec.to) {
+        const x = a.x + a.w
+        const y = a.y + 24
+        addWire(`M ${x} ${y} C ${x + 32} ${y - 24}, ${x + 32} ${y + 24}, ${x} ${y + 12}`, "flow-wire flow-wire-edge", spec.edge, spec.label, { x: x + 26, y: y - 10 })
+      } else if (b.x > a.x + a.w * 0.6) {
+        const x1 = a.x + a.w
+        const y1 = a.y + a.h / 2
+        const x2 = b.x
+        const y2 = b.y + b.h / 2
+        const dx = Math.max(24, (x2 - x1) / 2)
+        addWire(`M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`, "flow-wire flow-wire-edge", spec.edge, spec.label, {
+          x: (x1 + x2) / 2,
+          y: (y1 + y2) / 2 - 5,
+        })
+      } else {
+        const x1 = a.x + a.w / 2
+        const y1 = a.y + a.h
+        const x2 = b.x + b.w / 2
+        const y2 = b.y + b.h
+        const yb = Math.max(y1, y2) + 18
+        addWire(`M ${x1} ${y1} C ${x1} ${yb}, ${x2} ${yb}, ${x2} ${y2}`, "flow-wire flow-wire-edge is-back", spec.edge, spec.label, {
+          x: (x1 + x2) / 2,
+          y: yb - 4,
+        })
+      }
+    }
+  }
+
+  // ── 交互控制：缩放、密度切换、拖拽平移、Esc 关闭抽屉 ──
+  const applyZoom = (z) => {
+    state.flowZoom = Math.max(0.6, Math.min(1.5, Number(z.toFixed(2))))
+    zoomLabel.textContent = `${Math.round(state.flowZoom * 100)}%`
+    drawWires()
+  }
+  zoomOut.addEventListener("click", () => applyZoom(state.flowZoom - 0.1))
+  zoomIn.addEventListener("click", () => applyZoom(state.flowZoom + 0.1))
+  zoomReset.addEventListener("click", () => applyZoom(1))
+  densityBtn.addEventListener("click", () => {
+    state.flowCompact = !state.flowCompact
+    board.classList.toggle("is-compact", state.flowCompact)
+    densityBtn.textContent = state.flowCompact ? "密度: 极简图标" : "密度: 含短标签"
+    densityBtn.classList.toggle("is-active", state.flowCompact)
+    requestAnimationFrame(drawWires)
+  })
+
+  // 画布空白处按住拖动平移
+  let drag = null
+  canvasWrap.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || e.target.closest(".flow-tile, .flow-opening-card, .flow-intent-head, .flow-step-chip, button, summary, details")) return
+    drag = { sx: e.clientX, sy: e.clientY, sl: canvasWrap.scrollLeft, st: canvasWrap.scrollTop }
+    canvasWrap.classList.add("is-grabbing")
+  })
+  window.addEventListener("mousemove", (e) => {
+    if (!drag) return
+    canvasWrap.scrollLeft = drag.sl - (e.clientX - drag.sx)
+    canvasWrap.scrollTop = drag.st - (e.clientY - drag.sy)
+  })
+  window.addEventListener("mouseup", () => {
+    if (!drag) return
+    drag = null
+    canvasWrap.classList.remove("is-grabbing")
+  })
+
+  const onKey = (e) => {
+    if (!root.isConnected) {
+      document.removeEventListener("keydown", onKey)
+      return
+    }
+    if (e.key === "Escape" && !inspector.hidden) {
+      state.flowSelectedId = null
+      if (activeNodeEl) activeNodeEl.classList.remove("is-selected")
+      activeNodeEl = null
+      inspector.hidden = true
+      shell.classList.remove("has-inspector")
+      popover.hidden = true
+      requestAnimationFrame(drawWires)
+    }
+  }
+  document.addEventListener("keydown", onKey)
+
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => requestAnimationFrame(drawWires))
+    ro.observe(board)
+  }
+  requestAnimationFrame(drawWires)
+
+  return root
+}
+
+/** 渲染流程图 Hover 轻量提示卡片 */
+function renderFlowPopoverContent(fmt, payload) {
+  const box = el("div", "flow-pop-inner")
+  if (payload.kind === "rule") {
+    const { item } = payload
+    const head = el("div", "flow-pop-head")
+    head.append(actionNode(item.action), el("span", "flow-intent-ep", `P${item.priority}`))
+    if (item.hitCount != null) head.append(el("span", `flow-hit-pill${item.hitCount === 0 ? " is-zero" : ""}`, `${item.hitCount} 次命中`))
+    box.append(head)
+    const conds = el("div", "flow-pop-conds")
+    const whens = Array.isArray(item.rule?.when) ? item.rule.when : []
+    if (!whens.length) conds.append(el("span", "chip cat-process", "恒真（无条件）"))
+    else for (const c of whens) conds.append(chipFor(fmt, c))
+    box.append(conds)
+    if (item.rule?.reason) {
+      const rs = String(item.rule.reason)
+      box.append(el("div", "flow-pop-reason", rs.length > 140 ? `${rs.slice(0, 140)}…` : rs))
+    }
+    box.append(el("div", "flow-pop-foot", "点击节点固定并展开右侧完整详情（含 Diff / Raw JSON）"))
+    return box
+  }
+  if (payload.kind === "intent") {
+    const { node } = payload
+    box.append(el("div", "flow-pop-head", el("b", null, node.label || node.id), el("span", "flow-intent-ep", `${node.kindLabel} · P${node.entryPriority ?? "—"}`)))
+    const conds = el("div", "flow-pop-conds")
+    if (!node.entryWhen?.length) conds.append(el("span", "chip cat-process", "入口恒真"))
+    else for (const c of node.entryWhen) conds.append(chipFor(fmt, c))
+    box.append(conds)
+    box.append(el("div", "flow-pop-reason", `局部规则 ${node.rules.length} 条 · 出边 ${node.edges.length} 条`))
+    return box
+  }
+  if (payload.kind === "step") {
+    const { node, step } = payload
+    box.append(el("div", "flow-pop-head", el("b", null, `${node.id} · 步 ${step.idx + 1}`), actionNode(step.action)))
+    const conds = el("div", "flow-pop-conds")
+    for (const c of step.checkpoint ?? []) conds.append(chipFor(fmt, c))
+    if (conds.childNodes.length) box.append(conds)
+    return box
+  }
+  if (payload.kind === "opening") {
+    const { opening } = payload
+    box.append(el("div", "flow-pop-head", el("b", null, "赛前开局决策")))
+    box.append(
+      el(
+        "div",
+        "flow-pop-reason",
+        `选出战 ${opening.chooseActive.length} · 保留 ${opening.mulliganKeep.length} · 换掉 ${opening.mulliganToss.length} · 重投 ${opening.reroll.length}`,
+      ),
+    )
+    return box
+  }
+  return box
+}
+
+/** 渲染流程图点击固定右侧检查器（完整中文 + Diff + 证据 + Raw JSON） */
+function renderFlowInspectorContent(fmt, payload, tree, { onClose, onSwitchToTree }) {
+  const box = el("div", "flow-insp-inner")
+  const top = el("div", "flow-insp-top")
+  const titleMap = {
+    rule: "规则详情",
+    intent: "意图详情",
+    step: "脚本步详情",
+    opening: "开局规则明细",
+    edge: "状态转移边",
+  }
+  top.append(el("span", "flow-insp-kind", titleMap[payload.kind] ?? "详情"))
+  const closeBtn = el("button", "btn btn-mini", "✕")
+  closeBtn.type = "button"
+  closeBtn.title = "关闭详情面板"
+  closeBtn.addEventListener("click", onClose)
+  top.append(closeBtn)
+  box.append(top)
+
+  if (payload.kind === "rule") {
+    const { item } = payload
+    const headBadges = el("div", "flow-insp-badges")
+    headBadges.append(el("span", "badge", `priority ${item.priority}`))
+    if (item.intentId) headBadges.append(el("span", "badge", `意图 ${item.intentId}`))
+    if (item.phaseId) headBadges.append(el("span", "badge", `阶段 ${item.phaseId}`))
+    if (item.hitCount != null) {
+      const hb = hitBadge(
+        { [item.hitKey]: item.hitCount },
+        item.hitKey,
+        item.missCount != null ? { [item.hitKey]: item.missCount } : null,
+      )
+      if (hb) headBadges.append(hb)
+    }
+    if (item.status) {
+      const [txt, cls] = CHANGE_LABEL[item.status] ?? [item.status, "chg"]
+      headBadges.append(el("span", `rbadge ${cls}`, txt))
+    }
+    if (item.shadowedBy != null) headBadges.append(el("span", "rbadge shadow", "静态遮蔽"))
+    box.append(headBadges)
+
+    const actSec = el("div", "flow-insp-sec")
+    actSec.append(el("div", "flow-insp-label", "THEN 动作"))
+    const actRow = el("div", "rule-line")
+    actRow.append(actionNode(item.action))
+    if (item.action.target) actRow.append(el("span", "mod", item.action.target))
+    for (const m of item.action.mods) actRow.append(el("span", "mod", m))
+    actSec.append(actRow)
+    const fl = flagLine(item.rule)
+    if (fl) actSec.append(fl)
+    box.append(actSec)
+
+    const whenSec = el("div", "flow-insp-sec")
+    whenSec.append(el("div", "flow-insp-label", `WHEN 全部条件（${(item.rule?.when ?? []).length} 条）`))
+    const wList = el("div", "rule-line")
+    const addedKeys = new Set((item.delta?.condAdded ?? []).map(conditionKey))
+    if (!(item.rule?.when ?? []).length) wList.append(el("span", "chip cat-process", "恒真（无条件）"))
+    else
+      for (const c of item.rule.when) {
+        const cn = chipFor(fmt, c)
+        if (addedKeys.has(conditionKey(c))) cn.classList.add("cond-new")
+        wList.append(cn)
+      }
+    for (const c of item.delta?.condRemoved ?? []) {
+      const cn = chipFor(fmt, c)
+      cn.classList.add("cond-gone")
+      wList.append(cn)
+    }
+    whenSec.append(wList)
+    box.append(whenSec)
+
+    if (item.rule?.reason) {
+      const rSec = el("div", "flow-insp-sec")
+      rSec.append(el("div", "flow-insp-label", "策略理由（reason）"))
+      rSec.append(el("p", "reason", item.rule.reason))
+      box.append(rSec)
+    }
+
+    if (item.delta && deltaHasChanges(item.delta)) {
+      const dSec = el("div", "flow-insp-sec")
+      dSec.append(el("div", "flow-insp-label", "代际差异（相对基准）"))
+      dSec.append(renderRuleDeltaLine(fmt, item.delta))
+      box.append(dSec)
+    }
+    const rawDet = el("details", "stats-details")
+    rawDet.append(el("summary", null, "查看原始 Rule JSON"), el("pre", "flow-raw-json", JSON.stringify(item.rule, null, 2)))
+    box.append(rawDet)
+  } else if (payload.kind === "intent") {
+    const { node } = payload
+    box.append(el("div", "flow-insp-badges", el("span", "badge", node.kindLabel), el("span", "badge", `entry_priority ${node.entryPriority ?? "—"}`), el("span", "badge", `${node.rules.length} 条局部规则`)))
+    const ewSec = el("div", "flow-insp-sec")
+    ewSec.append(el("div", "flow-insp-label", "入口条件（entry_when）"))
+    const ewRow = el("div", "rule-line")
+    if (!node.entryWhen?.length) ewRow.append(el("span", "chip cat-process", "恒真"))
+    else for (const c of node.entryWhen) ewRow.append(chipFor(fmt, c))
+    ewSec.append(ewRow)
+    box.append(ewSec)
+    for (const [k, [lbl]] of Object.entries(WINDOW_CN)) {
+      const camel = k.replace(/_when$/, "When")
+      const conds = node[camel] ?? []
+      if (!conds.length) continue
+      const ws = el("div", "flow-insp-sec")
+      ws.append(el("div", "flow-insp-label", `${lbl}窗口（${k}）`))
+      const r = el("div", "rule-line")
+      for (const c of conds) r.append(chipFor(fmt, c))
+      ws.append(r)
+      box.append(ws)
+    }
+    if (node.edges.length) {
+      const es = el("div", "flow-insp-sec")
+      es.append(el("div", "flow-insp-label", `出边（${node.edges.length} 条）`))
+      for (const e of node.edges) {
+        const er = el("div", "rule-line flow-insp-edge")
+        er.append(el("span", "badge", `P${e.priority ?? "—"}`), el("span", "kw", `→ ${e.to}`))
+        if (!(e.condition ?? []).length) er.append(el("span", "chip cat-process", "恒真"))
+        else for (const c of e.condition) er.append(chipFor(fmt, c))
+        es.append(er)
+      }
+      box.append(es)
+    }
+  } else if (payload.kind === "step") {
+    const { node, step } = payload
+    box.append(el("div", "flow-insp-badges", el("span", "badge", `意图 ${node.id}`), el("span", "badge", `步序 ${step.idx + 1}`), step.id ? el("span", "badge", step.id) : el("span", "badge", "未命名步")))
+    const actSec = el("div", "flow-insp-sec")
+    actSec.append(el("div", "flow-insp-label", "步骤动作"), el("div", "rule-line", actionNode(step.action)))
+    box.append(actSec)
+    const cpSec = el("div", "flow-insp-sec")
+    cpSec.append(el("div", "flow-insp-label", "Checkpoint 条件"))
+    const row = el("div", "rule-line")
+    if (!(step.checkpoint ?? []).length) row.append(el("span", "chip cat-process", "无门限"))
+    else for (const c of step.checkpoint) row.append(chipFor(fmt, c))
+    cpSec.append(row)
+    box.append(cpSec)
+  } else if (payload.kind === "edge") {
+    const { edge } = payload
+    box.append(el("div", "flow-insp-badges", el("span", "badge", `${edge.from} → ${edge.to}`), el("span", "badge", `priority ${edge.priority ?? "—"}`)))
+    const cs = el("div", "flow-insp-sec")
+    cs.append(el("div", "flow-insp-label", "转移条件（when）"))
+    const r = el("div", "rule-line")
+    if (!(edge.condition ?? []).length) r.append(el("span", "chip cat-process", "恒真转移"))
+    else for (const c of edge.condition) r.append(chipFor(fmt, c))
+    cs.append(r)
+    box.append(cs)
+  } else if (payload.kind === "opening") {
+    const { opening } = payload
+    for (const [secKey, list, title] of [
+      ["chooseActive", opening.chooseActive, "出战角色（chooseActive）"],
+      ["mulligan", opening.mulliganKeep, "起手保留（mulligan.keep）"],
+      ["mulligan", opening.mulliganToss, "起手换掉（mulligan.toss）"],
+      ["reroll", opening.reroll, "骰子重投（reroll）"],
+      ["selectCard", opening.selectCard, "主动选牌（selectCard）"],
+    ]) {
+      if (!list.length) continue
+      const secBox = el("div", "flow-insp-sec")
+      secBox.append(el("div", "flow-insp-label", title))
+      for (const e of list) secBox.append(renderOpeningSummary(fmt, secKey, e))
+      box.append(secBox)
+    }
+  }
+
+  const foot = el("div", "flow-insp-foot")
+  const jumpBtn = el("button", "btn btn-mini", "在「决策树」中查看完整上下文 ↗")
+  jumpBtn.type = "button"
+  jumpBtn.addEventListener("click", onSwitchToTree)
+  foot.append(jumpBtn)
+  box.append(foot)
+  return box
+}
+
 function fillSelect(sel, options, value) {
   clear(sel)
   for (const o of options) {
@@ -5987,6 +9801,12 @@ function fillSelect(sel, options, value) {
 
 function syncControls() {
   const ds = state.data
+  const tabV3 = $("tab-v3")
+  if (tabV3) tabV3.hidden = !ds?.v3
+  if (state.view === "v3" && !ds?.v3) state.view = "tree"
+  for (const b of document.querySelectorAll(".seg-btn")) {
+    b.classList.toggle("is-on", b.dataset.view === state.view)
+  }
   fillSelect($("ctl-dataset"), state.manifest.datasets.map((d) => ({ value: d.id, label: `${d.id}（${d.trees.length} 棵）` })), state.sel.dataset)
   fillSelect($("ctl-model"), (ds?.models ?? []).map((m) => ({ value: m.id, label: m.id })), state.sel.model)
   const units = unitsOf(ds, state.sel.model)
@@ -6093,11 +9913,11 @@ function selectTree(t) {
   state.sel.layer = t.layer
   state.sel.label = t.label
   state.sel.gen = t.gen
-  state.view = "tree"
+  if (state.view !== "flow") state.view = "tree"
   syncControls()
   renderSidebar()
   updateHash()
-  renderMain()
+  void renderMain()
   window.scrollTo({ top: 0 })
 }
 
@@ -6122,6 +9942,20 @@ function applyFilter() {
   for (const row of document.querySelectorAll(".rule")) {
     const card = row.querySelector(".rule-card")
     row.style.display = card && card.classList.contains("is-hidden") ? "none" : ""
+  }
+  // 同步过滤流程图中的动作节点与尾部折叠组
+  for (const tile of document.querySelectorAll(".flow-tile")) {
+    let ok = true
+    if (state.onlyChanges && tile.dataset.changed !== "1") ok = false
+    if (ok && q && !(tile.dataset.text ?? "").includes(q) && !(tile.dataset.baseText ?? "").includes(q)) ok = false
+    if (ok && kinds.size && (!tile.dataset.action || !kinds.has(tile.dataset.action))) ok = false
+    tile.classList.toggle("is-hidden", !ok)
+  }
+  for (const det of document.querySelectorAll(".flow-tail-details")) {
+    if (q || kinds.size || state.onlyChanges) {
+      const hasMatch = [...det.querySelectorAll(".flow-tile")].some((t) => !t.classList.contains("is-hidden"))
+      if (hasMatch) det.open = true
+    }
   }
 }
 
@@ -6236,7 +10070,37 @@ function startIndexWatch() {
 
 /* ────────────────────────── 初始化 ────────────────────────── */
 
+function applyTheme(mode) {
+  state.theme = mode === "light" || mode === "dark" ? mode : "auto"
+  if (state.theme === "auto") delete document.documentElement.dataset.theme
+  else document.documentElement.dataset.theme = state.theme
+  const btn = $("btn-theme")
+  if (btn) btn.textContent = `主题: ${state.theme === "dark" ? "深色" : state.theme === "light" ? "浅色" : "自动"}`
+  try {
+    localStorage.setItem("gitcg-viewer-theme", state.theme)
+  } catch {
+    /* 忽略无 storage 环境 */
+  }
+}
+
+function syncTopbarHeight() {
+  const tb = $("topbar")
+  if (!tb) return
+  const h = Math.ceil(tb.getBoundingClientRect().height)
+  if (h > 0) document.documentElement.style.setProperty("--topbar-h", `${h}px`)
+}
+
 export async function init() {
+  try {
+    applyTheme(localStorage.getItem("gitcg-viewer-theme") ?? "auto")
+  } catch {
+    applyTheme("auto")
+  }
+  syncTopbarHeight()
+  if (typeof ResizeObserver !== "undefined" && $("topbar")) {
+    new ResizeObserver(syncTopbarHeight).observe($("topbar"))
+  }
+
   const loading = $("loading")
   try {
     state.manifest = await fetchRaw("./manifest.json")
@@ -6261,7 +10125,16 @@ export async function init() {
   const h = readHash()
   const ds = state.manifest.datasets.find((d) => d.id === h.ds) ?? state.manifest.datasets[0]
   state.data = ds
-  state.view = h.view === "overview" ? "overview" : h.view === "timeline" ? "timeline" : "tree"
+  state.view =
+    h.view === "overview"
+      ? "overview"
+      : h.view === "timeline"
+        ? "timeline"
+        : h.view === "flow"
+          ? "flow"
+          : h.view === "v3" && ds?.v3
+            ? "v3"
+            : "tree"
 
   const model = ds.models.some((m) => m.id === h.model) ? h.model : ds.models[0]?.id
   const unit = unitsOf(ds, model).includes(h.unit) ? h.unit : unitsOf(ds, model)[0]
@@ -6405,14 +10278,35 @@ function bindControls() {
   })
   $("btn-expand").addEventListener("click", () => {
     for (const s of document.querySelectorAll(".section")) s.classList.remove("collapsed")
+    for (const d of document.querySelectorAll(".flow-tail-details")) d.open = true
+    for (const m of document.querySelectorAll(".flow-intent-more")) m.hidden = false
   })
   $("btn-collapse").addEventListener("click", () => {
     for (const s of document.querySelectorAll(".section")) s.classList.add("collapsed")
+    for (const d of document.querySelectorAll(".flow-tail-details")) d.open = false
+    for (const m of document.querySelectorAll(".flow-intent-more")) m.hidden = true
   })
   $("btn-print").addEventListener("click", () => window.print())
-  $("btn-sidebar-toggle").addEventListener("click", () => {
-    state.sidebarCollapsed = !state.sidebarCollapsed
-    document.querySelector(".layout").classList.toggle("sidebar-collapsed", state.sidebarCollapsed)
+  // 手动导入：按钮 + 文件选择 + 整页拖放（索引没覆盖到的计划也能直接看）
+  initImportUI()
+  const toggleSidebar = () => {
+    const layout = document.querySelector(".layout")
+    if (window.innerWidth <= 900) {
+      layout.classList.toggle("sidebar-open-mobile")
+    } else {
+      state.sidebarCollapsed = !state.sidebarCollapsed
+      layout.classList.toggle("sidebar-collapsed", state.sidebarCollapsed)
+    }
+  }
+  $("btn-sidebar-toggle")?.addEventListener("click", toggleSidebar)
+  $("btn-topbar-sidebar")?.addEventListener("click", toggleSidebar)
+  $("btn-theme")?.addEventListener("click", () => {
+    const next = state.theme === "auto" ? "light" : state.theme === "light" ? "dark" : "auto"
+    applyTheme(next)
+  })
+  $("nav-filter")?.addEventListener("input", (e) => {
+    state.navFilter = e.target.value
+    renderSidebar()
   })
   for (const b of document.querySelectorAll(".seg-btn")) {
     b.addEventListener("click", () => {
@@ -6420,7 +10314,7 @@ function bindControls() {
       b.classList.add("is-on")
       state.view = b.dataset.view
       updateHash()
-      renderMain()
+      void renderMain()
     })
   }
 }

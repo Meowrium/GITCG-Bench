@@ -157,7 +157,7 @@ node scripts/plan-tree-viewer/serve.mjs      # 起服务并自动打开浏览器
 
 ```bash
 # 可选自检
-node scripts/plan-tree-viewer/smoke.mjs         # 501 项：纯函数 + 布局解析 + 意图网 + 脚本台账 + L1 批次键覆盖（字段词表 / 顶层段 diff / trace 条目录像 / 反思产物）+ 牌组身份 + 索引/统计一致性 + 变动摘要对账 + 锚点旁档 + 测量读数（含 F10 尺度）+ **数据集发现的完整性不变量（§2.4/§6：内容探针 ↔ 人工台账逐字一致、两处命名探针逐目录一致）** + **身份轴不变量（§2.4 第二修：模型轴取本代产出模型、`gen<N>` 折进代际、`modelSplitKeys` 全库为空、对既有数据集零波及）** + CLI 交叉验证
+node scripts/plan-tree-viewer/smoke.mjs         # 507 项：纯函数 + 布局解析 + 意图网 + 脚本台账 + L1 批次键覆盖（字段词表 / 顶层段 diff / trace 条目录像 / 反思产物）+ 牌组身份 + 索引/统计一致性 + 变动摘要对账 + 锚点旁档 + 测量读数（含 F10 尺度）+ **数据集发现的完整性不变量（§2.4/§6：内容探针 ↔ 人工台账逐字一致、两处命名探针逐目录一致）** + **身份轴不变量（§2.4 第二修：模型轴取本代产出模型、`gen<N>` 折进代际、`modelSplitKeys` 全库为空、对既有数据集零波及）** + CLI 交叉验证
 node scripts/plan-tree-viewer/check-layout.mjs  # 30 场景 · 无头几何/行为量测（含 3 个脚本台账场景、3 个 L1 批次场景、1 个**裸树形态数据集**场景与 1 个**模型切片/`gen<N>` 代际**场景）
 ```
 
@@ -179,7 +179,7 @@ node scripts/plan-tree-viewer/check-layout.mjs  # 30 场景 · 无头几何/行�
 | `serve.mjs [--port 4173] [--root <dir>] [--no-open] [--no-auto-index]` | 静态服务（`/` 会 302 到 `/_viewer/`），默认**自动保鲜索引 + 统计 + 脚本台账** |
 | `build-manifest.mjs [--root <dir>] [--only <ds,ds>] [--no-stats] [--no-ledger] [--no-assets] [--assets <icon dir>]` | 手动重建索引（含冗余统计、脚本台账、L1 批次对局读数/反思产物与图标同步；`--no-stats` 跳过统计，`--no-ledger` 跳过脚本台账，`--no-assets` 跳过图标同步，见 §4.4）。数据集**自动发现**：四档判定（命名布局 `portfolios/`/`plans/`/`battles/**/plan.side*.json` → 人工裁定表 `datasets.config.json` → 嵌套实验根 → **内容探针**：≤4 层内有裸放的 `GamePlanV1` 即认作 plans），发现面自述落进 `manifest.discovery`，台账外匹配打 `⚠` 提示（§2.4/§6） |
 | `pnpm exec gnx scripts/plan-tree-viewer/script-ledger-export.ts --manifest <manifest> --root <root> --out <root>/_viewer/script-ledger.json [--prev <同一文件>]` | 脚本台账桥接（`gnx` 跑 TS）：逐树读 `intents[].script` + `plan_trace*.json`，产出 `PlanTreeScriptLedgerV1` 与逐树 `CompactScriptLedger`。**由 `build-manifest.mjs` 自动调用**（与 `pattern-stats-export.ts` 并列），`build-manifest.mjs --no-ledger` 可跳过（跳过或桥接失败时 `manifest.scriptLedger.ok = false`，**不阻断索引**）。`--prev` 增量：计划的 `mtimeMs`+`size` 与 trace 集合指纹（`traceSig`）都未变的树直接复用旧结果。见「脚本台账（option sequences · P1/P2）」 |
-| `smoke.mjs` | 501 项自检：格式化、**anyOf 析取组身份**、**旗标身份与旗标链死链判定**、**意图网解析/诊断/差异**（含 `evidence` 进比对）、**脚本台账（§5.1 六个冻结纯函数 + 三个比率口径 + 事件/策略词表 + 告警四 code）**、**L1 批次键覆盖（新字段词表 / scoreWeights 人话 / sampling 两留痕键的 `:error` 判别 / 顶层段 diff / trace 条目录像 / 反思产物按 basePlanId 挂回）**、**数据集发现的完整性不变量（§2.4/§6：内容探针匹配 ↔ `datasets.config.json` 正面台账逐字一致、exclude 的 glob 不误伤命名布局数据集且必须写 `why`、三态覆盖全部顶层目录、裸树形态 ⇒ plans、`plan_trace`/`plan.side*` 不被当树、命名探针两处实现逐目录一致、serve 的发现面与 `manifest.discovery` 逐 id 一致）**、代际匹配/改写明细、遮蔽、排序、分享码解码、索引 ↔ 磁盘一致性、变动摘要现算对账、统计 schema/合并/阈值、**锚点断言旁档形状**、**测量读数连接与 F10 尺度重算** |
+| `smoke.mjs` | 507 项自检：格式化、**anyOf 析取组身份**、**旗标身份与旗标链死链判定**、**意图网解析/诊断/差异**（含 `evidence` 进比对）、**脚本台账（§5.1 六个冻结纯函数 + 三个比率口径 + 事件/策略词表 + 告警四 code）**、**L1 批次键覆盖（新字段词表 / scoreWeights 人话 / sampling 两留痕键的 `:error` 判别 / 顶层段 diff / trace 条目录像 / 反思产物按 basePlanId 挂回）**、**数据集发现的完整性不变量（§2.4/§6：内容探针匹配 ↔ `datasets.config.json` 正面台账逐字一致、exclude 的 glob 不误伤命名布局数据集且必须写 `why`、三态覆盖全部顶层目录、裸树形态 ⇒ plans、`plan_trace`/`plan.side*` 不被当树、命名探针两处实现逐目录一致、serve 的发现面与 `manifest.discovery` 逐 id 一致）**、代际匹配/改写明细、遮蔽、排序、分享码解码、索引 ↔ 磁盘一致性、变动摘要现算对账、统计 schema/合并/阈值、**锚点断言旁档形状**、**测量读数连接与 F10 尺度重算** |
 | `check-layout.mjs [--port 4175] [--chrome <path>]` | 30 个场景 · 几何与行为检查（含冗余面板、克隆徽章、r1 自动基准、只看变动、代际时间线、**plans 布局、手臂并排、意图网、V1↔V2 并排、意图网窄窗、一单元多牌组、嵌套实验根、裸树形态数据集（全树没有 `plans/`，§2.4 现场）、模型切片与 `gen<N>` 代际（5 个模型 / 代下拉 r1..r3 / 起草徽章）、脚本台账宽窗/窄窗、无脚本面不渲染空章节、L1 批次 budget 臂全貌 / r1←budget 顶层段 diff / 无 L1 面不渲染空章节**） |
 
 > 统计判据**唯一来源**是 TS 纯函数 `src/runtime/plan-oneshot/pattern-stats.ts`。
@@ -204,10 +204,20 @@ node scripts/plan-tree-viewer/check-layout.mjs  # 30 场景 · 无头几何/行�
 
 > **为什么「不等待」。** 判定要遍历 `output/` 的产物树（`plans/*.json`、
 > `plan.side*.json`、`portfolio.json`、`ratings…`），重建要读完所有计划文件。
-> 在机械盘上这是几万次随机读：实测判据遍历（预热）约 2.5s，一次完整重建
-> **6.5 分钟**（本仓 `output/`：39 个数据集 / 1144 棵树）。挂在启动或请求路径上，
-> 用户看到的就是「启动卡住」和「页面转圈」。索引已在时一律立即返回；唯一例外是
-> 索引**根本不存在**（冷启动）——那一次无物可发，只能等它建完。
+> 在机械盘上这是几万次随机读：判据遍历（热缓存）约 2.5s，一次完整重建
+> **约 19 分钟**（2026-11-10 本机实测：`output/` 89 个数据集 / 约 4850 棵树，
+> 含证据扫描预算）。挂在启动或请求路径上，用户看到的就是「启动卡住」和「页面转圈」。
+> 索引已在时一律立即返回；唯一例外是索引**根本不存在**（冷启动）——那一次无物可发，
+> 只能等它建完。
+
+**重建超时保护。** 重建子进程超过 `PLAN_VIEWER_REBUILD_TIMEOUT_MS`（默认 30 分钟）仍未退出时，serve 结束整棵进程树（`taskkill /T /F`；`build-manifest` 还会启动 gnx运行统计与脚本台账，只结束父进程会留下子进程继续读写磁盘），并放弃这一轮。原因写进服务日志（一行 `索引重建失败（…）`）与 `/index-status.json` 的 `error` 字段，前端轮询能读到。没有这道保护时，一次卡住的重建会让状态停在 `rebuilding: true`，页面永远拿到旧索引，日志里也只有「重建索引…」一行、没有下文。
+
+```bash
+# 产物树特别大时放宽到 30 分钟
+PLAN_VIEWER_REBUILD_TIMEOUT_MS=1800000 node scripts/plan-tree-viewer/serve.mjs
+```
+
+重建日志逐个数据集打印「模型数 / 树数 / 代际 / 耗时」。单个数据集耗时异常时，先看它的目录形态，再决定是放宽超时还是加进 `datasets.config.json` 的 `exclude`。证据扫描的两个读盘预算（`PLAN_VIEWER_EVIDENCE_MAX_RUNS` /`PLAN_VIEWER_EVIDENCE_MAX_TRACE_RUNS`）见 §4.4；调大它们会同时拉长重建时间。
 
 「过期」的判定只看目录与 mtime，不解析计划正文；但它是一次**全量目录遍历**，
 在慢盘上并不廉价，所以只放在后台按间隔跑：
@@ -261,8 +271,10 @@ $ node scripts/plan-tree-viewer/serve.mjs
 
 > **慢盘（机械硬盘）上的实测**：本仓 `packages/gi-agent/output/` 放在 5400 转 HDD 上
 > （`Avg. Disk sec/Read` 10~22ms、实测仅 38~95 IOPS），同一个 `build-manifest.mjs`
-> 一次全量重建要 **390s**（1144 棵树），其中 **99.3%** 花在逐数据集扫描 `plans/**`
-> 的小文件随机读上（gnx/tsx 统计桥只占 1.9s，增量时更少）。同一数据集冷/热缓存
+> 一次全量重建在 1144 棵树时是 **390s**（早期测量：逐数据集扫描 `plans/**` 的小文件
+> 随机读占 99.3%，gnx/tsx 统计桥只占 1.9s）；2026-11 语料扩到约 4850 棵树后约
+> **19 分钟**，成本还包含逐 run 读取 `plan.side*.json` / `summary.json` 与
+> `plan_trace.json` 摘要（后者已按 §4.4 的预算抽样）。同一数据集冷/热缓存
 > 差 34 倍（20.1s vs 0.59s）。所以上面 `0.35s`/`965ms` 那组数字是**快盘**口径；
 > 在慢盘上「启动不等待 + 请求不阻塞」不是优化而是必需。
 
@@ -284,6 +296,32 @@ $ node scripts/plan-tree-viewer/serve.mjs
 另外**树正文永远是最新的**（点开时才 fetch 原文件），只有侧栏 / 总览 / 徽章 /
 冗余面板这些摘要依赖索引。
 
+### 1.2 手动导入计划 JSON
+
+自动发现只认已知的目录形态（§2 的五档判定）。实验产物的目录层次一直在长，新形态落地到「发现规则跟上」之间有窗口期。这个窗口期用导入补上，**不需要重建索引**：
+
+| 入口 | 操作 |
+|---|---|
+| 顶部工具栏 `导入计划 JSON…` | 选一个或多个 `.json`；也可以直接把文件拖到页面任意位置（拖入时出现整页提示） |
+| 结果 | 侧栏与「数据集」下拉出现一项 `手动导入`；选中的是本批第一个文件的第一棵树 |
+
+支持两种文件：
+
+- **单棵计划**（`GamePlanV1` / `GamePlanV2`）：一个文件一棵树。`plan.side0.json` 这类
+  对局归档也照收，文件名只用来做标签。
+- **组合稿**（`portfolio.json`）：`generalPlan` 是「卡组序号 → 计划」的对象，每个内联计划
+  各自成树；`singles[]` 通常只有 `planRef`（引用，不含正文），这类条目会被跳过并在提示里说明。
+
+导入的树**不伪装成索引里的树**：
+
+- 树头有横幅写明来源文件与「不在索引里」，并且**不渲染**代际对比与 ⑤ 冗余统计
+  （那两节的数字来自索引期产物，导入的树没有）。
+- ③a 脚本台账的**静态面**照常渲染（直接读计划正文）；实战事件账不可用。
+- ①b 实战证据按 `planId` 匹配：索引里有同名计划的战斗结果时照常显示，没有就不显示。
+- 解析失败按文件逐条报错，一个坏文件不影响其它文件，也不会破坏上一次导入的结果。
+
+导入只存在于当前页面内存里：刷新后回到索引视图，不会被写进 `manifest.json`，也不参与 `#` 路由（分享链接不会指向导入的树）。
+
 ---
 
 ## 2. 被可视化的数据
@@ -292,19 +330,20 @@ $ node scripts/plan-tree-viewer/serve.mjs
 判定顺序（实现唯一来源 = `build-manifest.mjs` 的 `resolveDiscovery()`，
 **serve 的保鲜判定与 smoke 的不变量断言都走它**）：
 
-1. **命名布局探针**：目录里有 `portfolios/` `plans/` `battles/` `batches/` 之一
-   ⇒ 该布局；**优先级 `portfolios` > `plans` > `battles`**；
+1. **命名布局探针**：目录里有 `portfolios/` `plans/` V3 演化根（`comparison.json` + `out/` 或单臂 `out/training-summary.json`）`battles/` `batches/` 之一
+   ⇒ 该布局；**优先级 `portfolios` > `plans` > `v3` > `battles`**；
 2. **人工裁定表** [`datasets.config.json`](./datasets.config.json) 的 `exclude`（只作用于下一档候选）；
 3. **嵌套实验根**：任何子目录带 `plans/` ⇒ 该目录自己不建数据集（第二层各自成集，§2.1）；
 4. **内容探针**：目录里 ≤4 层裸放着合法 `GamePlanV1` ⇒ 当 `plans` 布局，**根锚 = 该目录本身**
    （§2.4）。
 
-四种产物形态：
+五种产物形态：
 
 | 布局 | 目录形态 | 代际轴 | 导航维度 |
 |---|---|---|---|
 | **portfolios**（锦标赛组合树） | `<ds>/portfolios/<模型>/<版本>/<卡组单元>/plans/{general,single.<label>}.r<N>.json` | `r0 → r1 → …`（反思轮次） | 模型（**目录名**，锦标赛按模型分目录） / 卡组 / 层(General·Single) / 代 |
 | **plans**（规范树源） | `<ds>/plans/` 下递归 `**/<名字>.json`（内容判别，命名不限） | 文件名里的 `r<N>`；文件名没说时用 `gen<N>/` 目录名（§2.4） | 模型(**本代产出者**) / 单元(目录全路径) / 层 / 标签(`label`) / **形态(V1·V2)** / 代 |
+| **v3**（V3 / V3-Me 演化管线） | 多臂 `<ds>/comparison.json` + `out/<arm>/…` 或单臂 `<ds>/out/`（含 `r0..rN` 快慢环、`g0..gN` 种群、`MetaInsight`、后冻结 H 评估） | 单线 `r0..rN`；种群 `g0·c<i>` / `g<G>·ne<i>` / `g<G>·me<i>` / `g<G>·pub` | 模型 / 臂(`arm`) / 层 / 候选或轮次 + **演化总览视图**（H 轨迹 / 95% Bootstrap CI / 种群谱系） |
 | **battles**（`plan:batch` run 归档） | `<ds>/battles|batches/<批>/[<分组>/[<手臂>/]]plan.side<N>.json` | 手臂名（控制组 → 处理组 → 变体） | 模型（**本代产出者**） / 卡组 / 种子 / 手臂 |
 | **裸树形态**（内容探针，2026-10-13 起） | `<ds>/…/<组>/<run\|gen<N>>/plan[.<x>].json`——**全树没有 `plans/`** | 文件名里的 `r<N>`；默认 `r0`；`gen<N>/` 目录名可补代 | 模型(**本代产出者**) / 单元(相对数据集目录的全路径，如 `loop/glm-5.3`) / 代 |
 | **嵌套实验根**（编排器产物） | `<ds>/<子实验>/{plans,batches}/…` | 同 plans | 同 plans（数据集 id = 相对路径 `mini-tournament-20260919/iterate`） |
@@ -477,6 +516,9 @@ candidates-ab-v40/plans/deepseek-v4.1-flash/
 | **GamePlanV2 意图网** | `version: "GamePlanV2"` + `intents[]`（`id`/`kind`/`label`/`entry_when`/`entry_priority`/`rules[]`/`next[]`/`success_when`/`fail_when`/`interrupt_when`/`horizon`/`evidence`）。**顺序不带含义**：一切由 `entry_priority` 与 `IntentEdgeV2.priority` 决定；V1 是它的退化情形（无 `intents` ⇒ 决策全落全局链） | 见 §3.7 意图网视图；`form` 由 `plan.version` 推出（**不靠目录名猜**——同一目录下 v1/v2 混放的情形存在），进树头徽章、侧栏小标与总览列 |
 | **脚本（option sequences · P1/P2）** | `intents[].script` = `{steps[]（非空）, after_exhausted?}`（P1 只有 `steps`）；步 = `{id?, checkpoint[]?, then, reason, on_step_miss?, on_checkpoint_fail?}`。**`steps[]` 是 V2 里唯一「数组序 = 执行序」的位置**（步没有 `priority` 键，校验 #14 直接拒收）；执行序 = 脚本 → 局部规则 → 相位/全局规则。只参与 `choosePlanAction`，其余四类决策逐字节不变 | 见「脚本台账（option sequences · P1/P2）」：意图卡 `SCRIPT` 块（步序列）+ `③a 脚本台账` 章节（静态面 + trace 事件账）+ 意图网 `脚本 N ↻` 徽章 + 树头台账徽章。**P1 计划不含 `script` 键 ⇒ 整个 `SCRIPT` 块与台账章节都不渲染**（不是空块） |
 | **L1 批次（2026-10-09/10）**：`values` / `budget` / `then.scoreWeights` / 新字段词表 / `sampling` 两留痕键 / trace 新键 / `resultClaims` / 强度闸 | 见 **§5「L1 批次键覆盖（2026-10-09/10）」**（逐键 → 渲染落点 → 降级行为的完整清单） | schema 侧进 `④c 价值表与骰预算` 与 `⓪` 顶层段 diff；trace 侧进 `①e 对局读数`；反思产物进 `①f 反思产物`。**五处全是「无此键 ⇒ 整块不渲染」**，老产物逐字节不变 |
+| **B7-a 环境随机段**（`plan.chance`，2026-11） | 顶层可选键。三类节点：`chance`（`event{kind,model,version,targetDefId?,drawCount?}` + `branches[]`，末条必须是无条件兜底）/ `decision`（`candidates[]` + `tieOrder?`）/ `leaf`（`source` ∈ terminal·engineFact·llmPrior）。结构校验在 `src/runtime/plan-oneshot/chance-node.ts` 的 `validateChanceNode` | 见 §3.13「⑦ 环境随机段」。**只渲染结构，不重算 EV**（期望值依赖执行期的公开状态与模型输入，索引层没有那些输入）。`build-manifest` 另把结构计数写进 `tree.chanceSummary`（树头徽章读它）；**没有 `plan.chance` 的树整节与徽章都不渲染** |
+| **B8 座位字段**（2026-11） | `self.side`（整局不变的物理座位）/ `self.firstMoverThisRound`（回合开始快照；开局、错过回合开始、静态回放 ⇒ 不可求值，引用它的条件判假） | 进 `FIELD_RULES` 中文标签（静态字段，不受 `--sequence-fields` 影响）；`smoke.mjs` 的全语料「0 个未识别字段」断言覆盖它们 |
+| **D1 行动窗口下界**（2026-11，late-play P2） | `self.canActAgainThisTurn`：双方都未宣布结束且骰池非空。**只作「回合还开着吗」的闸**，不编码候选级快慢时机 | 进 `FIELD_RULES` 中文标签；候选级时机判断仍归 `fields-lint` 的 play-timing 与 spend-planner |
 
 未识别字段仍退化为原路径显示（绝不抛错），所以 schema 再演进时最坏情况只是「标签不够人话」。
 
@@ -491,6 +533,7 @@ GamePlanV1
   phases[]     { phaseId, when[], rules[] }        ← 命中即把 rules 前置到本层 global 链之前
   rules[]      { priority, when[], then, reason }  ← 主政策：首个 when 全真者胜出
   fallback     { policy: baseline | conservative | declare_end }
+  chance?      { kind: chance|decision|leaf, … }   ← B7-a 环境随机段（可选；结构见 chance-node.ts）
 
 GamePlanV2 = GamePlanV1 + 意图层（其余字段逐字不变）
   intents[]    { id, kind?: setup|pivot|convert|burst|survive|exit, label?,
@@ -621,6 +664,39 @@ output/offpolicy-reflect-probe-20261011/
 相邻代 diff 算出 2 条）与 **`modelSplitKeys` 全库为空**。
 `manifest.json` 的 `discovery` 段落把这一切写成数据（`indexed` / `contentProbe` / `unexpected` /
 `missing` / `excluded` / `unindexed`），页面外也能一眼核对。
+
+#### 2.4.1 根锚 run 目录：树不在 `battles/` 下，run 目录直接挂在数据集根下
+
+`run-plan-mixed-batch.ts`（2026-11）的产物是：
+
+```
+output/mixed-batch-drift-t38/
+  arm-c806d796ef42/
+    plan.side0.json  plan.side1.json  summary.json  game-0001/…
+```
+
+它既没有 `portfolios/` / `plans/` / `battles/` 命名目录，内容探针又**故意不认**`plan.side*.json`（那是 run 归档，同一棵树会按对局出现几十次），于是整个数据集在侧栏里不存在。发现层为此增加第三个来源 `roots`：数据集根下一层若存在`<手臂>/plan.side*.json`，按 **battles** 布局收（`rootRunProbe` → `scanBattles`），不当裸树 plans。
+
+这条判据排在内容探针之后，所以裸树形态仍然优先。只由 `scanBattles` 打开`battleRunDirs(..., { rootItself: true })`；默认不打开，否则 `measure/` 一类证据目录里的 run 会被当树重复索引。
+
+同一批还有两种「单层手臂名」需要识别，白名单在 `newIterationArm`：`e` / `v`（frozen rerun 的 experiment / verify 臂）与 `arm-<hex>`、`arm-<NN>-<slug>`。`parseArm` 对它们返回 `null` 是正确的（既有词表不猜新名字），白名单只是把「目录名本身就是手臂标签」这一类直取。其余未知命名仍按原判据跳过，并计入重建日志的`N 个 plan.side*.json 的手臂名无法解析，已跳过`。
+
+实测（2026-11-10 重建）：`a4-frozen-rerun-20261109` 从 0 棵变成 2 棵，`mixed-batch-drift-t38` / `mixed-batch-smoke-t38` 各 2 棵，`rule-ablation-a2-20261109` 6 棵。
+
+数据集裁定表（`datasets.config.json`）同期登记了 17 个新形态目录：`route-*`、`strategy-discovery-*`、`composite-positive-*`、`rule-ablation-a2-*` 等（裸树或任意深度的 run 目录，均无 `plans/`）。反面登记同样保留：`cost-deduct-verify`、`mechanism-verify`、`l1-9-replay-dicespent-20261010` 这类自检与复算残留写入`exclude`，理由与既有裁定一致——它们与正式批次重复。
+
+#### 2.4.2 自动发现覆盖不到的形态：用 §1.2 手动导入
+
+2026-11-11 落地的 `decision-value-*` 三个目录全部落在 `discovery.unindexed`（原因都是「命名探针、内容探针与根锚 run 目录都未命中」）。逐个查过实际结构：
+
+| 目录 | 实际结构 | 为什么不自动收 |
+|---|---|---|
+| `decision-value-counterfactual-20261110` | `<手臂>/portfolios/<模型>/<版本>/<单元>/plans/…`（`control-r1`、`shared-r0`、`treatment-r1` 各有 16–24 份计划） | 这是 portfolios 的**多层变体**，`scanPortfolios` 读的是 `<模型>/<版本>/<单元>/portfolios`；把它当数据集会得到 0 棵树，按「最深 plans 目录各自成集」又要拆成二十多个数据集 |
+| `decision-value-rulekey-feedback` | `r5/_diag-ds-dangling/plans/general.r0.json` 等 4 份计划 | 计划在**深度 2**且中间目录以 `_` 开头；嵌套判定只看深度 1、且跳过 `_` 前缀（顶层 `_` 目录本就是「不索引」的约定） |
+| `decision-value-condition-closure` | 报告、校验脚本与 `smoke-attempt-4/` 的 preflight | 整棵树里**没有计划文档**（实测 0 份），本来就没有可看的东西 |
+
+第一、二类是**真实计划**但目录形态不在五档判定内。查看器为此提供 §1.2 的手动导入：把 `general.r0.json` 或整份 `portfolio.json` 拖到页面上即可查看，不需要重建索引。自作主张把它们加进自动发现会带来两个副作用——多层 portfolios 会碎成二十多个数据集，`_diag-*` 会把诊断产物混进正式批次——所以这里选择「不静默索引 + 明确的人工入口」。
+
 
 ---
 
@@ -1032,6 +1108,24 @@ build 期 `collectReadings()` 扫一次全 `output/` 根（**不是**逐数据�
   停在错误面板。**纯选中态归一，不动渲染与判定。**
 - **打印**：`@media print` 会隐藏顶栏与侧栏、强制展开所有分区，可直接出 PDF。
 
+### 3.13 环境随机段（⑦，B7-a）
+
+计划的 `chance` 段回答「随机结果到来之后怎么分支、各支的收益是多少」。查看器把这段结构渲染成缩进树，位置在 ④c 顶层决策面之后、⑤ 冗余模式之前，DOM 标记`section[data-section="chance"]`。
+
+三类节点各有一种标记：
+
+| 节点 | 页面标记 | 附带读数 |
+|---|---|---|
+| `chance` | 「环境事件」 | 事件种类（掷骰 / 抽牌 / 回合首位玩家）、模型标识与版本、抽牌的目标牌与张数；每条分支一行 `p = NN.NN%`，无条件兜底标「无条件（兜底）」 |
+| `decision` | 「候选择高」 | 候选数、`tieOrder`（并列裁决顺序） |
+| `leaf` | 「收益端点」 | 来源（终局记分 / 引擎事实 / 作者先验）；终局记分给出 胜/平/负 三项，引擎事实给出事实名，先验给出数值 |
+
+分支与候选的条件用计划同一套封闭字段词表渲染（与规则卡的 `WHEN` 同一套 chip）。树头另有一个「环境随机段 N 节点」徽章，悬停显示节点/分支/叶子计数、最大深度、事件集合与叶子来源集合。徽章读 `tree.chanceSummary`（索引期算好），所以老索引或没有 `chance` 段的树不会出现它。
+
+**页面不重算期望值。** EV 依赖执行期的公开状态（骰池、牌表剩余副本、座位事实），索引层没有这些输入；按结构硬算会得到看似精确的错数。页面上写的是作者声明的精确模型读数，与 `chance-node.ts` 的 `evaluateChanceValue` 的口径区分开。
+
+没有 `plan.chance` 的树整节不渲染，不占位、不写「0 个节点」。
+
 ---
 
 ## 4. 实现要点
@@ -1198,7 +1292,17 @@ $ node scripts/plan-tree-viewer/check-layout.mjs
   （`b1-on-d0-vs-off-d0` / `ds-d0-off-base` / `qw-d0-s2-on-off`）。解析不出手臂的
   `plan.side*.json` 会被**跳过并在构建日志里报数**（不猜、不猜错）；`smoke.mjs` 对
   未知命名断言返回 `null`。**嵌套 run 目录**（`battles/<分组>/<手臂>/`）不走 `parseArm`，
-  直接用路径定名（分组名比名字里的 token 可靠）。
+  直接用路径定名（分组名比名字里的 token 可靠）。2026-11 起另有一个**有界白名单**
+  `newIterationArm`：`e` / `v`、`arm-<hex>`、`arm-<NN>-<slug>` 这类「目录名本身就是手臂标签」
+  的名字直接取目录名，其余未知命名仍跳过。
+- **证据扫描有读盘预算**（2026-11）：单个数据集的 run 目录数超过
+  `PLAN_VIEWER_EVIDENCE_MAX_RUNS`（默认 1200）时按排序后的下标等距取样；
+  读 `plan_trace.json` 摘要的 run 数上限是 `PLAN_VIEWER_EVIDENCE_MAX_TRACE_RUNS`
+  （默认 240）。games / 胜负 / 逐规则匹配次数仍来自已扫描 run 的 `summary.json`，
+  trace 条目录像本来就是抽样读数。抽样结果写进 `manifest.datasets[].evidenceSampling`
+  （`total` / `scanned` / `stride` / `traceRuns`）并在构建日志打一行警告。
+  没有这层预算时，`tournament-v40-flash-r4-20261105`（13,700 个 run）单个数据集就要
+  8 分钟以上。需要全量证据时把两个环境变量调大。
 - **意图网的诊断只做两条机械规则**（§6.2）：恒真入口遮蔽 + 恒真边遮蔽/图论可达性。
   条件之间的蕴含/互斥一律不判定——`[round>=5]` 不会被 `[round>=3]` 判成被遮蔽。
   「判不了」不进任何告警计数，UI 文案上也避免「死边」措辞。
@@ -1397,7 +1501,7 @@ cd packages/gi-agent
 
 # ① 发现面体检：内容探针命中集合 ↔ 人工台账是否一致（含成本/正确性两条闸）
 node scripts/plan-tree-viewer/build-manifest.mjs        # 重建索引；注意开头那行「发现数据集 N 个（…）」
-node scripts/plan-tree-viewer/smoke.mjs                 # 501 项，含发现面与身份轴不变量
+node scripts/plan-tree-viewer/smoke.mjs                 # 507 项，含发现面与身份轴不变量
 
 # ② 浏览器面（几何与行为；走服务、读的是 _viewer/ 里的副本）
 node scripts/plan-tree-viewer/check-layout.mjs

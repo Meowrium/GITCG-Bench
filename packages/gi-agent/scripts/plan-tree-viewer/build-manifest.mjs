@@ -555,7 +555,7 @@ export function isPlanDoc(doc) {
  * 新增旁档时必须加进这张表：否则一旦它也带 planId+version+opening+rules，
  * `isPlanDoc` 就会把它误收成一棵「树」。
  */
-const SIDECAR_SUFFIX_RE = /\.(harness|reflection|replay-report|anchor-assertions|anchor|mesh-skeleton|alternates|candidate-review|prompt|transcript)\.(json|txt|jsonl)$/
+const SIDECAR_SUFFIX_RE = /\.(harness|reflection|replay-report|anchor-assertions|anchor|mesh-skeleton|script-skeleton|alternates|candidate-review|route-compare|prompt|transcript|reasoning)\.(json|txt|jsonl)$/
 const ARCHIVE_COPY_RE = /\.fbfix\.json$/
 /**
  * `plan:batch` run 归档里的**树本体**：`battles|batches/<批>/…/plan.side<N>.json`。
@@ -566,7 +566,7 @@ const ARCHIVE_COPY_RE = /\.fbfix\.json$/
  *     如 `offpolicy-reflect-probe-20261011/arena-gen3/runs/<对>/`）必须按名剔掉，
  *     否则每局归档都会被当成一棵「新树」重复索引（同一棵树按 run 目录出现多次）。
  */
-const PLAN_SIDE_RE = /^plan\.side\d+\.json$/
+const PLAN_SIDE_RE = /^plan\.side\d+(?:\.[^.]+)?\.json$/
 
 /**
  * 文件名 → `{ layer, label, gen }`（plans 布局用；容忍各轮实验的命名漂移）。
@@ -631,6 +631,20 @@ function summarize(plan) {
     }
   }
   const pred = plan.predictions ?? {}
+  const hpCount = (hp) =>
+    hp && typeof hp === "object"
+      ? (Array.isArray(hp.protect) ? hp.protect.length : 0) +
+        (Array.isArray(hp.preferDiscard) ? hp.preferDiscard.length : 0) +
+        (Array.isArray(hp.latePlayMaxRound) ? hp.latePlayMaxRound.length : 0)
+      : 0
+  const handPolicyEntries = hpCount(plan.handPolicy) + intents.reduce((n, i) => n + hpCount(i?.handPolicy), 0)
+  const stageCounts = { opening: 0, convert: 0, close: 0, unlabeled: 0 }
+  for (const i of intents) {
+    if (i?.phaseClass === "opening" || i?.phaseClass === "convert" || i?.phaseClass === "close") stageCounts[i.phaseClass]++
+    else stageCounts.unlabeled++
+  }
+  const hasStageClasses = stageCounts.opening + stageCounts.convert + stageCounts.close > 0
+  const ls = plan.localSearch && typeof plan.localSearch === "object" ? plan.localSearch : null
   return {
     planId: plan.planId ?? null,
     parentPlanId: plan.parentPlanId ?? null,
@@ -673,7 +687,28 @@ function summarize(plan) {
       budgetEntries: Array.isArray(plan?.budget?.perTurn) ? plan.budget.perTurn.length : 0,
       // scoreWeights：声明了 `then.scoreWeights` 的规则条数（L1-3/5 K1b 加权 tie-break）
       scoreWeights: allRules.filter((r) => r?.then?.scoreWeights != null).length,
+      // ── V4 表达力 / 局部搜索计数 ──
+      defeatChooseActive: Array.isArray(plan.onDefeatChooseActive) ? plan.onDefeatChooseActive.length : 0,
+      rerollBuckets: (Array.isArray(opening.reroll) ? opening.reroll : []).filter((r) => Array.isArray(r?.buckets) && r.buckets.length > 0).length,
+      handPolicyEntries,
+      phaseClassIntents: stageCounts.opening + stageCounts.convert + stageCounts.close,
+      earlyEndIntents: intents.filter((i) => i?.allowEarlyEndForInitiative === true).length,
+      localSearchEnabled: ls?.enabled === true ? 1 : 0,
     },
+    ...(hasStageClasses ? { v4StageCoverage: stageCounts } : {}),
+    ...(ls
+      ? {
+          localSearch: {
+            enabled: Boolean(ls.enabled),
+            triggers: Array.isArray(ls.triggers) ? ls.triggers : [],
+            maxDepth: ls.maxDepth ?? null,
+            beamWidth: ls.beamWidth ?? null,
+            maxNodes: ls.maxNodes ?? null,
+            overrideMargin: ls.overrideMargin ?? null,
+            includeOpponentReply: Boolean(ls.includeOpponentReply),
+          },
+        }
+      : {}),
     actionMix,
     fieldTally,
     fallback: plan.fallback?.policy ?? null,
@@ -774,9 +809,50 @@ export const ARM_ORDER = ["base", "baseline", "off", "on", "onflag", "oncons", "
 export const LAYOUT_PROBES = [
   { dir: "portfolios", layout: "portfolios" },
   { dir: "plans", layout: "plans" },
+  { dir: "out", layout: "v3" },
   { dir: "battles", layout: "battles" },
   { dir: "batches", layout: "battles" },
 ]
+
+/** 判定单个目录是否为完整的演化臂目录（V3 / V4 单线或种群） */
+function isV3ArmDir(d) {
+  return (
+    existsSync(join(d, "training-summary.json")) &&
+    (existsSync(join(d, "g0", "proposal")) || existsSync(join(d, "author", "plans")))
+  )
+}
+
+/**
+ * O(1) 判定一个目录是否为 V3 / V3-Me / V4 演化管线实验根（多臂对照、单臂运行或直挂臂目录）。
+ * 只检查顶层标记文件与一层子目录，绝不做深递归（供 build-manifest 与 serve 共用）。
+ */
+export function isV3EvolutionRoot(dir) {
+  const outDir = join(dir, "out")
+  if (existsSync(outDir)) {
+    const hasArmMarkers = (d) =>
+      existsSync(join(d, "training-summary.json")) ||
+      existsSync(join(d, "author", "plans")) ||
+      existsSync(join(d, "g0", "proposal")) ||
+      existsSync(join(d, "inputs", "manifest.json"))
+    if (existsSync(join(dir, "comparison.json"))) {
+      for (const e of listDir(outDir)) {
+        if (e.isDirectory() && hasArmMarkers(join(outDir, e.name))) return true
+      }
+    }
+    if (
+      existsSync(join(outDir, "training-summary.json")) &&
+      (existsSync(join(outDir, "author", "plans")) || existsSync(join(outDir, "g0", "proposal")))
+    ) {
+      return true
+    }
+  }
+  // V4 直挂臂目录形态（无 out/ 中间层，臂目录直接位于数据集根下）
+  for (const e of listDir(dir)) {
+    if (!e.isDirectory() || e.name.startsWith("_")) continue
+    if (isV3ArmDir(join(dir, e.name))) return true
+  }
+  return false
+}
 
 /**
  * 命名布局探针：目录里出现哪个布局子目录 ⇒ 哪种布局（**只认命名形态**，判据不变）。
@@ -787,6 +863,10 @@ export const LAYOUT_PROBES = [
  */
 export function probeNamedLayout(dir) {
   for (const p of LAYOUT_PROBES) {
+    if (p.layout === "v3") {
+      if (isV3EvolutionRoot(dir)) return "v3"
+      continue
+    }
     if (!existsSync(join(dir, p.dir))) continue
     // battles/batches 得真有 run 目录才算（空壳不算数据集）
     if (p.layout === "battles" && battleRunDirs(dir).length === 0) continue
@@ -919,10 +999,33 @@ function hasNestedExperimentRoot(dir) {
 }
 
 /**
+ * 根锚 run 目录探针：**没有** `battles/` / `batches/` 命名根时，run 目录直接挂在数据集
+ * 根下一层（`<手臂>/plan.side*.json`）。
+ *
+ * 现场（2026-11）：`run-plan-mixed-batch.ts` 的产物是
+ * `output/mixed-batch-…/arm-<hex>/{plan.side0.json,summary.json,game-*}`。
+ * 它既没有命名布局目录，内容探针又因名字闸（`plan.side*.json` 属 run 归档、不当树）不命中，
+ * 于是整个数据集在侧栏里**不存在**。这一类按 **battles** 布局收（树 = run 目录里的
+ * plan.side），不当裸树 plans —— run 归档的语义必须走 battles 扫描器，否则同一棵树会按
+ * 对局出现几十次。
+ *
+ * 只看根下一层：再深就不是「数据集自己的 run 目录」，而是某个子实验的中间产物。
+ */
+function rootRunProbe(dir) {
+  for (const e of listDir(dir)) {
+    if (!e.isDirectory() || e.name.startsWith("_") || e.name.startsWith("game-")) continue
+    if (BATTLE_ROOT_SKIP.has(e.name)) continue
+    if (listDir(join(dir, e.name)).some((f) => f.isFile() && /^plan\.side\d+\.json$/.test(f.name))) return true
+  }
+  return false
+}
+
+/**
  * 三态解析一个候选数据集目录。返回
  * `{ id, kind: "indexed"|"excluded"|"unindexed", layout, plansRoot, source, why }`。
- * `source` ∈ `named`（命名布局）/ `content`（内容探针）；`plansRoot` 是相对数据集目录的
- * plans 根（命名形态恒 `"plans"`，内容探针形态恒 `"."` = 数据集目录本身）。
+ * `source` ∈ `named`（命名布局）/ `content`（内容探针）/ `roots`（根锚 run 目录，
+ * 2026-11 的 `arm-<hex>/plan.side*.json` 形态）；`plansRoot` 是相对数据集目录的
+ * plans 根（命名形态与根锚形态恒 `"plans"`，内容探针形态恒 `"."` = 数据集目录本身）。
  */
 export function resolveDiscovery(id, { root = OUTPUT_DIR, config = loadDatasetsConfig() } = {}) {
   const dir = join(root, id)
@@ -936,7 +1039,12 @@ export function resolveDiscovery(id, { root = OUTPUT_DIR, config = loadDatasetsC
   if (contentProbePlanDoc(dir)) {
     return { id, kind: "indexed", layout: "plans", plansRoot: ".", source: "content", why: "" }
   }
-  return { id, kind: "unindexed", layout: null, plansRoot: null, source: null, why: "命名探针与内容探针都未命中" }
+  // ⑤ 根锚 run 目录（2026-11 新形态：`arm-<hex>/plan.side*.json` 直接挂在数据集根下）。
+  // 判据排在内容探针之后：裸树 plans 优先，`plan.side*.json` 只在没有裸树时当 battles 收。
+  if (rootRunProbe(dir)) {
+    return { id, kind: "indexed", layout: "battles", plansRoot: "plans", source: "roots", why: "" }
+  }
+  return { id, kind: "unindexed", layout: null, plansRoot: null, source: null, why: "命名探针、内容探针与根锚 run 目录都未命中" }
 }
 
 /**
@@ -1079,12 +1187,12 @@ function battleRoots(datasetDir, { all = false } = {}) {
   return [...named, ...extra]
 }
 
-/** 目录里（≤3 层）是否存在含 plan.side*.json 的 run 目录；命中即剪枝 */
-function hasRunDir(dir, maxDepth = 3, depth = 0) {
+/** 目录里（≤4 层）是否存在含 plan.side*.json 的 run 目录；命中即剪枝（跳过 game-*） */
+function hasRunDir(dir, maxDepth = 4, depth = 0) {
   if (depth > maxDepth) return false
   const entries = listDir(dir)
   if (entries.some((e) => e.isFile() && /^plan\.side\d+\.json$/.test(e.name))) return true
-  return entries.some((e) => e.isDirectory() && hasRunDir(join(dir, e.name), maxDepth, depth + 1))
+  return entries.some((e) => e.isDirectory() && !e.name.startsWith("game-") && hasRunDir(join(dir, e.name), maxDepth, depth + 1))
 }
 
 /**
@@ -1100,8 +1208,98 @@ function hasRunDir(dir, maxDepth = 3, depth = 0) {
  * 返回 `{ rel, dir, files }`；`rel` 是以 `/` 连接的分组路径，用于代际命名。
  *
  * `all: true` 时根目录另含内容发现的 arena/tournament 一类（见 battleRoots）。
+ * `rootItself: true` 时把**数据集目录本身**也当 run 归档根（2026-11 根锚形态：
+ * `mixed-batch-…/arm-<hex>/plan.side*.json`，没有 `battles/` 命名根）。只由
+ * `scanBattles` 在 `rootRunProbe` 命中时打开——不要默认开：`all` 的额外根与
+ * 「数据集根」叠在一起会把 `measure/` 一类证据目录里的 run 也当树。
  */
-export function battleRunDirs(datasetDir, maxDepth = 5, { all = false } = {}) {
+/**
+ * V3 / V3-Me 演化管线的实战 run 目录扫描（O(臂数×轮数) 定向扫描，不盲爬整棵目录树）。
+ *
+ * 收集：
+ * - 单线臂：`out[/<arm>]/r* /{evidence,parent,child,rating}/runs/*`
+ * - 种群臂：`out[/<arm>]/g* /candidates/* /{quick,confirm,public-refs}/*` 与 `g* /rating/*`
+ * 命中 `plan.side*.json` 即剪枝（不进 `game-*`）。
+ */
+export function v3BattleRunDirs(datasetDir) {
+  const out = []
+  const outDir = join(datasetDir, "out")
+  const hasOut =
+    existsSync(outDir) &&
+    (existsSync(join(datasetDir, "comparison.json")) ||
+      (existsSync(join(outDir, "training-summary.json")) &&
+        (existsSync(join(outDir, "author", "plans")) || existsSync(join(outDir, "g0", "proposal")))))
+  const armContainer = hasOut ? outDir : datasetDir
+
+  const collectRun = (dir, rel) => {
+    const entries = listDir(dir)
+    const files = entries.filter((f) => f.isFile() && /^plan\.side\d+\.json$/.test(f.name)).map((f) => f.name)
+    if (files.length) {
+      out.push({ rel, dir, files: files.sort() })
+      return true
+    }
+    return false
+  }
+
+  const scanArmRuns = (armDir, armPrefix) => {
+    for (const e of listDir(armDir)) {
+      if (!e.isDirectory()) continue
+      // 单线臂：r0/r1...
+      if (/^r\d+$/.test(e.name)) {
+        for (const sub of ["evidence", "parent", "child", "rating"]) {
+          const runsDir = join(armDir, e.name, sub, "runs")
+          if (!existsSync(runsDir)) continue
+          for (const opp of listDir(runsDir)) {
+            if (!opp.isDirectory()) continue
+            const rel = `${armPrefix}${e.name}/${sub}/${opp.name}`
+            collectRun(join(runsDir, opp.name), rel)
+          }
+        }
+      }
+      // 种群臂：g0/g1...
+      if (/^g\d+$/.test(e.name)) {
+        const candsDir = join(armDir, e.name, "candidates")
+        for (const cand of listDir(candsDir)) {
+          if (!cand.isDirectory()) continue
+          for (const phase of ["quick", "confirm", "public-refs"]) {
+            const pDir = join(candsDir, cand.name, phase)
+            if (!existsSync(pDir)) continue
+            for (const opp of listDir(pDir)) {
+              if (!opp.isDirectory()) continue
+              const rel = `${armPrefix}${e.name}/cand-${cand.name.slice(0, 8)}/${phase}/${opp.name}`
+              collectRun(join(pDir, opp.name), rel)
+            }
+          }
+        }
+        const ratingDir = join(armDir, e.name, "rating")
+        for (const opp of listDir(ratingDir)) {
+          if (!opp.isDirectory()) continue
+          const rel = `${armPrefix}${e.name}/rating/${opp.name}`
+          collectRun(join(ratingDir, opp.name), rel)
+        }
+      }
+    }
+  }
+
+  if (hasOut && existsSync(join(datasetDir, "comparison.json"))) {
+    for (const e of listDir(outDir)) {
+      if (!e.isDirectory()) continue
+      scanArmRuns(join(outDir, e.name), `${e.name}/`)
+    }
+  } else if (hasOut) {
+    scanArmRuns(outDir, "")
+  } else {
+    for (const e of listDir(armContainer)) {
+      if (!e.isDirectory() || e.name.startsWith("_")) continue
+      const d = join(armContainer, e.name)
+      if (isV3ArmDir(d)) scanArmRuns(d, `${e.name}/`)
+    }
+  }
+  return out.sort((a, b) => a.rel.localeCompare(b.rel))
+}
+
+export function battleRunDirs(datasetDir, maxDepth = 5, { all = false, rootItself = false } = {}) {
+  if (all && isV3EvolutionRoot(datasetDir)) return v3BattleRunDirs(datasetDir)
   const out = []
   const walk = (dir, rel, depth) => {
     if (depth > maxDepth) return
@@ -1120,6 +1318,7 @@ export function battleRunDirs(datasetDir, maxDepth = 5, { all = false } = {}) {
     }
   }
   for (const bdir of battleRoots(datasetDir, { all })) walk(bdir, "", 0)
+  if (rootItself && !battleRoots(datasetDir, { all }).includes(datasetDir)) walk(datasetDir, "", 0)
   return out.sort((a, b) => a.rel.localeCompare(b.rel))
 }
 
@@ -1177,6 +1376,31 @@ export function parseArm(pairName, side) {
   return { arm: arm ?? null, deck: left.deck, seed: left.seed }
 }
 
+/**
+ * 新迭代（2026-11）的单层手臂命名：**目录名本身就是手臂标签**，不是 token 组合。
+ *
+ *   e / v                      frozen rerun（`run-plan-batch` 的 batches/<arm>/：experiment / verify）
+ *   arm-<hex>                  mixed-batch（`run-plan-mixed-batch` 的 arm-<hash>）
+ *   arm-<NN>-<slug>            rule-ablation（`run-plan-rule-ablation` 的 arm-01-abl-liben-322008）
+ *
+ * `parseArm` 对它们返回 null 是**正确**的（既有词表不猜新名字）；但这里放下一个**有界**
+ * 白名单：只有目录名命中这三种形态时才直取，其余未知命名仍按原判据跳过并计入 `skipped`。
+ * 这样既让新产物进侧栏，又不会把 `weird-name-here` 一类垃圾目录变成树。
+ */
+const NEW_ITERATION_ARM_RE = /^arm-[0-9a-z][0-9a-z-]*$/
+const NEW_ITERATION_ARM_NAMES = new Set(["e", "v"])
+
+/** 是否为「目录名本身就是手臂标签」的新形态命名（见上）。导出供 smoke 归类断言复用。 */
+export function isNewIterationArmLabel(name) {
+  const s = String(name ?? "")
+  return NEW_ITERATION_ARM_NAMES.has(s) || NEW_ITERATION_ARM_RE.test(s)
+}
+
+function newIterationArm(pairName) {
+  if (isNewIterationArmLabel(pairName)) return { arm: pairName, deck: null, seed: null }
+  return null
+}
+
 /** 代际排序名次：先按数据集给定的 genOrder，再退回 rN 数值 / 字典序 */
 function genRankOf(order, gen) {
   const at = (order ?? []).indexOf(gen)
@@ -1185,12 +1409,30 @@ function genRankOf(order, gen) {
 }
 
 /** 数据集内的代际顺序表：portfolios = r0..rN；battles = ARM_ORDER ∪ 实际出现的未知手臂 */
+/** V3 代际标签排序键：`r0..rN`、`g0·c0..`、`g1·ne0..`、`g3·me0`、`g3·pub` */
+export function v3GenRank(gen) {
+  const s = String(gen ?? "")
+  const rm = /^r(\d+)$/.exec(s)
+  if (rm) return Number(rm[1])
+  const gm = /^g(\d+)·(c|ne|me|pub)(\d*)(r\d*)?$/.exec(s)
+  if (gm) {
+    const g = Number(gm[1])
+    const kind = { c: 0, ne: 1, me: 2, pub: 3 }[gm[2]] ?? 9
+    const idx = gm[3] ? Number(gm[3]) : 0
+    return 10000 + g * 1000 + kind * 100 + idx
+  }
+  return 999999
+}
+
 function buildGenOrder(layout, gens) {
   const set = [...new Set(gens)]
   if (layout === "battles") {
     const known = ARM_ORDER.filter((a) => set.includes(a))
     const unknown = set.filter((g) => !ARM_ORDER.includes(g)).sort()
     return [...known, ...unknown]
+  }
+  if (layout === "v3") {
+    return set.sort((a, b) => v3GenRank(a) - v3GenRank(b) || String(a).localeCompare(String(b)))
   }
   return set.sort((a, b) => (Number(String(a).replace(/^r/, "")) || 0) - (Number(String(b).replace(/^r/, "")) || 0))
 }
@@ -1235,7 +1477,14 @@ function scanBattles(rootName) {
   const plansByCtx = new Map()
   let skipped = 0
 
-  for (const run of battleRunDirs(datasetDir)) {
+  // 根锚形态（2026-11）：run 目录直接挂在数据集根下一层，没有 `battles/` 命名根。
+  // 只在**完全没有命名战斗根**时启用：已有 `batches/` 的数据集（如
+  // l1-integration-battles-20261010）根下还有 `fix4-seatpairs/` 这类零散 run，
+  // 把数据集根也当归档根会把它们连同 `round2/batches/r1` 一类嵌套层次一起收成树，
+  // 产生 `batches/r1` 这种读不出含义的代际标签。命名根存在时行为与旧版逐字节一致。
+  const hasNamedBattleRoot = battleRoots(datasetDir).length > 0
+  const rootItself = !hasNamedBattleRoot && rootRunProbe(datasetDir)
+  for (const run of battleRunDirs(datasetDir, 5, { rootItself })) {
     const pairName = run.rel
     const pairDir = run.dir
     // 新版把 run 目录再套一层分组：battles/<分组>/<手臂>/plan.sideN.json。
@@ -1249,7 +1498,9 @@ function scanBattles(rootName) {
       const side = Number(m[1])
       const plan = tryReadJson(join(pairDir, fname))
       if (!isPlanDoc(plan)) continue
-      const parsed = nested ? { arm: armFromPath, deck: null, seed: null } : parseArm(pairName, side)
+      const parsedBase = nested ? { arm: armFromPath, deck: null, seed: null } : parseArm(pairName, side)
+      // `parseArm` 只认既有 token 词表；新迭代的手臂名不是 token 组合，按目录名直取。
+      const parsed = parsedBase.arm ? parsedBase : newIterationArm(pairName, side) ?? parsedBase
       if (!parsed.arm) {
         skipped++
         continue
@@ -1420,13 +1671,15 @@ export function scanPlans(rootName, plansRoot = "plans") {
       // 模型轴 = **本代产出模型**（旁档 `harness.model` 优先）——理由与覆盖度见 readHarnessModel()
       const model = readHarnessModel(p) ?? authorModel
       const relDirRaw = relative(plansDir, dir).split(sep).join("/")
-      // `gen<N>` 尾目录**只承载代际**，不算单元层次：否则 `loop/<模型>/gen1|gen2|gen3` 会
-      // 被当成三个单元，`plansByCtx` 的代际分组直接失效（「代」下拉只有一项、⓪ 变更面板
-      // 整块缺席）。文件名自带 `r<N>` 时以文件名为准（既有口径不变），仅在文件名没说
-      // （`parsePlanName` 的缺省 `r0`）时才用目录名补。
-      const dirGen = /(?:^|\/)gen(\d+)$/.exec(relDirRaw)
+      // `gen<N>` 或嵌套 `/r<N>` 尾目录**只承载代际**，不算单元层次：
+      // 否则 `loop/<模型>/gen1..3` 与 `decks/<deck>/<arm>/r0..r4/plan.json` 会被拆成多个单元，
+      // `plansByCtx` 的代际分组直接失效（「代」下拉只有一项、⓪ 变更面板整块缺席）。
+      // 注意 `/r(\d+)$` 必须带前导斜杠，避免把顶层 `r0/` 目录折叠掉。
+      // 文件名自带 `r<N>` 时以文件名为准（既有口径不变），仅在文件名没说时才用目录名补。
+      const dirGen = /(?:^|\/)gen(\d+)$|\/r(\d+)$/.exec(relDirRaw)
+      const dirGenNum = dirGen ? (dirGen[1] ?? dirGen[2]) : null
       const relDir = dirGen ? relDirRaw.slice(0, dirGen.index) : relDirRaw
-      const gen = named.genExplicit ? named.gen : dirGen ? `r${dirGen[1]}` : named.gen
+      const gen = named.genExplicit ? named.gen : dirGenNum != null ? `r${dirGenNum}` : named.gen
       const unit = relDir === "" ? "(root)" : relDir
       const version = summary.gameVersion ?? "v0"
 
@@ -1742,6 +1995,7 @@ function attachReadings(ds) {
 /** 按布局分派扫描器；`plansRoot` 由发现层给出（`"plans"` 常规 / `"."` 内容探针形态） */
 function scanDataset(rootName, layout, plansRoot = "plans") {
   if (layout === "portfolios") return scanPortfolios(rootName)
+  if (layout === "v3") return scanV3(rootName)
   if (layout === "plans") {
     const ds = scanPlans(rootName, plansRoot)
     // plans 根存在但没有一棵合规的树 → 退回 battles 归档（绝不静默丢数据集）
@@ -1750,6 +2004,1066 @@ function scanDataset(rootName, layout, plansRoot = "plans") {
   }
   if (layout === "battles") return scanBattles(rootName)
   return null
+}
+
+// ── V3 / V3-Me 演化管线扫描器 ──────────────────────────────────────────────
+
+function compactRouteCompare(rc) {
+  if (!rc || typeof rc !== "object") return null
+  const sub = rc.submission ?? null
+  const compactAxis = (ax) =>
+    ax
+      ? {
+          id: ax.id ?? null,
+          keyCard: ax.keyCard ?? null,
+          keyCardSource: ax.keyCardSource ?? null,
+          actions: Array.isArray(ax.actions) ? ax.actions.map((a) => ({ kind: a.kind, defId: a.defId, skillOwnerDefId: a.skillOwnerDefId ?? null })) : [],
+          r1Dice: ax.r1Dice ? { start: ax.r1Dice.start ?? null, totalSpent: ax.r1Dice.totalSpent ?? null, end: ax.r1Dice.end ?? null } : null,
+          r1EndEnergy: Array.isArray(ax.r1EndEnergy) ? ax.r1EndEnergy : [],
+          rationale: ax.rationale ?? null,
+          tradeoff: ax.tradeoff ?? null,
+          signature: ax.signature ?? null,
+        }
+      : null
+  return {
+    version: rc.version ?? null,
+    mode: rc.mode ?? null,
+    contract: rc.contract ?? null,
+    skeletonPolicy: rc.skeletonPolicy ?? null,
+    status: rc.status ?? null,
+    accepted: rc.accepted ?? null,
+    submittedAtTurn: rc.submittedAtTurn ?? null,
+    sharedPrefix: Array.isArray(sub?.sharedPrefix) ? sub.sharedPrefix.map((a) => ({ kind: a.kind, defId: a.defId })) : [],
+    mainAxis: compactAxis(sub?.mainAxis),
+    branches: Array.isArray(sub?.branches) ? sub.branches.map(compactAxis).filter(Boolean) : [],
+    opener: rc.opener
+      ? {
+          mainAxis: rc.opener.mainAxis ?? null,
+          finalFirstCharacter: rc.opener.finalFirstCharacter ?? null,
+          equivalence: rc.opener.equivalence ?? null,
+          reason: rc.opener.reason ?? null,
+        }
+      : null,
+  }
+}
+
+function compactHarnessMeta(h) {
+  if (!h || typeof h !== "object") return null
+  const sb = h.sandbox
+  return {
+    label: h.label ?? null,
+    model: h.model ?? null,
+    turns: h.turns ?? null,
+    terminatedBy: h.terminatedBy ?? null,
+    drafts: h.drafts ?? null,
+    patches: h.patches ?? null,
+    finalAttempts: h.finalAttempts ?? null,
+    protocolErrors: h.protocolErrors ?? 0,
+    salvaged: h.salvaged ?? 0,
+    tokens: h.tokens
+      ? {
+          prompt: h.tokens.prompt ?? 0,
+          completion: h.tokens.completion ?? 0,
+          reasoning: h.tokens.reasoning ?? 0,
+          cached: h.tokens.cached ?? 0,
+        }
+      : null,
+    wallMs: h.wallMs ?? null,
+    lintObservations: h.counters?.lintObservations ?? null,
+    sandbox: sb
+      ? {
+          corMax: sb.corMax ?? null,
+          callsAccepted: sb.callsAccepted ?? 0,
+          callsRejected: sb.callsRejected ?? 0,
+          corGranted: sb.corGranted ?? 0,
+          records: (sb.records ?? []).map((r) => ({
+            seq: r.seq ?? null,
+            turn: r.turn ?? null,
+            tool: r.tool ?? null,
+            accepted: r.accepted === true,
+            code: r.code ?? null,
+            requestedSteps: r.requestedSteps ?? null,
+            reportedSteps: r.reportedSteps ?? null,
+            firstFailureIndex: r.firstFailureIndex ?? null,
+            wallMs: r.wallMs ?? null,
+            detailRedacted: r.detailRedacted ?? null,
+            steps: Array.isArray(r.steps) ? r.steps.map((s) => ({ index: s.index, ok: s.ok === true, code: s.code ?? null })) : [],
+          })),
+        }
+      : null,
+    admissible: h.admissible ?? null,
+  }
+}
+
+function compactGateDoc(g) {
+  if (!g || typeof g !== "object") return null
+  return {
+    round: g.round ?? null,
+    mode: g.path?.mode ?? null,
+    reasons: Array.isArray(g.path?.reasons) ? g.path.reasons : [],
+    decision: g.gate?.decision ?? null,
+    guard: g.gate?.guard ?? null,
+    reason: g.gate?.reason ?? null,
+    parentBehaviorId: g.parent?.behaviorId ?? null,
+    childBehaviorId: g.child?.behaviorId ?? null,
+    pools: (g.gate?.pools ?? []).map((p) => ({
+      label: p.label ?? null,
+      kind: p.kind ?? null,
+      n: p.n ?? null,
+      meanDiffPp: p.reading?.meanDiffPp ?? null,
+      equivDeltaWrPp: p.reading?.equivDeltaWrPp ?? null,
+      ci: p.reading?.ci ? [p.reading.ci.lower, p.reading.ci.upper] : null,
+      verdict: p.judgement?.verdict ?? null,
+      regressed: Boolean(p.regressed),
+    })),
+  }
+}
+
+function compactLedgerSummary(ledger) {
+  if (!ledger || typeof ledger !== "object") return null
+  const c = ledger.spent ?? ledger.totals ?? ledger
+  const caps = ledger.caps ?? null
+  return {
+    calls: c?.calls ?? ledger.callsSettled ?? null,
+    games: c?.games ?? ledger.gamesSettled ?? null,
+    tokens: c?.tokens ?? ledger.tokensSettled ?? null,
+    cny: c?.cny ?? ledger.cnySpent ?? null,
+    caps,
+  }
+}
+
+function readCandidateNoteText(dir) {
+  for (const fname of ["population.author.json", "population.operator.json", "population.mutation.json", "population.singles.json"]) {
+    const p = join(dir, fname)
+    const doc = tryReadJson(p)
+    if (doc && typeof doc === "object") {
+      return {
+        file: fname,
+        planId: doc.planId ?? null,
+        behaviorId: doc.behaviorId ?? null,
+        summary: doc.summary ?? null,
+        mutationSummary: doc.mutationSummary ?? null,
+        mechanism: doc.mechanism ?? null,
+        model: doc.model ?? null,
+      }
+    }
+  }
+  const thoughtPath = join(dir, "thought.md")
+  if (existsSync(thoughtPath)) {
+    try {
+      return { file: "thought.md", summary: readFileSync(thoughtPath, "utf-8").trim(), mutationSummary: null, mechanism: null }
+    } catch {
+      /* 忽略 */
+    }
+  }
+  return null
+}
+
+function findPlanLeafDirs(dir, depth = 0, out = []) {
+  if (depth > 4 || !existsSync(dir)) return out
+  const plansDir = join(dir, "plans")
+  if (existsSync(plansDir)) {
+    out.push(dir)
+    return out
+  }
+  for (const e of listDir(dir)) {
+    if (e.isDirectory() && !e.name.startsWith("_")) findPlanLeafDirs(join(dir, e.name), depth + 1, out)
+  }
+  return out
+}
+
+function readPortfolioGeneralId(dir) {
+  for (const e of listDir(dir)) {
+    if (!e.isFile() || !/^portfolio(\.[^.]+)?\.json$/.test(e.name)) continue
+    const doc = tryReadJson(join(dir, e.name))
+    if (doc?.lineage?.generalId) return { portfolioFile: join(dir, e.name), generalId: doc.lineage.generalId, singles: doc.lineage.singles ?? {} }
+  }
+  return null
+}
+
+/** 扫描 V3 / V3-Me / V4 实验目录（多臂对照、单臂运行或直挂臂目录），输出标准 manifest dataset + dataset.v3 */
+export function scanV3(rootName) {
+  const datasetDir = join(OUTPUT_DIR, rootName)
+  const outDir = join(datasetDir, "out")
+
+  const comparison = tryReadJson(join(datasetDir, "comparison.json"))
+  const resultSummary = tryReadJson(join(datasetDir, "result-summary.json"))
+  const authorization = tryReadJson(join(datasetDir, "authorization.json"))
+  const metricSet = tryReadJson(join(datasetDir, "metric-set.json"))
+  const postfreeze = tryReadJson(join(datasetDir, "analysis", "postfreeze-trajectory.json"))
+  const finalAnalysis = tryReadJson(join(datasetDir, "analysis", "final-analysis.json"))
+
+  const hasOut =
+    existsSync(outDir) &&
+    (comparison
+      ? listDir(outDir).some(
+          (e) =>
+            e.isDirectory() &&
+            (existsSync(join(outDir, e.name, "training-summary.json")) ||
+              existsSync(join(outDir, e.name, "author")) ||
+              existsSync(join(outDir, e.name, "g0")) ||
+              existsSync(join(outDir, e.name, "inputs"))),
+        )
+      : existsSync(join(outDir, "training-summary.json")) &&
+        (existsSync(join(outDir, "author", "plans")) || existsSync(join(outDir, "g0", "proposal"))))
+
+  const armEntries = []
+  if (hasOut && comparison) {
+    const order = (resultSummary?.arms ?? []).map((a) => a.arm)
+    const dirs = listDir(outDir).filter((e) => e.isDirectory()).map((e) => e.name)
+    dirs.sort((a, b) => {
+      const ia = order.indexOf(a)
+      const ib = order.indexOf(b)
+      if (ia >= 0 && ib >= 0) return ia - ib
+      if (ia >= 0) return -1
+      if (ib >= 0) return 1
+      return a.localeCompare(b)
+    })
+    for (const armName of dirs) {
+      const d = join(outDir, armName)
+      if (
+        existsSync(join(d, "training-summary.json")) ||
+        existsSync(join(d, "author")) ||
+        existsSync(join(d, "g0")) ||
+        existsSync(join(d, "inputs"))
+      ) {
+        armEntries.push({ armName, dir: d })
+      }
+    }
+  } else if (hasOut) {
+    const inputsM = tryReadJson(join(outDir, "inputs", "manifest.json"))
+    const armName = inputsM?.arm ?? inputsM?.runId ?? "v3"
+    armEntries.push({ armName, dir: outDir })
+  } else {
+    const directDirs = listDir(datasetDir)
+      .filter((e) => e.isDirectory() && !e.name.startsWith("_") && isV3ArmDir(join(datasetDir, e.name)))
+      .map((e) => e.name)
+      .sort((a, b) => {
+        const av4 = /^v4\b|^v4-/i.test(a) ? 1 : 0
+        const bv4 = /^v4\b|^v4-/i.test(b) ? 1 : 0
+        return av4 - bv4 || a.localeCompare(b)
+      })
+    for (const armName of directDirs) {
+      armEntries.push({ armName, dir: join(datasetDir, armName) })
+    }
+  }
+  if (!armEntries.length) return null
+
+  const heldoutRows = postfreeze?.rows ?? resultSummary?.heldout?.rows ?? []
+  const heldoutByArmBehavior = new Map()
+  for (const row of heldoutRows) {
+    if (!row?.arm || !row?.behaviorId) continue
+    const k = `${row.arm}|${row.behaviorId}`
+    if (!heldoutByArmBehavior.has(k)) {
+      heldoutByArmBehavior.set(k, {
+        round: row.round ?? null,
+        games: row.heldout?.games ?? null,
+        wins: row.heldout?.wins ?? null,
+        losses: row.heldout?.losses ?? null,
+        draws: row.heldout?.draws ?? null,
+        winRate: row.heldout?.winRate ?? null,
+        reused: Boolean(row.reusedHeldoutObservation),
+        cumulativeGames: row.cumulativeGames ?? null,
+        cumulativeTokens: row.cumulativeTokens ?? null,
+      })
+    }
+  }
+
+  const trees = []
+  const models = new Map()
+  const gens = new Set()
+  const layersSeen = new Set()
+  const deckNames = loadDeckNames(datasetDir)
+  const unitIdx = makeUnitDeckIndex()
+  const armSummaries = []
+  const plansByCtx = new Map()
+
+  const normPathKey = (p) => (typeof p === "string" ? p.split("\\").join("/").toLowerCase() : "")
+
+  for (const { armName, dir: armDir } of armEntries) {
+    const ts = tryReadJson(join(armDir, "training-summary.json"))
+    const inputsM = tryReadJson(join(armDir, "inputs", "manifest.json"))
+    const preflight = tryReadJson(join(armDir, "inputs", "preflight.json"))
+    const ledger = tryReadJson(join(armDir, "budget", "ledger.json"))
+    const rsArm = (resultSummary?.arms ?? []).find((a) => a.arm === armName) ?? null
+    const isPop = existsSync(join(armDir, "g0")) || Array.isArray(ts?.generations)
+    const pipeline = isPop ? "population" : "single-line"
+    const toolMode = rsArm?.arm?.includes("tool") || armName.includes("tool") ? "tool" : "mental"
+    const rawAuthorModel = inputsM?.models?.author
+    const inputsAuthorModel = typeof rawAuthorModel === "string" ? rawAuthorModel : typeof rawAuthorModel?.model === "string" ? rawAuthorModel.model : null
+    const defaultModel = resultSummary?.model ?? comparison?.model ?? inputsAuthorModel ?? "unknown"
+    const runConfig = inputsM?.runConfig
+      ? {
+          schema: inputsM.runConfig.schema ?? null,
+          planFeatures: Array.isArray(inputsM.runConfig.planFeatures) ? inputsM.runConfig.planFeatures : [],
+          turnSolver: inputsM.runConfig.turnSolver ?? null,
+        }
+      : null
+
+    // 读所有 checkpoint-*.json，建 portfolio → behaviorId & rounds 映射
+    const checkpoints = []
+    const behaviorByPortfolio = new Map()
+    const checkpointRoundsByBehavior = new Map()
+    for (const f of listDir(armDir)) {
+      if (!f.isFile() || !/^checkpoint-(r|g)\d+\.json$/.test(f.name)) continue
+      const cp = tryReadJson(join(armDir, f.name))
+      if (!cp) continue
+      const round = cp.round ?? cp.generation ?? Number(f.name.replace(/\D/g, ""))
+      const portPath = cp.portfolio ?? cp.ratedPortfolio ?? cp.ratedPath ?? null
+      if (portPath && cp.behaviorId) behaviorByPortfolio.set(normPathKey(portPath), cp.behaviorId)
+      if (cp.behaviorId) {
+        if (!checkpointRoundsByBehavior.has(cp.behaviorId)) checkpointRoundsByBehavior.set(cp.behaviorId, [])
+        checkpointRoundsByBehavior.get(cp.behaviorId).push(round)
+      }
+      checkpoints.push({
+        round,
+        behaviorId: cp.behaviorId ?? null,
+        ratedHash: cp.ratedHash ?? null,
+        topologyHash: cp.topologyHash ?? null,
+        spent: cp.spent ?? null,
+      })
+    }
+    checkpoints.sort((a, b) => a.round - b.round)
+
+    const publishedBehaviorId = ts?.selected?.behaviorId ?? rsArm?.checkpoints?.at(-1)?.behaviorId ?? null
+    const armTreeByPlanId = new Map()
+    const armGeneralByBehaviorId = new Map()
+    const armTrees = []
+
+    const addV3Tree = ({ planPath, layer, label = null, gen, genNum, stageKind, slotLabel = null, behaviorId = null, harness = null, routeCompare = null, gate = null, rewrite = null, population = null }) => {
+      const plan = tryReadJson(planPath)
+      if (!isPlanDoc(plan)) return null
+      const summary = summarize(plan)
+      // V3 模型轴统一取实验声明模型（crossover 可能把 plan.author 写成 "v3-crossover"），
+      // 且不写 authorModel（与 portfolios/battles 同口径），以免同一臂被拆成多个模型组。
+      const model = harness?.model ?? defaultModel ?? plan.author ?? "unknown"
+      const version = summary.gameVersion ?? resultSummary?.gameVersion ?? "v4.0.0"
+      const deck = summary.deckCode ? decodeDeck(summary.deckCode) : null
+      const oppDeck = summary.opponentDeckCode ? decodeDeck(summary.opponentDeckCode) : null
+
+      // 如果该层已有相同 planId（例如 g3/singles/plans/general.g3s.json 复用 g1 的胜出 general），合并发布标志而非重复建树
+      const existingSame = layer === "general" ? armTreeByPlanId.get(plan.planId) : null
+      if (existingSame) {
+        existingSame.appearances.push(`${armName}/${relative(armDir, planPath).split(sep).join("/")}`)
+        existingSame.v3.isPublished = true
+        existingSame.v3.publishedAs = gen
+        if (population?.summary && !existingSame.v3.population?.summary) {
+          existingSame.v3.population = { ...(existingSame.v3.population ?? {}), summary: population.summary }
+        }
+        return existingSame
+      }
+
+      const bid = behaviorId ?? (layer === "general" ? population?.behaviorId ?? null : null)
+      const heldout = bid ? heldoutByArmBehavior.get(`${armName}|${bid}`) ?? null : null
+      const isPublished = Boolean((bid && publishedBehaviorId && bid === publishedBehaviorId) || gen.endsWith("·pub"))
+      const cpRounds = bid ? checkpointRoundsByBehavior.get(bid) ?? [] : []
+
+      const tree = {
+        key: `${rootName}|${model}|${version}|${armName}|${layer}|${label ?? ""}|${gen}|${summary.form}`,
+        dataset: rootName,
+        model,
+        version,
+        unit: armName,
+        layer,
+        label,
+        gen,
+        genNum,
+        layerLabel: null,
+        relPath: relative(OUTPUT_DIR, planPath).split(sep).join("/"),
+        planDir: relative(OUTPUT_DIR, dirname(planPath)).split(sep).join("/"),
+        form: summary.form,
+        planVersion: summary.planVersion,
+        formBase: formBaseOf(armName),
+        summary,
+        ownDeckCode: summary.deckCode,
+        opponentDeckCode: summary.opponentDeckCode ?? null,
+        opponentCharacters: oppDeck ? oppDeck.characters : null,
+        appearances: [`${armName}/${relative(armDir, planPath).split(sep).join("/")}`],
+        ownCharacters: deck ? deck.characters : null,
+        deckName: deckNames.get(summary.deckCode)?.name ?? null,
+        anchor: readAnchorSidecar(planPath),
+        v3: {
+          arm: armName,
+          armVersion: /^v4\b|^v4-/i.test(armName) ? "v4" : "v3",
+          pipeline,
+          toolMode,
+          stageKind,
+          slotLabel,
+          behaviorId: bid,
+          isCheckpoint: cpRounds.length > 0,
+          checkpointRounds: cpRounds,
+          isPublished,
+          publishedAs: isPublished && gen.endsWith("·pub") ? gen : null,
+          gate: gate ? compactGateDoc(gate) : null,
+          rewrite: rewrite ?? null,
+          routeCompare: routeCompare ? compactRouteCompare(routeCompare) : null,
+          sandbox: harness?.sandbox ?? null,
+          lintObservations: harness?.lintObservations ?? null,
+          population: population ?? null,
+          heldout,
+        },
+      }
+      trees.push(tree)
+      armTrees.push(tree)
+      if (layer === "general") {
+        armTreeByPlanId.set(plan.planId, tree)
+        if (bid) armGeneralByBehaviorId.set(bid, { tree, plan })
+      }
+      gens.add(gen)
+      layersSeen.add(layer)
+      noteUnitDeck(unitIdx, `${model}|${armName}`, `${model}|${version}|${armName}`, summary.deckCode, deck?.characters, tree.deckName)
+      if (!models.has(model)) models.set(model, { units: new Set(), trees: 0, version })
+      const m = models.get(model)
+      m.units.add(armName)
+      m.trees++
+
+      const ctxKey = `${model}|${armName}|${layer}|${label ?? ""}`
+      if (!plansByCtx.has(ctxKey)) plansByCtx.set(ctxKey, new Map())
+      plansByCtx.get(ctxKey).set(gen, plan)
+      return tree
+    }
+
+    if (pipeline === "single-line") {
+      const roundsTimeline = []
+      // r0: author/
+      const authorDir = join(armDir, "author")
+      const r0Portfolio = join(authorDir, "portfolio.r0.json")
+      const r0Bid = behaviorByPortfolio.get(normPathKey(r0Portfolio)) ?? checkpoints.find((c) => c.round === 0)?.behaviorId ?? null
+      const r0PlansDir = join(authorDir, "plans")
+      for (const f of listDir(r0PlansDir).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (!f.isFile() || !f.name.endsWith(".json")) continue
+        const parsed = parsePlanName(f.name)
+        if (!parsed) continue
+        const stageDirName = parsed.layer === "general" ? "general" : `single-${parsed.label}`
+        const stageDir = join(authorDir, "stages", stageDirName)
+        const harness = compactHarnessMeta(tryReadJson(join(stageDir, "draft.json.harness.json")))
+        const rc = tryReadJson(join(stageDir, "draft.json.route-compare.json"))
+        addV3Tree({
+          planPath: join(r0PlansDir, f.name),
+          layer: parsed.layer,
+          label: parsed.label,
+          gen: "r0",
+          genNum: 0,
+          stageKind: "author",
+          slotLabel: "r0",
+          behaviorId: parsed.layer === "general" ? r0Bid : null,
+          harness,
+          routeCompare: rc,
+        })
+      }
+      roundsTimeline.push({ round: 0, mode: "author", decision: "r0", guard: null, behaviorId: r0Bid, gen: "r0" })
+
+      // r1..rN
+      const roundDirs = listDir(armDir)
+        .filter((e) => e.isDirectory() && /^r\d+$/.test(e.name) && e.name !== "r0")
+        .map((e) => ({ name: e.name, num: Number(e.name.slice(1)) }))
+        .sort((a, b) => a.num - b.num)
+
+      for (const rd of roundDirs) {
+        const rDir = join(armDir, rd.name)
+        const propDir = join(rDir, "proposal")
+        const gateDoc = tryReadJson(join(rDir, "gate.json"))
+        const mode = gateDoc?.path?.mode ?? (existsSync(join(propDir, "rewrite.v3.summary.json")) ? "slow" : "fast")
+        const rwSummary = mode === "slow" ? tryReadJson(join(propDir, "rewrite.v3.summary.json")) : null
+        const childBid = gateDoc?.child?.behaviorId ?? null
+        const propPlansDir = join(propDir, "plans")
+        for (const f of listDir(propPlansDir).sort((a, b) => a.name.localeCompare(b.name))) {
+          if (!f.isFile() || !f.name.endsWith(".json")) continue
+          const parsed = parsePlanName(f.name)
+          if (!parsed) continue
+          const layerKey = parsed.layer === "general" ? "general" : `single:${parsed.label}`
+          const harnessPath =
+            mode === "slow"
+              ? join(propDir, `rewrite.v3.${parsed.layer === "general" ? "general" : `single.${parsed.label}`}.harness.json`)
+              : join(propDir, "reflect.harness.json")
+          const harness = compactHarnessMeta(tryReadJson(harnessPath))
+          const rwLayer = rwSummary?.layers?.find((l) => l.layer === layerKey) ?? null
+          addV3Tree({
+            planPath: join(propPlansDir, f.name),
+            layer: parsed.layer,
+            label: parsed.label,
+            gen: rd.name,
+            genNum: rd.num,
+            stageKind: mode === "slow" ? "slow-rewrite" : "fast-patch",
+            slotLabel: rd.name,
+            behaviorId: parsed.layer === "general" ? childBid : null,
+            harness,
+            gate: gateDoc,
+            rewrite: rwLayer
+              ? {
+                  oldPlanId: rwLayer.oldPlanId ?? null,
+                  newPlanId: rwLayer.newPlanId ?? null,
+                  oldRules: rwLayer.oldRules ?? null,
+                  newRules: rwLayer.newRules ?? null,
+                  turns: rwLayer.turns ?? null,
+                  replayDiff: rwLayer.replayDiff ?? null,
+                  tokens: rwLayer.tokens ?? null,
+                }
+              : null,
+          })
+        }
+        roundsTimeline.push({
+          round: rd.num,
+          mode,
+          decision: gateDoc?.gate?.decision ?? null,
+          guard: gateDoc?.gate?.guard ?? null,
+          reason: gateDoc?.gate?.reason ?? null,
+          behaviorId: childBid,
+          gen: rd.name,
+        })
+      }
+
+      armSummaries.push({
+        arm: armName,
+        armVersion: /^v4\b|^v4-/i.test(armName) ? "v4" : "v3",
+        pipeline,
+        toolMode,
+        model: defaultModel,
+        runConfig,
+        rounds: rsArm?.rounds ?? roundDirs.length,
+        gamesPerOpponent: rsArm?.gamesPerOpponentPerRound ?? inputsM?.crn?.gamesPerOpponent ?? null,
+        completedSchedule: rsArm?.completedSchedule ?? Boolean(ts?.checkpoints?.length),
+        published: rsArm?.published ?? Boolean(ts?.selected),
+        publishedBehaviorId,
+        evolutionChildrenProduced: rsArm?.evolutionChildrenProduced ?? roundDirs.length,
+        evolutionChildrenAdopted: rsArm?.evolutionChildrenAdopted ?? roundsTimeline.filter((r) => r.decision === "adopt").length,
+        evolution: rsArm?.evolution ?? null,
+        roundsTimeline,
+        checkpoints,
+        sandbox: rsArm?.sandbox ?? null,
+        budget: rsArm?.budget ?? compactLedgerSummary(ledger),
+        finalV: rsArm?.finalV ?? null,
+        heldout: resultSummary?.heldout?.details?.arms?.[armName] ?? null,
+      })
+    } else {
+      // 种群臂（V3-Me）：读 history/event-*.json 汇总 lineage / thought-summary / evaluations / error
+      const histDir = join(armDir, "history")
+      const candHist = new Map()
+      const ensureCand = (id) => {
+        if (!candHist.has(id)) {
+          candHist.set(id, {
+            behaviorId: id,
+            generation: null,
+            origin: null,
+            parentBehaviorIds: [],
+            thoughtSummary: null,
+            evaluations: [],
+            championGens: [],
+          })
+        }
+        return candHist.get(id)
+      }
+      const histErrors = []
+      const histEvents = listDir(histDir)
+        .filter((f) => f.isFile() && /^event-\d+\.json$/.test(f.name))
+        .sort((a, b) => a.name.localeCompare(b.name))
+      for (const ef of histEvents) {
+        const ev = tryReadJson(join(histDir, ef.name))
+        if (!ev) continue
+        if (ev.kind === "lineage" && ev.candidateId) {
+          const c = ensureCand(ev.candidateId)
+          c.generation = ev.generation ?? c.generation
+          c.origin = ev.origin ?? c.origin
+          c.parentBehaviorIds = Array.isArray(ev.parentBehaviorIds) ? ev.parentBehaviorIds : c.parentBehaviorIds
+        } else if (ev.kind === "thought-summary" && ev.candidateId) {
+          const c = ensureCand(ev.candidateId)
+          if (ev.summary) c.thoughtSummary = ev.summary
+        } else if (ev.kind === "evaluated" && ev.candidateId) {
+          const c = ensureCand(ev.candidateId)
+          c.evaluations.push({
+            generation: ev.generation ?? null,
+            phase: ev.phase ?? null,
+            poolId: ev.poolId ?? null,
+            score: ev.score ?? null,
+            games: ev.games ?? null,
+            metrics: ev.metrics ?? null,
+          })
+        } else if (ev.kind === "champion" && ev.candidateId) {
+          const c = ensureCand(ev.candidateId)
+          c.championGens.push({ generation: ev.generation ?? null, reason: ev.reason ?? null })
+        } else if (ev.kind === "error") {
+          histErrors.push({
+            generation: ev.generation ?? null,
+            stage: ev.stage ?? null,
+            code: ev.code ?? null,
+            candidateId: ev.candidateId ?? null,
+            message: ev.message ?? null,
+          })
+        }
+      }
+
+      const parentPoolByGen = new Map()
+      const genSummaries = []
+      for (const g of ts?.generations ?? []) {
+        const pool = Array.isArray(g.parentPool) ? g.parentPool : []
+        parentPoolByGen.set(g.generation, pool)
+        genSummaries.push({
+          generation: g.generation,
+          stage: g.stage ?? null,
+          poolId: g.poolId ?? null,
+          selectedBehaviorId: g.selected?.behaviorId ?? null,
+          parentPool: pool,
+          adopted: g.adopted ?? null,
+          guard: g.guard ?? null,
+          children: g.children ?? null,
+          spent: g.spent ?? null,
+        })
+      }
+      const inParentPoolSet = new Set([...parentPoolByGen.values()].flat())
+
+      // 建 planId -> behaviorId 反查表（从 history lineage + 路径里的 candidates 目录 / g0/g1 产物）
+      const candMetaByPlanId = new Map()
+      for (const [bid, info] of candHist) candMetaByPlanId.set(bid, info)
+
+      // 遍历 g0..gN
+      const genDirs = listDir(armDir)
+        .filter((e) => e.isDirectory() && /^g\d+$/.test(e.name))
+        .map((e) => ({ name: e.name, num: Number(e.name.slice(1)) }))
+        .sort((a, b) => a.num - b.num)
+
+      const metaInsights = []
+      const candidatesSummary = []
+      const behaviorByPlanId = new Map()
+      // 也从 g*/candidates/<behaviorId>/{quick,confirm}/*.json 读出 planId -> behaviorId
+      for (const gd of genDirs) {
+        const candsDir = join(armDir, gd.name, "candidates")
+        for (const cDir of listDir(candsDir)) {
+          if (!cDir.isDirectory()) continue
+          const bid = cDir.name
+          for (const ph of ["quick", "confirm", "public-refs"]) {
+            const pDir = join(candsDir, bid, ph)
+            if (!existsSync(pDir)) continue
+            for (const opp of listDir(pDir)) {
+              if (!opp.isDirectory()) continue
+              const sum = tryReadJson(join(pDir, opp.name, "summary.json"))
+              if (sum?.planId) {
+                behaviorByPlanId.set(sum.planId, bid)
+                break
+              }
+            }
+            if ([...behaviorByPlanId.values()].includes(bid)) break
+          }
+        }
+      }
+
+      for (const gd of genDirs) {
+        const gDir = join(armDir, gd.name)
+        const propDir = join(gDir, "proposal")
+
+        // g0: candidate-*
+        for (const slot of listDir(propDir).sort((a, b) => a.name.localeCompare(b.name))) {
+          if (!slot.isDirectory()) continue
+          const slotDir = join(propDir, slot.name)
+          if (gd.num === 0 && /^candidate-(\d+)$/.test(slot.name)) {
+            const idx = Number(slot.name.split("-")[1])
+            const plansDir = join(slotDir, "plans")
+            const note = readCandidateNoteText(slotDir)
+            const harness = compactHarnessMeta(tryReadJson(join(slotDir, "stages", "general", "draft.json.harness.json")))
+            const rc = tryReadJson(join(slotDir, "stages", "general", "draft.json.route-compare.json"))
+            for (const f of listDir(plansDir).sort((a, b) => a.name.localeCompare(b.name))) {
+              if (!f.isFile() || !f.name.endsWith(".json")) continue
+              const parsed = parsePlanName(f.name)
+              if (!parsed) continue
+              const planPath = join(plansDir, f.name)
+              const pDoc = tryReadJson(planPath)
+              const bid = (pDoc?.planId ? behaviorByPlanId.get(pDoc.planId) : null) ?? note?.behaviorId ?? null
+              const hInfo = bid ? candHist.get(bid) : null
+              const genTag = `g0·c${idx}`
+              const popInfo = {
+                generation: 0,
+                origin: "author",
+                operator: "author",
+                parentBehaviorIds: [],
+                summary: note?.summary ?? hInfo?.thoughtSummary ?? null,
+                mutationSummary: null,
+                mechanism: note?.mechanism ?? null,
+                inParentPool: Boolean(bid && inParentPoolSet.has(bid)),
+                isChampion: Boolean(hInfo?.championGens?.length),
+                championGens: hInfo?.championGens ?? [],
+                evaluations: hInfo?.evaluations ?? [],
+                correction: null,
+              }
+              const t = addV3Tree({
+                planPath,
+                layer: parsed.layer,
+                label: parsed.label,
+                gen: genTag,
+                genNum: v3GenRank(genTag),
+                stageKind: "pop-author",
+                slotLabel: slot.name,
+                behaviorId: bid,
+                harness,
+                routeCompare: rc,
+                population: popInfo,
+              })
+              if (t) {
+                candidatesSummary.push({
+                  generation: 0,
+                  gen: genTag,
+                  treeKey: t.key,
+                  behaviorId: bid,
+                  planId: t.summary.planId,
+                  origin: "author",
+                  operator: "author",
+                  parentBehaviorIds: [],
+                  inParentPool: popInfo.inParentPool,
+                  isChampion: popInfo.isChampion,
+                  isPublished: t.v3.isPublished,
+                  evaluations: popInfo.evaluations,
+                })
+              }
+            }
+          } else if (/^ne-(\d+)$/.test(slot.name)) {
+            const idx = Number(slot.name.split("-")[1])
+            const leafDirs = findPlanLeafDirs(slotDir)
+            // 同一 ne-<idx> 若有多个尝试目录（如失败初稿 + *-retry1），优先挑选已入评测或带 behaviorId 的最终目录
+            const scoredLeaves = leafDirs
+              .map((leaf) => {
+                const note = readCandidateNoteText(leaf)
+                const plansDir = join(leaf, "plans")
+                const planFiles = listDir(plansDir).filter((f) => f.isFile() && f.name.endsWith(".json"))
+                let bid = note?.behaviorId ?? null
+                if (!bid) {
+                  for (const pf of planFiles) {
+                    const pDoc = tryReadJson(join(plansDir, pf.name))
+                    if (pDoc?.planId && behaviorByPlanId.has(pDoc.planId)) {
+                      bid = behaviorByPlanId.get(pDoc.planId)
+                      break
+                    }
+                  }
+                }
+                const relLeaf = relative(slotDir, leaf).split(sep).join("/")
+                const hasEval = Boolean(bid && candHist.get(bid)?.evaluations?.length)
+                const isRetry = /retry(\d+)/.exec(relLeaf)
+                return { leaf, relLeaf, note, bid, hasEval, retryNum: isRetry ? Number(isRetry[1]) : 0 }
+              })
+              .sort((a, b) => Number(b.hasEval) - Number(a.hasEval) || Number(Boolean(b.bid)) - Number(Boolean(a.bid)) || b.retryNum - a.retryNum || b.relLeaf.localeCompare(a.relLeaf))
+            const pickedLeaves = scoredLeaves.length ? [scoredLeaves[0]] : []
+            for (const { leaf, relLeaf, note } of pickedLeaves) {
+              const isCross = relLeaf.includes("crossover")
+              const isMut = relLeaf.includes("mutate")
+              const operator = isCross ? "crossover" : isMut ? "mutate" : "ne"
+              const harness = compactHarnessMeta(tryReadJson(join(leaf, "reflect.harness.json")))
+              const corr = tryReadJson(join(leaf, "correction.json"))
+              const plansDir = join(leaf, "plans")
+              for (const f of listDir(plansDir).sort((a, b) => a.name.localeCompare(b.name))) {
+                if (!f.isFile() || !f.name.endsWith(".json")) continue
+                const parsed = parsePlanName(f.name)
+                if (!parsed) continue
+                const planPath = join(plansDir, f.name)
+                const pDoc = tryReadJson(planPath)
+                const bid = note?.behaviorId ?? (pDoc?.planId ? behaviorByPlanId.get(pDoc.planId) : null) ?? null
+                const hInfo = bid ? candHist.get(bid) : null
+                const genTag = `g${gd.num}·ne${idx}`
+                // 避免 retry 目录同 ne 槽撞车时加后缀
+                const uniqueGen = gens.has(genTag) && armTrees.some((x) => x.unit === armName && x.gen === genTag && x.layer === parsed.layer)
+                  ? `${genTag}r`
+                  : genTag
+                const popInfo = {
+                  generation: gd.num,
+                  origin: hInfo?.origin ?? operator,
+                  operator,
+                  parentBehaviorIds: hInfo?.parentBehaviorIds ?? [],
+                  summary: note?.summary ?? hInfo?.thoughtSummary ?? null,
+                  mutationSummary: note?.mutationSummary ?? null,
+                  mechanism: note?.mechanism ?? null,
+                  inParentPool: Boolean(bid && inParentPoolSet.has(bid)),
+                  isChampion: Boolean(hInfo?.championGens?.length),
+                  championGens: hInfo?.championGens ?? [],
+                  evaluations: hInfo?.evaluations ?? [],
+                  correction: corr
+                    ? {
+                        attempts: corr.attempts ?? null,
+                        repairs: corr.repairs ?? null,
+                        sandboxCalls: corr.sandboxCalls ?? 0,
+                        sandboxRefused: corr.sandboxRefused ?? 0,
+                      }
+                    : null,
+                }
+                const t = addV3Tree({
+                  planPath,
+                  layer: parsed.layer,
+                  label: parsed.label,
+                  gen: uniqueGen,
+                  genNum: v3GenRank(genTag),
+                  stageKind: operator === "crossover" ? "crossover" : "mutate",
+                  slotLabel: `${slot.name}/${relLeaf}`,
+                  behaviorId: bid,
+                  harness,
+                  population: popInfo,
+                })
+                if (t) {
+                  candidatesSummary.push({
+                    generation: gd.num,
+                    gen: uniqueGen,
+                    treeKey: t.key,
+                    behaviorId: bid,
+                    planId: t.summary.planId,
+                    origin: popInfo.origin,
+                    operator,
+                    parentBehaviorIds: popInfo.parentBehaviorIds,
+                    inParentPool: popInfo.inParentPool,
+                    isChampion: popInfo.isChampion,
+                    isPublished: t.v3.isPublished,
+                    evaluations: popInfo.evaluations,
+                  })
+                }
+              }
+            }
+          }
+        }
+
+        // ME 阶段：insight + inject
+        const meDir = join(gDir, "me")
+        if (existsSync(meDir)) {
+          const insightDir = join(meDir, "insight")
+          for (const inf of listDir(insightDir)) {
+            if (!inf.isFile() || !inf.name.endsWith(".json")) continue
+            const doc = tryReadJson(join(insightDir, inf.name))
+            if (doc && doc.schema) {
+              metaInsights.push({
+                generation: doc.generation ?? gd.num,
+                convergence: doc.convergence ?? null,
+                strongComponents: doc.strongComponents ?? [],
+                blindSpots: doc.blindSpots ?? [],
+                directions: (doc.directions ?? []).map((d) => ({
+                  id: d.id ?? null,
+                  name: d.name ?? null,
+                  rationale: d.rationale ?? null,
+                  changes: d.changes ?? [],
+                })),
+                publicSummary: doc.publicSummary ?? null,
+              })
+            }
+          }
+          const meLeafDirs = findPlanLeafDirs(meDir)
+          meLeafDirs.forEach((leaf, mIdx) => {
+            const note = readCandidateNoteText(leaf)
+            const harness = compactHarnessMeta(tryReadJson(join(leaf, "reflect.harness.json")) ?? tryReadJson(join(leaf, "rewrite.v3.general.harness.json")))
+            const plansDir = join(leaf, "plans")
+            for (const f of listDir(plansDir).sort((a, b) => a.name.localeCompare(b.name))) {
+              if (!f.isFile() || !f.name.endsWith(".json")) continue
+              const parsed = parsePlanName(f.name)
+              if (!parsed) continue
+              const planPath = join(plansDir, f.name)
+              const pDoc = tryReadJson(planPath)
+              const bid = note?.behaviorId ?? (pDoc?.planId ? behaviorByPlanId.get(pDoc.planId) : null) ?? null
+              const hInfo = bid ? candHist.get(bid) : null
+              const genTag = `g${gd.num}·me${mIdx}`
+              addV3Tree({
+                planPath,
+                layer: parsed.layer,
+                label: parsed.label,
+                gen: genTag,
+                genNum: v3GenRank(genTag),
+                stageKind: "meta-inject",
+                slotLabel: relative(meDir, leaf).split(sep).join("/"),
+                behaviorId: bid,
+                harness,
+                population: {
+                  generation: gd.num,
+                  origin: "meta-inject",
+                  operator: "meta-inject",
+                  parentBehaviorIds: hInfo?.parentBehaviorIds ?? [],
+                  summary: note?.summary ?? hInfo?.thoughtSummary ?? null,
+                  mutationSummary: null,
+                  mechanism: note?.mechanism ?? null,
+                  inParentPool: Boolean(bid && inParentPoolSet.has(bid)),
+                  isChampion: Boolean(hInfo?.championGens?.length),
+                  championGens: hInfo?.championGens ?? [],
+                  evaluations: hInfo?.evaluations ?? [],
+                  correction: null,
+                },
+              })
+            }
+          })
+        }
+
+        // Singles 刷新 / 最终发布
+        const singlesDir = join(gDir, "singles")
+        if (existsSync(singlesDir)) {
+          const sPlansDir = join(singlesDir, "plans")
+          const sNote = readCandidateNoteText(singlesDir)
+          const genTag = `g${gd.num}·pub`
+          for (const f of listDir(sPlansDir).sort((a, b) => a.name.localeCompare(b.name))) {
+            if (!f.isFile() || !f.name.endsWith(".json")) continue
+            const parsed = parsePlanName(f.name)
+            if (!parsed) continue
+            const stageDirName = parsed.layer === "general" ? "general" : `single-${parsed.label}`
+            const harness = compactHarnessMeta(tryReadJson(join(singlesDir, "stages", stageDirName, "draft.json.harness.json")))
+            const rc = tryReadJson(join(singlesDir, "stages", stageDirName, "draft.json.route-compare.json"))
+            addV3Tree({
+              planPath: join(sPlansDir, f.name),
+              layer: parsed.layer,
+              label: parsed.label,
+              gen: genTag,
+              genNum: v3GenRank(genTag),
+              stageKind: parsed.layer === "general" ? "published-general" : "singles-refresh",
+              slotLabel: "singles",
+              behaviorId: parsed.layer === "general" ? publishedBehaviorId : null,
+              harness,
+              routeCompare: rc,
+              population: {
+                generation: gd.num,
+                origin: "singles-refresh",
+                operator: "singles-refresh",
+                parentBehaviorIds: [],
+                summary: sNote?.summary ?? null,
+                mutationSummary: null,
+                mechanism: null,
+                inParentPool: true,
+                isChampion: true,
+                championGens: [],
+                evaluations: [],
+                correction: null,
+              },
+            })
+          }
+        }
+      }
+
+      // 为种群候选的 changeSummary 用实际父代重算（若找不到父代再走 genOrder 上一代）
+      armSummaries.push({
+        arm: armName,
+        armVersion: /^v4\b|^v4-/i.test(armName) ? "v4" : "v3",
+        pipeline,
+        toolMode,
+        model: defaultModel,
+        runConfig,
+        rounds: rsArm?.rounds ?? genDirs.length,
+        gamesPerOpponent: rsArm?.gamesPerOpponentPerRound ?? inputsM?.crn?.gamesPerOpponent ?? null,
+        completedSchedule: rsArm?.completedSchedule ?? Boolean(ts?.published || ts?.selected),
+        published: rsArm?.published ?? Boolean(ts?.published || ts?.selected),
+        publishedBehaviorId,
+        evolutionChildrenProduced: rsArm?.evolutionChildrenProduced ?? candidatesSummary.filter((c) => c.generation > 0).length,
+        evolutionChildrenAdopted: rsArm?.evolutionChildrenAdopted ?? null,
+        evolution: rsArm?.evolution ?? null,
+        checkpoints,
+        sandbox: rsArm?.sandbox ?? null,
+        budget: rsArm?.budget ?? compactLedgerSummary(ledger),
+        finalV: rsArm?.finalV ?? null,
+        heldout: resultSummary?.heldout?.details?.arms?.[armName] ?? null,
+        population: {
+          generations: genSummaries,
+          candidates: candidatesSummary,
+          metaInsights,
+          errors: histErrors,
+        },
+      })
+    }
+  }
+
+  if (trees.length === 0) return null
+
+  const genOrder = buildGenOrder("v3", [...gens])
+  // 计算相邻代（或父代）changeSummary
+  const treeByUnitLayerGen = new Map()
+  const treeByArmBehavior = new Map()
+  for (const t of trees) {
+    treeByUnitLayerGen.set(`${t.model}|${t.unit}|${t.layer}|${t.label ?? ""}|${t.gen}`, t)
+    if (t.layer === "general" && t.v3?.behaviorId) {
+      treeByArmBehavior.set(`${t.unit}|${t.v3.behaviorId}`, t)
+    }
+  }
+  for (const t of trees) {
+    const curPlan = plansByCtx.get(`${t.model}|${t.unit}|${t.layer}|${t.label ?? ""}`)?.get(t.gen)
+    if (!curPlan) continue
+    let baseTree = null
+    const parentBid = t.v3?.population?.parentBehaviorIds?.[0] ?? null
+    if (parentBid) {
+      baseTree = treeByArmBehavior.get(`${t.unit}|${parentBid}`) ?? null
+    }
+    if (!baseTree) {
+      const byGen = plansByCtx.get(`${t.model}|${t.unit}|${t.layer}|${t.label ?? ""}`)
+      const at = genOrder.indexOf(t.gen)
+      for (let i = at - 1; i >= 0; i--) {
+        if (byGen?.has(genOrder[i])) {
+          baseTree = treeByUnitLayerGen.get(`${t.model}|${t.unit}|${t.layer}|${t.label ?? ""}|${genOrder[i]}`) ?? null
+          break
+        }
+      }
+    }
+    if (!baseTree || baseTree === t) continue
+    const basePlan = plansByCtx.get(`${baseTree.model}|${baseTree.unit}|${baseTree.layer}|${baseTree.label ?? ""}`)?.get(baseTree.gen)
+    if (!basePlan) continue
+    t.v3.diffBaseKey = baseTree.key
+    t.v3.diffBaseGen = baseTree.gen
+    t.changeSummary = changeSummaryOf(diffPlans(basePlan, curPlan), baseTree.gen)
+  }
+
+  const hasV4 = armSummaries.some((a) => a.armVersion === "v4" || String(a.runConfig?.schema ?? "").startsWith("v4"))
+  let v4Analysis = null
+  const paidMatch = /^v4-route-a-paid-(.+)$/.exec(rootName)
+  if (paidMatch) {
+    const aDir = join(OUTPUT_DIR, `v4-route-a-analysis-${paidMatch[1]}`)
+    if (existsSync(aDir)) {
+      const retest = tryReadJson(join(aDir, "retest-summary.json"))
+      const paired = tryReadJson(join(aDir, "paired.json"))
+      const cost = tryReadJson(join(aDir, "cost.json"))
+      if (retest || paired || cost) {
+        v4Analysis = {
+          dir: `v4-route-a-analysis-${paidMatch[1]}`,
+          schema: retest?.schema ?? paired?.schema ?? cost?.schema ?? null,
+          scope: retest?.scope ?? cost?.scope ?? null,
+          pairedOverall: retest?.paired?.overall ?? null,
+          pairCost: cost?.pair ?? null,
+        }
+      }
+    }
+  }
+
+  return {
+    id: rootName,
+    label: rootName,
+    layout: "v3",
+    models: [...models.entries()]
+      .map(([id, v]) => ({ id, versions: [v.version], units: v.units.size, trees: v.trees }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+    ...finishUnitDeckIndex(unitIdx),
+    generations: genOrder,
+    genOrder,
+    layers: [...layersSeen].sort(),
+    ratings: { byModel: null, byModelDeck: null, history: null },
+    v3: {
+      schema: resultSummary?.schema ?? (comparison ? "v3-comparison/1" : hasV4 ? "v4-comparison/1" : "v3-single/1"),
+      hasV4,
+      v4Analysis,
+      model: resultSummary?.model ?? comparison?.model ?? [...models.keys()][0] ?? null,
+      gameVersion: resultSummary?.gameVersion ?? comparison?.gameVersion ?? null,
+      comparisonGroup: resultSummary?.comparisonGroup ?? comparison?.groupId ?? null,
+      comparisonSha256: resultSummary?.comparisonSha256 ?? null,
+      productionDefaults: resultSummary?.productionDefaults ?? null,
+      costAuthorization: resultSummary?.costAuthorization ?? authorization ?? null,
+      total: resultSummary?.total ?? null,
+      metricSet: metricSet
+        ? {
+            id: metricSet.id ?? metricSet.metricSetId ?? null,
+            metrics: (metricSet.metrics ?? []).map((m) => ({
+              id: m.id,
+              name: m.name ?? m.label ?? m.id,
+              direction: m.direction ?? null,
+            })),
+          }
+        : null,
+      heldout: postfreeze || resultSummary?.heldout
+        ? {
+            executed: Boolean(resultSummary?.heldout?.executed ?? postfreeze?.rows?.length),
+            scheduleGames: resultSummary?.heldout?.scheduleGames ?? null,
+            completedGames: resultSummary?.heldout?.completedGames ?? null,
+            uniqueObservations: resultSummary?.heldout?.uniqueHeldoutObservations ?? null,
+            reusedObservations: resultSummary?.heldout?.reusedBehaviorObservations ?? null,
+            freezeHash: postfreeze?.freezeHash ?? resultSummary?.heldout?.freezeHash ?? null,
+            axes: postfreeze?.axes ?? { x1: "cumulativeGames", x2: "cumulativeTokens" },
+            rows: heldoutRows,
+            arms: resultSummary?.heldout?.details?.arms ?? null,
+            comparisons: resultSummary?.heldout?.details?.comparisons ?? [],
+            finalAnalysisSchema: finalAnalysis?.schema ?? null,
+          }
+        : null,
+      arms: armSummaries,
+    },
+    trees,
+  }
 }
 
 /**
@@ -1958,6 +3272,23 @@ export function mergeLedgerIntoManifest(manifest, ledgerDoc, { error = null } = 
 
 const EVIDENCE_KEYS = ["games", "wins", "losses", "draws", "avgRounds", "avgCoverage", "fallbackRate"]
 
+/**
+ * 单数据集证据扫描的读盘预算（2026-11）。
+ *
+ * 现场：`tournament-48-flash` 1,496 个 run 用了 366 秒、`tournament-v40-flash-r4-20261105`
+ * 有 13,700 个 run ⇒ 无上限时一次全量重建要一个多小时，自动重建必然超时。
+ * 成本几乎全在 `readTraceDigest`：每个过闸 run 读最多 `TRACE_DIGEST_CAP` 局
+ * `plan_trace.json`，几万个 run 就是几十万次读。
+ *
+ * 两道预算都**写入 manifest**（`datasets[].evidenceSampling`）并打日志，不静默：
+ *   - `maxRuns`：run 目录等距取样上限（超过则按排序后下标等距抽取，覆盖各组）；
+ *   - `maxTraceRuns`：读 trace 摘要的 run 数上限（trace 摘要本来就是抽样读数，
+ *     不改变「games / wins / perRuleHits」这些来自 summary 的完整口径）。
+ * 环境变量可覆盖，便于需要全量证据时显式放开。
+ */
+const EVIDENCE_MAX_RUNS = Number(process.env.PLAN_VIEWER_EVIDENCE_MAX_RUNS ?? 1200)
+const EVIDENCE_MAX_TRACE_RUNS = Number(process.env.PLAN_VIEWER_EVIDENCE_MAX_TRACE_RUNS ?? 240)
+
 // ── L1 批次（2026-10-09/10）的对局读数：summary 新键 + trace 条目录像 ──────────
 //
 // 三条纪律（与查看器既有的「不假装」传统一致）：
@@ -1980,6 +3311,15 @@ function planHasL1DecisionSurface(plan) {
   for (const rules of stacks) for (const r of rules) if (r?.then?.scoreWeights != null) return true
   return false
 }
+/** V4 决策面键的静态闸（计划侧：触发 localSearch / onDefeatChooseActive / handPolicy / reroll.buckets / earlyEnd trace 采样） */
+function planHasV4DecisionSurface(plan) {
+  if (plan?.localSearch?.enabled === true) return true
+  if (Array.isArray(plan?.onDefeatChooseActive) && plan.onDefeatChooseActive.length > 0) return true
+  if (plan?.handPolicy && typeof plan.handPolicy === "object") return true
+  if ((plan?.intents ?? []).some((i) => i?.handPolicy || i?.allowEarlyEndForInitiative === true)) return true
+  if ((plan?.opening?.reroll ?? []).some((r) => Array.isArray(r?.buckets) && r.buckets.length > 0)) return true
+  return false
+}
 /** L1 读数键的 summary 闸 */
 function summaryHasL1Readings(summary) {
   return Boolean(summary?.seatPairs || summary?.perSeat || (summary?.perRuleThenMissBudget && Object.keys(summary.perRuleThenMissBudget).length))
@@ -1989,12 +3329,13 @@ function summaryHasL1Readings(summary) {
  * 一个 run 目录的 trace 条目录像（**取样**，`cap` 条决策点）。
  * 返回 null = 没读到任何 trace（读侧按「无此读数」降级，不画 0）。
  */
-export function readTraceDigest(runDir, { cap = TRACE_DIGEST_CAP } = {}) {
+export function readTraceDigest(runDir, { cap = TRACE_DIGEST_CAP, side = 0 } = {}) {
   const games = listDir(runDir)
     .filter((e) => e.isDirectory() && /^game-\d+$/.test(e.name))
     .map((e) => e.name)
     .sort()
   if (!games.length) return null
+  const traceFileName = side === 0 ? "plan_trace.json" : `plan_trace.side${side}.json`
   const digest = {
     games: games.length,
     sampled: 0,
@@ -2011,10 +3352,16 @@ export function readTraceDigest(runDir, { cap = TRACE_DIGEST_CAP } = {}) {
     thenMissBudget: { entries: 0, keys: 0, keysMax: 0, perRule: {} },
     // `trace.summary.perRuleThenMissBudget`（L1-9 收尾批；**整局**口径，与上面的条目级分开）
     summaryThenMissBudget: { games: 0, keys: 0, perRule: {} },
+    // ── V4 决策轨迹读数（LocalSearchV1 / tacticalSolver / defeatReplacement / diceGuard / endPhaseSnapshot）──
+    localSearch: { entries: 0, ran: 0, overridden: 0, abstain: 0, nodesSum: 0, maxNodes: 0, maxDepth: 0, msSum: 0, triggers: {}, abstainReasons: {}, overrides: [] },
+    tacticalSolver: { entries: 0, byDecision: {}, guardsBlocked: 0, guardsAllowed: 0, nodesSum: 0 },
+    defeatReplacement: { entries: 0, bySource: {} },
+    diceGuard: { entries: 0, blocked: 0, allowed: 0, abstain: 0 },
+    endPhaseSnapshot: { entries: 0, projected: 0 },
     samples: [],
   }
   for (const g of games.slice(0, cap)) {
-    const trace = tryReadJson(join(runDir, g, "plan_trace.json"))
+    const trace = tryReadJson(join(runDir, g, traceFileName))
     if (!trace || !Array.isArray(trace.entries)) continue
     digest.sampled++
     // 整局口径的逐规则 budget 落空表（trace 自带 summary，覆盖**全部**决策点，
@@ -2063,8 +3410,89 @@ export function readTraceDigest(runDir, { cap = TRACE_DIGEST_CAP } = {}) {
         if (tmb.length > digest.thenMissBudget.keysMax) digest.thenMissBudget.keysMax = tmb.length
         for (const k of tmb) digest.thenMissBudget.perRule[String(k)] = (digest.thenMissBudget.perRule[String(k)] ?? 0) + 1
       }
+      // V4 localSearch
+      const ls = en?.localSearch
+      if (ls && typeof ls === "object") {
+        digest.localSearch.entries++
+        if (ls.trigger) digest.localSearch.triggers[ls.trigger] = (digest.localSearch.triggers[ls.trigger] ?? 0) + 1
+        if (ls.ran === true) {
+          digest.localSearch.ran++
+          if (typeof ls.nodesExpanded === "number") {
+            digest.localSearch.nodesSum += ls.nodesExpanded
+            if (ls.nodesExpanded > digest.localSearch.maxNodes) digest.localSearch.maxNodes = ls.nodesExpanded
+          }
+          if (typeof ls.maxDepthReached === "number" && ls.maxDepthReached > digest.localSearch.maxDepth) {
+            digest.localSearch.maxDepth = ls.maxDepthReached
+          }
+          if (typeof ls.durationMs === "number") digest.localSearch.msSum += ls.durationMs
+          if (ls.overridden === true) {
+            digest.localSearch.overridden++
+            if (digest.localSearch.overrides.length < 5) {
+              digest.localSearch.overrides.push({
+                game: g,
+                seq: en.seq ?? null,
+                round: en.round ?? null,
+                trigger: ls.trigger ?? null,
+                baselineActionCase: ls.baselineActionCase ?? null,
+                bestActionCase: ls.bestActionCase ?? null,
+                baselineScore: ls.baselineScore ?? null,
+                bestScore: ls.bestScore ?? null,
+                margin: ls.margin ?? null,
+                bestSequenceCases: Array.isArray(ls.bestSequenceCases) ? ls.bestSequenceCases : [],
+                nodesExpanded: ls.nodesExpanded ?? null,
+                durationMs: ls.durationMs ?? null,
+              })
+            }
+          }
+        } else {
+          digest.localSearch.abstain++
+          const rsn = ls.abstainReason ?? "unknown"
+          digest.localSearch.abstainReasons[rsn] = (digest.localSearch.abstainReasons[rsn] ?? 0) + 1
+        }
+      }
+      // V4 tacticalSolver
+      const ts = en?.tacticalSolver
+      if (ts && typeof ts === "object") {
+        digest.tacticalSolver.entries++
+        const dec = ts.decision ?? "unknown"
+        digest.tacticalSolver.byDecision[dec] = (digest.tacticalSolver.byDecision[dec] ?? 0) + 1
+        if (typeof ts.nodesSpent === "number") digest.tacticalSolver.nodesSum += ts.nodesSpent
+        for (const gt of Array.isArray(ts.guards) ? ts.guards : []) {
+          if (gt?.decision === "block") digest.tacticalSolver.guardsBlocked++
+          else if (gt?.decision === "allow") digest.tacticalSolver.guardsAllowed++
+        }
+      }
+      // V4 defeatReplacement
+      const dr = en?.defeatReplacement
+      if (dr && typeof dr === "object") {
+        digest.defeatReplacement.entries++
+        const src = dr.source ?? "unknown"
+        digest.defeatReplacement.bySource[src] = (digest.defeatReplacement.bySource[src] ?? 0) + 1
+      }
+      // V4 diceGuard
+      if (Array.isArray(en?.diceGuard) && en.diceGuard.length) {
+        digest.diceGuard.entries++
+        for (const dg of en.diceGuard) {
+          if (dg?.decision === "block") digest.diceGuard.blocked++
+          else if (dg?.decision === "allow") digest.diceGuard.allowed++
+          else if (dg?.decision === "abstain") digest.diceGuard.abstain++
+        }
+      }
+      // V4 endPhaseSnapshot
+      if (en?.endPhaseSnapshot && typeof en.endPhaseSnapshot === "object") {
+        digest.endPhaseSnapshot.entries++
+        if (en.endPhaseSnapshot.status === "projected") digest.endPhaseSnapshot.projected++
+      }
       // 条目录像（最多 5 条"带新键"的取舍点）：行级贴回，人读用
-      if (digest.samples.length < 5 && (b || typeof ds === "number" || (Array.isArray(tmb) && tmb.length))) {
+      if (
+        digest.samples.length < 5 &&
+        (b ||
+          typeof ds === "number" ||
+          (Array.isArray(tmb) && tmb.length) ||
+          ls?.overridden === true ||
+          (ts && ts.decision !== "rule_chain") ||
+          dr != null)
+      ) {
         digest.samples.push({
           game: g,
           seq: en.seq ?? null,
@@ -2078,6 +3506,8 @@ export function readTraceDigest(runDir, { cap = TRACE_DIGEST_CAP } = {}) {
           scoreKeys: en?.chosen?.scoreBreakdown != null ? Object.keys(en.chosen.scoreBreakdown).length : null,
           thenMissBudget: Array.isArray(tmb) ? tmb.slice(0, 6) : [],
           threatKeys: th ? ["lethalPPost", "burstPPost", "maxDamageWithinActions2", "maxDamageWithinActions3"].filter((k) => typeof th[k] === "number") : [],
+          localSearch: ls?.ran ? { trigger: ls.trigger ?? null, overridden: ls.overridden === true, baseline: ls.baselineActionCase ?? null, best: ls.bestActionCase ?? null, margin: ls.margin ?? null } : null,
+          defeatReplacement: dr?.source ?? null,
         })
       }
     }
@@ -2127,12 +3557,18 @@ function runReadingsOfSummary(summary, rel, trace, dirRel = null) {
  * `perSeat` 与（过闸后的）trace 条目录像，落在 `e.runReadings[]`；①b 的既有六指标
  * 与逐规则表**一个字节都不变**。
  */
-export function collectBattleEvidence(datasetDir) {
+export function collectBattleEvidence(datasetDir, { maxRuns = Infinity, maxTraceRuns = Infinity, meta = null } = {}) {
   const out = new Map()
-  for (const run of battleRunDirs(datasetDir, 5, { all: true })) {
+  const allRuns = battleRunDirs(datasetDir, 5, { all: true })
+  // run 抽样：只在大数据集上按等距取样（排序后的 run 列表天然按 pair/手臂分组，
+  // 等距取样能覆盖到每一组，而不是只扫前 N 组）。
+  const stride = Number.isFinite(maxRuns) && allRuns.length > maxRuns ? Math.ceil(allRuns.length / maxRuns) : 1
+  const runs = stride > 1 ? allRuns.filter((_, i) => i % stride === 0) : allRuns
+  let traceRuns = 0
+  for (const run of runs) {
     const seenInRun = new Set()
-    // trace 取样每 run 目录只做一次（一个 run 里多侧计划共用同一批 game-*/）
-    let traceCache = null
+    // trace 取样按 side 缓存（同一 run 下 side0 读 plan_trace.json，side1 读 plan_trace.side1.json）。
+    const traceCacheBySide = new Map()
     for (const fname of run.files) {
       const m = /^plan\.side(\d+)\.json$/.exec(fname)
       if (!m) continue
@@ -2158,13 +3594,29 @@ export function collectBattleEvidence(datasetDir) {
       if (typeof summary.avgRounds === "number") e._rd.push(summary.avgRounds)
       for (const [k, v] of Object.entries(summary.perRuleHits ?? {})) e.perRuleHits[k] = (e.perRuleHits[k] ?? 0) + v
       for (const [k, v] of Object.entries(summary.perRuleThenMiss ?? {})) e.perRuleThenMiss[k] = (e.perRuleThenMiss[k] ?? 0) + v
-      // ── L1 批次：run 级读数 +（过闸的）trace 条目录像 ──
-      const gate = planHasL1DecisionSurface(plan) || summaryHasL1Readings(summary)
+      // ── L1 / V4 批次：run 级读数 +（过闸的）trace 条目录像 ──
+      const gate = planHasL1DecisionSurface(plan) || planHasV4DecisionSurface(plan) || summaryHasL1Readings(summary)
       if (gate) {
-        if (traceCache === null) traceCache = readTraceDigest(run.dir)
-        e.runReadings.push(runReadingsOfSummary(summary, run.rel, traceCache, relative(datasetDir, run.dir).split(sep).join("/")))
+        if (!traceCacheBySide.has(side)) {
+          // trace 摘要是**抽样读数**（每个 run 最多读 TRACE_DIGEST_CAP 局），
+          // 所以对 run 数再设一个上限不改变口径，只限制单次重建的读盘量：
+          // 锦标赛数据集一个 run 就可能有 20 份 plan_trace，几万个 run 会把重建拖到小时级。
+          if (traceRuns < maxTraceRuns) {
+            traceCacheBySide.set(side, readTraceDigest(run.dir, { side }))
+            traceRuns++
+          } else {
+            traceCacheBySide.set(side, null)
+          }
+        }
+        e.runReadings.push(runReadingsOfSummary(summary, run.rel, traceCacheBySide.get(side) ?? null, relative(datasetDir, run.dir).split(sep).join("/")))
       }
     }
+  }
+  if (meta) {
+    meta.total = (meta.total ?? 0) + allRuns.length
+    meta.scanned = (meta.scanned ?? 0) + runs.length
+    meta.stride = Math.max(meta.stride ?? 1, stride)
+    meta.traceRuns = (meta.traceRuns ?? 0) + traceRuns
   }
   const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null)
   for (const e of out.values()) {
@@ -2406,6 +3858,7 @@ export const SVG_ASSETS = [
   "ClockIcon", "HourglassIcon", "RoundTurnBlue", "RoundTurnYellow",
   "HistoryIcon", "SwitchActiveIcon", "TriggerIcon", "TuningIcon", "ExchangeCard",
   "SkillButtonBurstRing", "SkillAbandonIcon", "Exit", "Unknown",
+  "HealthIcon", "CardCountHintBlue", "CardFrameSummon", "DefeatedIcon", "SkillButtonReactIcon",
 ]
 
 /** 计划正文里出现的全部 defId（条件字段路径 + then 的 id 槽位）——图标只搬用到的那部分 */
@@ -2419,20 +3872,93 @@ export function collectDefIds(plan, into = new Set()) {
     for (const [k, v] of Object.entries(node)) {
       if ((k === "card_def_id" || k === "skill_def_id" || k === "characterDefId" || k === "cardDefId") && typeof v === "number") into.add(v)
       else if (k === "target" && typeof v === "number") into.add(v)
+      // B7-a chance 段的 `event.targetDefId`（抽牌事件命中的目标牌）也要图标
+      else if (k === "targetDefId" && typeof v === "number") into.add(v)
       visit(v)
     }
   }
   visit(plan)
-  for (const r of [...(plan?.rules ?? []), ...(plan?.phases ?? []).flatMap((p) => p?.rules ?? []), ...(plan?.intents ?? []).flatMap((i) => i?.rules ?? [])]) {
-    for (const c of [...(r?.when ?? []), ...(r?.condition ?? [])]) {
+  const scanConds = (list) => {
+    for (const c of Array.isArray(list) ? list : []) {
       for (const a of c?.anyOf ?? [c]) {
         const f = String(a?.field ?? "")
-        // self.characters.<id>.* / hand.hasCard.<id> / (summons|supports).has.<id> / hasStatus.<id> …
-        for (const m of f.matchAll(/\.(?:characters|hasCard|has|cardPlayedThisTurn|hasStatus)\.(\d+)/g)) into.add(Number(m[1]))
+        // self.characters.<id>.* / hand.hasCard.<id> / (summons|supports).has.<id> / hasStatus.<id> / endPhase...supports.<id> …
+        for (const m of f.matchAll(/\.(?:characters|hasCard|has|cardPlayedThisTurn|cardPlayedThisGame|hasStatus|supports|summons|holdP|hasCardP|canAfford)\.(\d+)/g)) {
+          into.add(Number(m[1]))
+        }
       }
     }
   }
+  const scanHandPolicy = (hp) => {
+    if (!hp || typeof hp !== "object") return
+    for (const grp of [hp.protect, hp.preferDiscard, hp.latePlayMaxRound]) {
+      for (const e of Array.isArray(grp) ? grp : []) scanConds(e?.when)
+    }
+  }
+  for (const r of [...(plan?.rules ?? []), ...(plan?.phases ?? []).flatMap((p) => p?.rules ?? []), ...(plan?.intents ?? []).flatMap((i) => i?.rules ?? [])]) {
+    scanConds(r?.when)
+    scanConds(r?.condition)
+  }
+  for (const p of plan?.phases ?? []) scanConds(p?.when)
+  for (const it of plan?.intents ?? []) {
+    for (const k of ["entry_when", "success_when", "fail_when", "interrupt_when"]) scanConds(it?.[k])
+    for (const e of it?.next ?? []) scanConds(e?.condition)
+    for (const st of it?.script?.steps ?? []) scanConds(st?.checkpoint)
+    scanHandPolicy(it?.handPolicy)
+  }
+  for (const s of [plan?.opening?.chooseActive, plan?.opening?.mulligan, plan?.opening?.reroll, plan?.selectCard, plan?.onDefeatChooseActive]) {
+    for (const e of Array.isArray(s) ? s : []) scanConds(e?.when)
+  }
+  scanHandPolicy(plan?.handPolicy)
+  scanConds(plan?.localSearch?.when)
   return into
+}
+
+/**
+ * B7-a 环境随机段（`plan.chance`）的**结构摘要**（进 manifest，供树头徽章）。
+ *
+ * 只数结构，不重算 EV：EV 是执行期读数（依赖当前公开状态与精确模型），索引层没有那些输入，
+ * 算出来只会是错的。正文渲染走前端按需 fetch 计划原文（`viewer.js` 的 `⑦ 环境随机段`）。
+ *
+ * 形状与 `chance-node.ts` 的 `ChanceNodeV1` 对齐：chance / decision / leaf 三类节点。
+ * 节点 id 去重（同一 id 只数一次，防手工构造的共享 continuation 把计数吹大）。
+ */
+export function chanceSummaryOf(plan) {
+  const root = plan?.chance
+  if (!root || typeof root !== "object") return null
+  const out = { nodes: 0, chanceNodes: 0, decisions: 0, leaves: 0, branches: 0, maxDepth: 0, events: [], leafSources: [] }
+  const seen = new Set()
+  const events = new Set()
+  const sources = new Set()
+  const walk = (node, depth) => {
+    if (!node || typeof node !== "object" || depth > 24) return
+    const id = typeof node.id === "string" ? node.id : null
+    if (id) {
+      if (seen.has(id)) return
+      seen.add(id)
+    }
+    out.nodes++
+    if (depth > out.maxDepth) out.maxDepth = depth
+    if (node.kind === "chance") {
+      out.chanceNodes++
+      if (typeof node.event?.kind === "string") events.add(node.event.kind)
+      for (const b of Array.isArray(node.branches) ? node.branches : []) {
+        out.branches++
+        walk(b?.continuation, depth + 1)
+      }
+    } else if (node.kind === "decision") {
+      out.decisions++
+      for (const c of Array.isArray(node.candidates) ? node.candidates : []) walk(c?.continuation, depth + 1)
+    } else if (node.kind === "leaf") {
+      out.leaves++
+      if (typeof node.leaf?.source === "string") sources.add(node.leaf.source)
+    }
+  }
+  walk(root, 0)
+  if (!out.nodes) return null
+  out.events = [...events].sort()
+  out.leafSources = [...sources].sort()
+  return out
 }
 
 /**
@@ -2458,9 +3984,18 @@ export function syncAssets(defIds, { quiet = false } = {}) {
     }
   }
 
+  const isActionCardAssetId = (id) => (id >= 210000 && id < 230000) || (id >= 310000 && id < 340000)
+  const cardImagesDir = CARD_ASSET_DIRS[CARD_ASSET_DIRS.length - 1]
+  const cardFirstDirs = [
+    ...(ARGS.assetsDir ? [ARGS.assetsDir] : []),
+    cardImagesDir,
+    ...CARD_ASSET_DIRS.filter((d) => d !== ARGS.assetsDir && d !== cardImagesDir),
+  ]
+
   for (const id of [...defIds].sort((a, b) => a - b)) {
+    const dirs = isActionCardAssetId(id) ? cardFirstDirs : CARD_ASSET_DIRS
     let src = null
-    for (const dir of CARD_ASSET_DIRS) {
+    for (const dir of dirs) {
       const p = join(dir, `${id}.webp`)
       if (existsSync(p)) {
         src = p
@@ -2582,7 +4117,7 @@ export function main() {
     const by = (s) => audit.indexed.filter((d) => d.source === s).length
     console.log(
       `[plan-tree-viewer] 发现数据集 ${audit.indexed.length} 个`
-        + `（命名布局 ${by("named")} · 嵌套实验根 ${by("nested")} · 内容探针 ${by("content")}）`
+        + `（命名布局 ${by("named")} · 嵌套实验根 ${by("nested")} · 内容探针 ${by("content")} · 根锚 run 目录 ${by("roots")}）`
         + ` · 人工排除 ${audit.excluded.length} · 无形目录 ${audit.unindexed.length}`,
     )
   }
@@ -2616,12 +4151,30 @@ export function main() {
     // 树只有几百棵、每棵几十 KB，这一步是整个索引里最便宜的部分。
     // **battles 布局**：树本身就是 run 目录里的 plan.side*.json，故它的 evidence 只用来
     // 供 L1 批次的 run 级读数（batch-readings.json），不进 evidence.json / evidenceSummary。
-    const evidence = collectBattleEvidence(join(OUTPUT_DIR, name))
+    const evidenceMeta = {}
+    const evidence = collectBattleEvidence(join(OUTPUT_DIR, name), {
+      maxRuns: EVIDENCE_MAX_RUNS,
+      maxTraceRuns: EVIDENCE_MAX_TRACE_RUNS,
+      meta: evidenceMeta,
+    })
+    if (evidenceMeta.total > evidenceMeta.scanned) {
+      ds.evidenceSampling = evidenceMeta
+      console.warn(
+        `[plan-tree-viewer] ⚠ ${name}: 证据扫描按预算取样 ${evidenceMeta.scanned}/${evidenceMeta.total} 个 run`
+          + `（stride ${evidenceMeta.stride} · trace 摘要 ${evidenceMeta.traceRuns} 个 run）；`
+          + "games/胜负仍来自全部已扫描 run 的 summary，逐局 trace 读数是抽样",
+      )
+    }
     let withEvidence = 0
     let withRunReading = 0
     for (const t of ds.trees) {
       const plan = tryReadJson(join(OUTPUT_DIR, t.relPath))
-      if (plan) collectDefIds(plan, defIds)
+      if (plan) {
+        collectDefIds(plan, defIds)
+        // B7-a 环境随机段：有 `plan.chance` 才挂摘要（老计划逐字节不变）
+        const chance = chanceSummaryOf(plan)
+        if (chance) t.chanceSummary = chance
+      }
       const deck = t.ownDeckCode ? decodeDeck(t.ownDeckCode) : null
       if (deck) for (const id of [...deck.characters, ...deck.cards]) defIds.add(id)
       const e = evidence?.get(t.summary?.planId)

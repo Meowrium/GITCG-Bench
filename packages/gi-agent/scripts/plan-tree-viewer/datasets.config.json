@@ -35,12 +35,140 @@
     {
       "id": "l1-*-smoke-*",
       "why": "L1 键覆盖冒烟的单次运行残留（每个 1–4 棵树），与正式 L1 批次数据集重复"
+    },
+    {
+      "id": "cost-deduct-verify",
+      "why": "导出/回放链路的 CLI 自检残留（export-ws/、nw-v48/ 各 1–2 棵 plan.side 树），与既定裁定「自检裸 run 目录不进侧栏」同口径"
+    },
+    {
+      "id": "mechanism-verify",
+      "why": "机制自检残留（export/、export-oldrun/ 各 1–2 棵 plan.side 树，内容是同一批树的复算），索引进来只是重复"
+    },
+    {
+      "id": "l1-9-replay-dicespent-20261010",
+      "why": "L1-9「回放骰支出」复算残留（run-budget-on-new*/ 2 棵 plan.side 树），与正式 L1 批次数据集重复；其统计产物（chain/noop-stats）不属于决策树"
+    },
+    {
+      "id": "route-discovery-crossdeck-audit-12",
+      "why": "跨卡组路由校验夹具（controls/*/plan.json 的 author=fixture 合成对照样本），非实战产出树"
+    },
+    {
+      "id": "route-discovery-crossdeck-controls-13",
+      "why": "跨卡组路由对照夹具（controls/*.json 的 author=fixture 合成对照样本），非实战产出树"
+    },
+    {
+      "id": "route-discovery-v2-static-fixed-11",
+      "why": "本地 CLI 接线冒烟残留（wire-eERYOM/plan.json 的 author=local-fixture 桩输出），非实战产出树"
+    },
+    {
+      "id": "v3-smoke-20261205-022254-1a7e",
+      "why": "V3 首代冒烟试验失败残留（out/author/plans 为空，仅含 candidate/ 夹具输入树）"
+    },
+    {
+      "id": "wp2-preflight-20261205044019",
+      "why": "WP2 预检静态输入夹具目录（无 out/ 对局产物，仅含 candidate/ 与 refs/）"
+    },
+    {
+      "id": "local-search-scale-mock-*",
+      "why": "LocalSearchV1 规模化实验的 mock 夹具运行残留，非实战产出树"
+    },
+    {
+      "id": "v4-route-a-paid-light",
+      "why": "V4 Route A 中断空壳运行（仅有 inputs/ref-*.json 参考树，无任何训练产物）"
+    },
+    {
+      "id": "v4-route-a-water-diagnosis-*",
+      "why": "V4 Route A 临时水债对局诊断草稿目录，非正式实验数据集"
     }
   ],
   "expectContentProbe": [
     {
+      "id": "flash-max-env-20261125",
+      "why": "Flash 环境实验裸树：ds/{a,general}.json 与 retry-*/ds/*.json 裸放，无 plans/"
+    },
+    {
+      "id": "live-flash-layering-20261125",
+      "why": "Flash 分层实验裸树：run-*/ds/{a,b,general*}.json 裸放，无 plans/"
+    },
+    {
       "id": "offpolicy-reflect-probe-20261011",
       "why": "off-policy 反思探针：树裸放在 control|treatment|negative/run<N>/ 与 loop/<模型>/gen<N>/ 以及 models/<模型>/{control,treatment,negative}/run<N>/，全树没有 plans/ 目录（60 棵树 / 60 个唯一 planId）"
+    },
+    {
+      "id": "reflect-improvement-20261125",
+      "why": "反思改进反例集：review-p0-*/counterexamples-* 下裸放 deepseek-flash 决策树（无 plans/）"
+    },
+    {
+      "id": "composite-positive-20261104",
+      "why": "复合正例冻结批次：base/general.r0.json + frozen/C.json 等裸放，无 plans/（5 份计划 / 3 棵树）"
+    },
+    {
+      "id": "composite-positive-ops-20261104",
+      "why": "复合正例的协议侧冻结批次：同 composite-positive，base/frozen 裸放（4 份计划 / 2 棵树）"
+    },
+    {
+      "id": "route-audit-repair-20261101",
+      "why": "开局路线审计修复的 smoke 残留：real-smoke/attempt-1/revised.json 单树裸放（1 棵树）"
+    },
+    {
+      "id": "route-opening-composite-human-20261103",
+      "why": "开局路线复合人工稿：draft/{A,B,…}.json 裸放，无 plans/（8 份计划）"
+    },
+    {
+      "id": "route-opening-probe-real-20261103",
+      "why": "开局路线真机探针：generations/<A.on.k1>/r<N>.json 逐代裸放（24 份计划）"
+    },
+    {
+      "id": "route-opening-probe-real-fixed-20261103",
+      "why": "开局路线真机探针（修复版）：generations/<A.on.k1>/r<N>.json 逐代裸放（26 份计划）"
+    },
+    {
+      "id": "route-reflection-20261027",
+      "why": "开局路线反思批次：alternates-*/plan.side*.json 与 revised 稿散在多层，全树无 plans/（84 份计划 / 15 棵树）"
+    },
+    {
+      "id": "route-reflection-retest-20261028",
+      "why": "开局路线反思复测：final-local/{input,out}/plan.side*.json 与 revised.json 裸放（13 份计划）"
+    },
+    {
+      "id": "route-strength-iterations-20261028",
+      "why": "开局路线强度迭代：attic/<时间戳>/<臂>__out/revised.json 归档式裸放，无 plans/（102 份计划）"
+    },
+    {
+      "id": "route-strength-multigen-repair-20261101",
+      "why": "开局路线强度多代修复：generations/<臂>/r<N>.json 逐代裸放（56 份计划）"
+    },
+    {
+      "id": "route-strength-replicates-20261028",
+      "why": "开局路线强度复现批次：baseline/<稿>/<对手>/attempt-<N>/plan.side*.json，run 目录在任意深度、无 battles/ 命名根（175 份计划 / 31 棵树）"
+    },
+    {
+      "id": "rule-ablation-a2-20261109",
+      "why": "规则消融 A2 批次：arms/arm-<NN>-<slug>/games/plan.side*.json 与 base/plan.json 裸放，无 plans/（17 份计划 / 6 棵树）；这些 run 目录同时作为实战证据被 battleRoots(all) 收到"
+    },
+    {
+      "id": "strategy-discovery-confirm-20261104",
+      "why": "策略发现确认批次：base/general.r0.json、candidate/*.json、frozen/C.json 裸放（8 份计划）"
+    },
+    {
+      "id": "strategy-discovery-exact-20261104",
+      "why": "策略发现精确化批次：base/candidate/frozen 裸放，无 plans/（9 份计划）"
+    },
+    {
+      "id": "strategy-discovery-explore-20261104",
+      "why": "策略发现探索批次：base/{base.plan.json,general.r0.json} 与 candidate/frozen 裸放（13 份计划）"
+    },
+    {
+      "id": "strategy-discovery-final-20261104",
+      "why": "策略发现终批：base/general.r0.json、candidate/{C.atomic-set,C.diff,C.ops}.json、frozen/C.json 裸放（15 份计划 / 2 棵树）"
+    },
+    {
+      "id": "strategy-discovery-payload-20261104",
+      "why": "策略发现载荷批次：base/candidate/frozen 裸放，无 plans/（15 份计划）"
+    },
+    {
+      "id": "local-search-scale-01",
+      "why": "LocalSearchV1 规模化双臂实验（4 套牌 × control/treatment × r0..r4 裸放于 decks/<deck>/<arm>/r<N>/plan.json + h2h 交叉直打）"
     }
   ]
 }

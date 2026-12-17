@@ -295,3 +295,5 @@ export type {
   TreeUsageStat,
 } from "./learning/combat-windows/types.js"
 export * from "./learning/rl/index.js"
+// ── Live MCP H2H Bridge（编译策略 vs 实时决策管线直接对战）──
+export * from "./runtime/live-bridge/index.js"

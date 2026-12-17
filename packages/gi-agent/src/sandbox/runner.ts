@@ -13,7 +13,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { CORE_VERSION, CURRENT_VERSION, Game, serializeGameStateLog } from "@gi-tcg/core";
-import type { GameState, GameStateLogEntry, PlayerIO, Version } from "@gi-tcg/core";
+import type { GameState, GameStateLogEntry, Mutation, PlayerIO, Version } from "@gi-tcg/core";
 import type { DeckConfig, GameSeedDerivation } from "@gi-tcg/core";
 import type { GameData } from "@gi-tcg/core";
 import type { RpcRequest } from "@gi-tcg/typings";
@@ -211,6 +211,12 @@ export class SandboxRunner {
        * 不改变 `latestState`、动作选择与旧 `game_state_log.json`。
        */
       captureActionRpcStates?: boolean;
+      /** Optional read-only pause observer (used by live-bridge to sync snapshots/effects). */
+      onPause?: (state: GameState, mutations: readonly Mutation[], canResume: boolean) => void | Promise<void>;
+      /** Optional IO error observer (does not alter default swallow/capture semantics). */
+      onIoError?: (info: { who?: number; message?: string; phase?: string | null }) => void;
+      /** Optional lifecycle hook invoked right before `game.start()`. */
+      onGameCreated?: (game: Game) => void;
     },
   ): Promise<GameResult & {
     replayLogJson?: ReturnType<typeof serializeGameStateLog> & { gv: Version; xs?: SerializedEmChannel };
@@ -247,13 +253,18 @@ export class SandboxRunner {
       data,
       stateProvider: () => game.state,
     }
-    if (options?.captureReplay) {
+    if (options?.captureReplay || options?.onPause) {
       game.onPause = async (state, mutations, canResume) => {
-        // P0-1 写入端补采（WP2）：mutations 一并进 state log（序列化为 `e` 字段）。
-        // 纯写入端：只落盘，不触碰任何决策路径（PlanPlayerIO.notify 仍只读 state）。
-        stateLog.push({ state, canResume, mutations });
-        // EM 通道（可选）：取走本暂停区间内 tee 到的 EM 批，与上面这条条目**同索引**对齐
-        if (emChannel !== null) emBatches.push(emChannel.takeBatch());
+        if (options?.captureReplay) {
+          // P0-1 写入端补采（WP2）：mutations 一并进 state log（序列化为 `e` 字段）。
+          // 纯写入端：只落盘，不触碰任何决策路径（PlanPlayerIO.notify 仍只读 state）。
+          stateLog.push({ state, canResume, mutations });
+          // EM 通道（可选）：取走本暂停区间内 tee 到的 EM 批，与上面这条条目**同索引**对齐
+          if (emChannel !== null) emBatches.push(emChannel.takeBatch());
+        }
+        if (options?.onPause) {
+          await options.onPause(state, mutations, canResume);
+        }
       };
     }
     attachGameContextIfSupported(ios[0], gameContext)
@@ -265,9 +276,16 @@ export class SandboxRunner {
     // 只挂记录钩子、不改变引擎的收尾流程；对局返回后在下面抛错让 runOne 失败。
     // 仅 capture 开启时生效 ⇒ 默认关闭的既有行为（吞错记负）逐字不变。
     let capturedIoError: Error | null = null;
-    if (captureActionRpcStates) {
+    if (captureActionRpcStates || options?.onIoError) {
       game.onIoError = (error) => {
-        capturedIoError = error instanceof Error ? error : new Error(String(error));
+        if (captureActionRpcStates) {
+          capturedIoError = error instanceof Error ? error : new Error(String(error));
+        }
+        options?.onIoError?.({
+          who: (error as { who?: number })?.who,
+          message: error instanceof Error ? error.message : String(error),
+          phase: game.state?.phase ?? null,
+        });
       };
     }
     const actionRpcFrames: ActionRpcStateFrame[] = [];
@@ -297,6 +315,8 @@ export class SandboxRunner {
     // 通道 tee 在 attachGameContext 之后包一层：被包装对象的附加成员已在原位注入
     game.players[0].io = wrapForActionRpcCapture(emChannel === null ? ios[0] : emChannel.tee(ios[0]), 0);
     game.players[1].io = wrapForActionRpcCapture(ios[1], 1);
+
+    options?.onGameCreated?.(game);
 
     const winner = await game.start();
     const elapsed = performance.now() - start;

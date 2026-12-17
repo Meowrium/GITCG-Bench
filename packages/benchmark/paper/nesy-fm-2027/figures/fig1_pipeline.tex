@@ -1,0 +1,43 @@
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  font=\sffamily\small,
+  box/.style={draw=black!75, rounded corners=2pt, align=center, inner sep=4pt, minimum height=12mm, line width=0.6pt, font=\sffamily\small},
+  llm/.style={box, fill=blue!7},
+  sym/.style={box, fill=teal!8},
+  eng/.style={box, fill=orange!9},
+  arr/.style={-{Stealth[length=2mm]}, line width=0.75pt, draw=black!80}
+]
+
+% Row 1: 4 boxes fitting comfortably within 17.7cm at true 9pt (\small) without downscaling
+\node[sym, text width=2.9cm] (spec) {\textbf{Versioned Deck}\\(\texttt{v4.0.0})\\Card Texts + Rules};
+\node[llm, right=5.2mm of spec, text width=3.2cm] (rc) {\textbf{Static Pre-Check}\\Opening-Route Check\\100/100 Admitted};
+\node[llm, right=5.2mm of rc, text width=3.9cm] (author) {\textbf{LLM Synthesis}\\Author \& Compose\\Mesh + Scripts + Rules};
+\node[sym, right=5.2mm of author, text width=3.6cm] (val) {\textbf{Blocking Validator}\\Schema \& Domain\\95.0\% Rejection Fix};
+
+% Row 2: 3 boxes with zero overlap and zero crossed arrows
+\node[eng, below=11mm of val, text width=3.6cm] (sim) {\textbf{Deterministic Engine} $\mathcal{E}$\\0 Play LLM Calls; 1.29\,s/g\\10/10 Byte-Identical};
+\node[sym, below=11mm of author, text width=3.9cm] (lint) {\textbf{Advisory Linter}\\16 Static Lint Categories\\13.1\% Sess.\ / 35.7\% $r_0{\to}r_2$};
+\node[eng, below=11mm of rc, text width=3.2cm] (tel) {\textbf{Execution Telemetry}\\Coverage, Fallback,\\Script Gate/Step Misses};
+
+% Primary forward flow
+\draw[arr] (spec) -- (rc);
+\draw[arr] (rc) -- (author);
+\draw[arr] (author) -- (val);
+\draw[arr] (val.south) -- node[right, font=\sffamily\small] {Pass} (sim.north);
+
+% Blocking validator loops back to author (above row 1)
+\draw[arr] (val.north) -- ++(0,3.8mm) -| node[pos=0.25, above, font=\sffamily\small] {Blocking Retry ($2.7$--$3.4$ attempts)} (author.north);
+
+% Blocking validator emits advisory lints to linter, which feeds author (dashed)
+\draw[arr] (val.south west) |- ([yshift=-1mm]lint.east) -- ([yshift=-1mm]lint.east);
+\draw[arr, dashed] (lint.north) -- node[right, font=\sffamily\small, align=left] {Advisory\\Warnings} (author.south);
+
+% Engine telemetry channel routed cleanly below lint to telemetry, then up to reflection loop
+\draw[arr] (sim.south) -- ++(0,-4.5mm) -| node[pos=0.25, below, font=\sffamily\small] {Execution Traces} (tel.south);
+\draw[arr] (tel.north) -- node[left, font=\sffamily\small, align=right] {Reflection\\($r_0{\to}r_2$)} (rc.south);
+
+\end{tikzpicture}
+\caption{Overview of GITCG-Bench. An LLM clears an opening-route pre-check and blocking validation retries (95.0\% session fix) while an advisory linter logs non-blocking warnings (13.1\% fixed). Admissible policy portfolios execute deterministically with 0 play LLM calls (1.29\,s/game, 10/10 byte-identical), feeding execution telemetry to multi-round reflection ($r_0 \to r_2$, seeded $E_r = V_{r-1}$).}
+\label{fig:pipeline}
+\end{figure*}

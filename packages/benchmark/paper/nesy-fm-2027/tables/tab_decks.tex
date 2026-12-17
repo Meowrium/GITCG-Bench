@@ -1,0 +1,55 @@
+% Modeled on PTCG-Bench (arXiv:2605.29653) Table 3.
+% Columns #Eq / #Ev / #Sup list exact decoded Equipment, Event, and Support card counts (30 action cards total per deck, v4.0.0).
+% Cells marked [TODO] are reserved for manual domain descriptions (Archetype / Plan, Board Structure, Resource Focus, Agent Challenge).
+%
+% Full decoded v4.0.0 decklists for manual reference:
+% d0 (BJFRyhsQBCFx9XQQCkFR9pYQDFEx97QQDIGB/rkQDNKhC7wRDKLBDL0RDbJxD8gRDeEB):
+%   Characters: Rhodeia of Loch (2201), Fischl (1401), Fatui Pyro Agent (2301)
+%   Eq (3): 1x Paid in Full (223011), 2x Lucky Dog's Silver Circlet (312002)
+%   Ev (15): 1x Changing Shifts (332002), 2x Strategize (332004), 2x I Haven't Lost Yet! (332005), 1x Leave It to Me! (332006),
+%            1x Starsigns (332008), 2x Send Off (332013), 2x Adeptus' Temptation (333002), 2x Lotus Flower Crisp (333003), 2x Mondstadt Hash Brown (333006)
+%   Sup (12): 2x Liyue Harbor Wharf (321001), 2x Favonius Cathedral (321006), 1x Grand Narukami Shrine (321008),
+%             1x Sangonomiya Shrine (321009), 2x Sumeru City (321010), 2x Tubby (322006), 2x Liben (322008)
+%
+% d1 (AZGxyisOAaGR4mcPCBGh43sPCiHR954QDIEx+rQQDNGx/7wRDKLBDL0RDbJxEMgRDfEB):
+%   Characters: Mona (1203), Ningguang (1601), Barbara (1201)
+%   Eq (5): 1x Strategic Reserve (216011), 2x Sacrificial Fragments (311102), 2x Tenacity of the Millelith (312010)
+%   Ev (15): 1x Ancient Courtyard (330001), 2x Elemental Resonance: Woven Waters (331201), 2x Elemental Resonance: Soothing Water (331202),
+%            1x Leave It to Me! (332006), 1x Starsigns (332008), 1x Calx's Arts (332009), 1x Send Off (332013),
+%            1x Guardian's Oath (332014), 1x Adeptus' Temptation (333002), 2x Lotus Flower Crisp (333003), 2x Mushroom Pizza (333007)
+%   Sup (10): 2x Liyue Harbor Wharf (321001), 2x Sangonomiya Shrine (321009), 2x Sumeru City (321010), 2x Tubby (322006), 2x Liben (322008)
+%
+% d2 (ATAw4xwOAUBg5E8OBNDw7ZAPCRAA8ZcPCUBw9LwPC1DA9cgPDGCA9skQDLGQC9sRDjAA):
+%   Characters: Bennett (1303), Keqing (1403), Klee (1306)
+%   Eq (6): 2x Grand Expectation (213031), 2x Sacrificial Sword (311502), 2x Gambler's Earrings (312004)
+%   Ev (18): 1x Covenant of Rock (330002), 2x Elemental Resonance: Woven Flames (331301), 2x Elemental Resonance: Fervent Flames (331302),
+%            2x Wind and Freedom (331801), 2x The Bestest Travel Companion! (332001), 2x Strategize (332004),
+%            2x I Haven't Lost Yet! (332005), 2x Leave It to Me! (332006), 2x Lotus Flower Crisp (333003), 1x Tandoori Roast Chicken (333011)
+%   Sup (6): 2x Sumeru City (321010), 2x Timmie (322007), 2x Liben (322008)
+%
+% d3 (ASCg8gsPAzAQ9JcPCUBw9acPC1DQ9r0PDICA+dIPDdEgCtsQDqHQC+0QD+EQDvERDzAA):
+%   Characters: Fischl (1401), Mona (1203), Nahida (1703)
+%   Eq (3): 2x Gambler's Earrings (312004), 1x Wine-Stained Tricorne (312201)
+%   Ev (22): 1x Covenant of Rock (330002), 2x Wind and Freedom (331801), 2x The Bestest Travel Companion! (332001), 2x Changing Shifts (332002),
+%            1x Toss-Up (332003), 2x Strategize (332004), 2x I Haven't Lost Yet! (332005), 1x Leave It to Me! (332006),
+%            1x Starsigns (332008), 1x Calx's Arts (332009), 1x Send Off (332013), 2x Adeptus' Temptation (333002),
+%            1x Lotus Flower Crisp (333003), 2x Mondstadt Hash Brown (333006), 1x Tandoori Roast Chicken (333011)
+%   Sup (5): 2x Vanarana (321011), 1x Timmie (322007), 2x Rana (322017)
+
+\begin{table*}[tp]
+\centering
+\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lccc l p{4.2cm} p{3.7cm}@{}}
+\toprule
+Deck (Characters, \texttt{v4.0.0}) & \#Eq & \#Ev & \#Sup & Deck Type & Key Winning Point & Extra Challenge \\
+\midrule
+\texttt{d0}: Rhodeia--Fischl--Pyro Agent & 3 & 15 & 12 & Midrange & Summon-driven Electro-Charged damage with Pyro Agent finishing & Action-card resource allocation \\
+\texttt{d1}: Mona--Ningguang--Barbara & 5 & 15 & 10 & Control & High-damage burst after prolonged defense & Elemental aura cleansing and round extension via normal switches \\
+\texttt{d2}: Bennett--Keqing--Klee & 6 & 18 & 6 & Midrange Aggro & High-damage burst or sustained high-value pressure & Adapting strategies across opponents and rounds \\
+\texttt{d3}: Fischl--Mona--Nahida & 3 & 22 & 5 & Fast Aggro & High-frequency elemental reactions & Searching for maximum-value reaction chains \\
+\bottomrule
+\end{tabular}
+\caption{Deck composition and strategic profiles of the four \texttt{v4.0.0} GITCG-Bench decks. \#Eq/\#Ev/\#Sup denote Equipment, Event, and Support card counts (30 action cards per deck).}
+\label{tab:decks}
+\end{table*}

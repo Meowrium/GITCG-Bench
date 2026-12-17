@@ -1,0 +1,370 @@
+% AAAI-27 NeSy-FM Workshop Short Paper Submission (<= 4 pages excl. References & Appendices)
+\documentclass[letterpaper]{article} % DO NOT CHANGE THIS
+\usepackage[submission]{aaai2027}  % DO NOT CHANGE THIS
+\usepackage[hyphens]{url}  % DO NOT CHANGE THIS
+\usepackage{graphicx} % DO NOT CHANGE THIS
+\urlstyle{rm} % DO NOT CHANGE THIS
+\def\UrlFont{\rm}  % DO NOT CHANGE THIS
+\usepackage{natbib}  % DO NOT CHANGE THIS AND DO NOT ADD ANY OPTIONS TO IT
+\usepackage{caption} % DO NOT CHANGE THIS AND DO NOT ADD ANY OPTIONS TO IT
+\frenchspacing  % DO NOT CHANGE THIS
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,calc}
+
+\pdfinfo{
+/TemplateVersion (2027.1)
+}
+
+\setcounter{secnumdepth}{2}
+
+% Allow clean line breaks after hyphens in long open-source model names while keeping visible hyphens
+\newcommand{\mDS}{deepseek-\allowbreak v4.1-\allowbreak flash-\allowbreak 1017}
+\newcommand{\mQW}{qwen-\allowbreak 3.8-\allowbreak flash}
+\newcommand{\mMM}{mimo-\allowbreak v2.6-\allowbreak flash}
+\newcommand{\mGL}{glm-\allowbreak 5.3-\allowbreak flash}
+\newcommand{\mMX}{minimax-\allowbreak m3.1-\allowbreak flash}
+\newcommand{\stk}[2][c]{\begin{tabular}[t]{@{}#1@{}}#2\end{tabular}}
+
+\title{GITCG-Bench: Can LLMs Synthesize Verifiable Symbolic Strategies in Card Games?}
+\author{
+    Anonymous Submission
+}
+\affiliations{
+    Anonymous Affiliation
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Deploying large language models (LLMs) as direct turn-by-turn players in complex strategy games produces opaque reasoning traces that are slow, costly, and hard to verify. We instead ask whether LLMs can synthesize \emph{explicit structured symbolic strategies}---policies uniting a stateful \textbf{Intent Mesh}, ordered macro-action \textbf{Option Scripts}, and classic \textbf{decision-tree rules}---that are statically verified and deterministically executed with zero LLM calls during gameplay. We introduce \textbf{GITCG-Bench}, built on the version-pinned rules engine of \emph{Genius Invokation TCG} (\texttt{v4.0.0}). GITCG-Bench couples a multi-tier verification stack---an opening-route pre-check, a blocking validator, and a 16-category advisory linter---with an iterative author--reflect loop across 5 open-source Flash models, 4 competitive decks, and 3 generations ($r_0 \to r_2$), alongside a paired 3-arm structural ablation (\texttt{Flat} vs.\ \texttt{Mesh} vs.\ \texttt{Mesh+Script}) and a 1:1 live-agent contrast on \mDS. Across 27,000+ deterministic games, we find: (i) 0/100 1-shot authoring pass rate yet 99/100 primary admissibility via blocking retries (95.0\% rejection fix), (ii) a compliance cliff between blocking validation (95.0\%) and advisory linting (13.1\% in-session / 35.7\% $r_0 \to r_2$), (iii) limited evolutionary gains (\mDS: 54.1\% $\to$ 60.9\% M0; 82.1\% vs.\ baseline) driven by dice-allocation priorities, alongside an unresolved trade-off where 1-gen structured policies trail flat trees head-to-head, and (iv) 1,900$\times$ faster execution (1.29\,s vs.\ 2,451.2\,s/game) with 10/10 byte-identical determinism after amortized offline synthesis.
+\end{abstract}
+
+\section{Introduction}
+Large language models (LLMs) have advanced rapidly in code synthesis and multi-step reasoning, yet deploying them directly as turn-by-turn decision-makers in rule-dense strategy games remains unreliable \cite{hu2024survey,hu2024pokellmon,hua2026ptcgbench}. Free-form reasoning traces are opaque to verify, prone to legality errors, and exhibit shallow horizon behavior \cite{lehrach2025cwm}. Collectible card games (CCGs) amplify these challenges by coupling combinatorial card interactions, discrete dice/energy accounting, and strict legality checks. In our paired 6-game live-decision probe on \emph{Genius Invokation TCG} (GITCG), direct turn-by-turn \mDS{} play consumes a median of \textbf{197.5 LLM calls}, \textbf{35.32M tokens}, \textbf{9 tool errors}, and \textbf{2,451.2\,s (40.9\,min)} per game.
+
+By contrast, practical card-game AI relies on priority-ordered symbolic rule engines and decision trees because they are inspectable, deterministic, and amenable to static verification \cite{stiegler2018hearthstone,bastani2018viper}. This suggests a neuro-symbolic synthesis interface: rather than playing each turn online, an LLM \emph{authors and refines} an explicit structured policy (\texttt{Mesh+Script}) extending flat rule trees (\texttt{Flat}) into a stateful \textbf{Intent Mesh} and temporally extended \textbf{Option Scripts} \cite{sutton1999options}, while offloading checking and rollouts to formal verifiers and a deterministic engine.
+
+\input{figures/fig1_pipeline}
+
+We instantiate this paradigm on a community-developed, version-pinned open-source GITCG rules engine (\texttt{v4.0.0}). Because GITCG shares character and element names with \emph{Genshin Impact} while imposing distinct card costs and cooldowns, step-by-step LLMs suffer cross-world prior hallucinations. Deterministic execution (\texttt{10/10} byte-identical traces) cleanly separates \emph{symbolic admissibility} from \emph{strategic competence}. Complementing synthetic-card anti-contamination suites \cite{alrashed2026tcgbench}, version pinning supports curating decks across competitive patches. Our contributions are threefold:
+\begin{enumerate}
+    \item \textbf{Structured Policy \& Verification:} We formalize strategy synthesis over a three-layer JSON contract (intent mesh, option scripts, local/global rules) in General+Single portfolios, guarded by an opening-route pre-check, blocking validator, 16-category advisory linter, and replay-driven reflection.
+    \item \textbf{Benchmark, Ablation \& Live Contrast:} We evaluate 5 open-source Flash models $\times$ 4 \texttt{v4.0.0} decks $\times$ 3 generations ($r_0 \to r_2$) across 18,200 held-out and 1,680 anchor games, plus a paired 3-arm ablation (\texttt{Flat}, \texttt{Mesh}, \texttt{Mesh+Script}) and a 1:1 live contrast on \mDS.
+    \item \textbf{Empirical Diagnostics:} We quantify a blocking-vs-advisory cliff (95.0\% vs.\ 13.1\%), trace turn-cap stalls to unclosed drafts (12/14 sessions), link model gaps to dice priorities, note an H2H gap vs.\ \texttt{Flat}, and profile offline vs.\ play cost.
+\end{enumerate}
+
+\section{Related Work}
+\textbf{LLM Card \& Game Agents.} Prior work deploys LLMs online with step memory \cite{hu2024survey,hu2024pokellmon} or LLM-augmented minimax search \cite{karten2025pokechamp}. PTCG-Bench \cite{hua2026ptcgbench} and synthetic TCG-Bench \cite{alrashed2026tcgbench} evaluate turn-by-turn play, while \citet{kelidari2026goldstandard} stress fixed anchors alongside self-play. GITCG-Bench instead compiles policies offline into verified symbolic artifacts executed with zero LLM calls during play.
+
+\textbf{Symbolic Policy Synthesis \& Verification.} Classic CCG bots use ontology rules \cite{stiegler2018hearthstone} or distilled trees \cite{bastani2018viper}, while hierarchical RL models macro-actions as options \cite{sutton1999options}. Recent LLM work synthesizes code policies \cite{liang2023cap,wang2023voyager}, code world models \cite{lehrach2025cwm}, response oracles \cite{hennes2026csro}, and refined trees \cite{lin2024rlllmdt,zhang2026copitree,sygkounas2026memento}. GITCG-Bench adopts composite generate--verify--repair \cite{feldstein2024nesy,kambhampati2024llmmodulo} and verbal reflection \cite{shinn2023reflexion}, testing self-correction \cite{huang2024selfcorrect} under blocking vs.\ advisory checks.
+
+\section{GITCG-Bench: Synthesis \& Verification}
+\subsection{Problem Formulation \& Zero Human Priors}
+Let $\mathcal{E}$ be the deterministic GITCG engine (\texttt{v4.0.0}), $C$ a deck and schema specification, and $\mathcal{T}$ the space of structured policies. Synthesis runs in two nested loops: (1) an \textbf{inner authoring loop} (per-opponent authoring plus portfolio composition) where the LLM clears the opening-route pre-check, drafts a General policy plus four opponent-specific Single policies, and repairs blocking rejections $\mathcal{V}_{\text{block}}(T^{(0)}) = \emptyset$; and (2) an \textbf{outer evolutionary loop} ($r \in \{0,1,2\}$) where seeded rollouts in $\mathcal{E}$ return structured replays and execution telemetry $f^{(r)} = \mathcal{V}_{\text{sim}}(\mathcal{E}, T^{(r)})$ for iterative patching to $T^{(r+1)}$. Crucially, \textbf{no human strategic priors, deck guides, or matchup heuristics are injected into the prompts}: system and task prompts specify only the official GITCG game rules, versioned card/skill texts, and policy schema constraints, testing autonomous rule discovery from scratch.
+
+\subsection{Structured Policy Contract}
+Enforced by static schemas and domain validation, the structured policy (\texttt{Mesh+Script}) extends flat rule trees (\texttt{Flat}) with three JSON layers: (1) \textbf{Intent Mesh}, an order-independent graph of strategic states (\texttt{setup}, \texttt{pivot}, \texttt{convert}, \texttt{burst}, \texttt{survive}, \texttt{exit}) with entry conditions, unique priorities, closed transitions, exit verdicts, and bounded horizons; (2) \textbf{Option Scripts}, ordered macro steps pairing a checkpoint gate, action template, and recovery behavior (\texttt{abort}, \texttt{next-step}/\texttt{skip-step}, \texttt{fallback-to-rules}, \texttt{restart}), preempted whenever intent exit verdicts or edges fire; and (3) \textbf{Local-First + Global Rules}, evaluated deterministically as active script $\to$ intent rules $\to$ phase/global rules $\to$ fallback. Disabling intents recovers \texttt{Flat} exactly.
+
+\subsection{Multi-Tier Verification Stack}
+Four symbolic mechanisms span synthesis: (i) \textbf{Opening-Route Pre-Check}, requiring $\ge 2$ statically valid opening action sequences against deck vocabularies before releasing mesh/script skeletons; (ii) \textbf{Blocking Validator}, rejecting invalid closed-set fields, unclosed state transitions, duplicate priorities, or out-of-deck IDs for retry; (iii) \textbf{Advisory Linter}, surfacing non-blocking warnings across \textbf{16 static lint categories} (\texttt{card-face}, \texttt{chain}, \texttt{repetition}, \texttt{sequence}, \texttt{mesh}, \texttt{script}, \texttt{play-timing}, \texttt{reachability}, etc.); and (iv) \textbf{Execution Telemetry}, logging intent activations, script advances, gate/step misses, rule hits, and fallbacks.
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{2.85pt}
+\begin{tabular}{@{}lcccccccccc@{}}
+\toprule
+Model & Clean & 1S & \stk{Refl.\\$r_1$/$r_2$} & Att. & \stk{M0\\$r_0$} & \stk{M0 $r_2$\\{[95\% CI]}} & \stk{M1\\$r_2$/$r_0$} & \stk{vs.\\Base} & \stk{vs.\\Rand} & \stk{FB\\($r_2$)} \\
+\midrule
+deepseek-v4.1-flash-1017 & 20/20 & 0/20 & 4/4 & 3.30 & 54.1\% & \stk{\textbf{60.9\%}\\{[58.6, 63.1]}} & \textbf{56.0\%} & \textbf{82.1\%} & \textbf{100.0\%} & 11.7\% \\
+qwen-3.8-flash           & 20/20 & 0/20 & 4/4 & 2.70 & \textbf{58.5\%} & \stk{56.2\%\\{[53.9, 58.5]}} & 49.8\% & 70.5\% & \textbf{100.0\%} & 5.0\% \\
+mimo-v2.6-flash          & 19/20 & 0/20 & 4/4* & 2.95 & 52.0\% & \stk{49.4\%\\{[47.1, 51.7]}} & 51.1\% & 70.5\% & 97.3\% & \textbf{0.0\%} \\
+glm-5.3-flash            & 20/20 & 0/20 & 4/4 & 3.40 & 47.0\% & \stk{45.1\%\\{[42.8, 47.4]}} & 51.1\% & 63.4\% & 97.3\% & 16.9\% \\
+minimax-m3.1-flash       & 20/20 & 0/20 & 0/4 (PR) & 3.25 & 38.4\% & \stk{38.4\%\\{[36.2, 40.7]}} & 49.8\% & 66.1\% & 98.2\% & 4.5\% \\
+\bottomrule
+\end{tabular}
+\caption{Main benchmark across 5 open-source Flash models (\texttt{v4.0.0}, $n=1{,}792$/model/gen; Anchors $n=56$/cell). * \mMM{} recovered one collision at $r_2$; \mMX{} retains $r_0$ via audited parent retention (PR). Excluding PR/recovered units ($n=1{,}120$) preserves exact model ranking: \mDS{} (58.6\%) $>$ \mQW{} (53.4\%) $>$ \mMM{} (44.8\%) $>$ \mGL{} (41.1\%).}
+\label{tab:main}
+\end{table*}
+
+\subsection{Protocol, Auditable Recovery \& Ablation}
+\textbf{Main Benchmark.} We evaluate five open-source Flash models (\mDS, \mQW, \mGL, \mMM, \mMX; max thinking, 65k tokens, 128k Qwen author) across four \texttt{v4.0.0} decks (\texttt{d0}--\texttt{d3}; App.~\ref{app:prov}) for $K=2$ generations (turn caps 8/8/10 for compose/single/reflect). Training isolates generations via rotated seed pools ($E_r = V_{r-1}$); held-out evaluation runs \textbf{18,200 games} (15,960 M0/M0s symmetric + 2,240 M1 vs.\ $r_0$) plus \textbf{120 anchor cells} (1,680 games vs.\ \texttt{baseline}/\texttt{random}).
+
+\textbf{Auditable Recovery.} Failed/retried sessions are preserved in the artifact archive rather than hidden: one \mMM{} authoring unit fell back to a prior clean $r_0$ family, one \mMM{} $r_2$ retry cleared after an orchestration collision, and \mMX{} retained $r_0$ across $r_1/r_2$ (PR) after missing reflection verdict fields (normal reflect pass: \textbf{16/20}; App.~\ref{app:cases}).
+
+\textbf{Ablation \& Live Contrast.} Paired 3-arm ablation (\mDS, \mQW) compares \texttt{Flat}, \texttt{Mesh}, and \texttt{Mesh+Script} ($r_0 \to r_1$; 3$\times$2,016 official + 1,536 H2H/baseline games). Separately, we run all 6 matchups among \texttt{d0}--\texttt{d3} with live tool-calling \mDS{} on \texttt{v4.0.0}.
+
+\section{Experiments and Analysis}
+\subsection{Experimental Verification \& Fairness}
+All runs use the pinned \texttt{v4.0.0} engine with symmetric seat assignment. Seat-0 win rates confirm unbiased evaluation: \textbf{49.7\%} (M0+M0s, $n=15{,}960$), \textbf{51.2\%} (M1, $n=2{,}240$), and \textbf{49.5\%} (anchors, $n=1{,}680$). Replay passes \textbf{10/10 byte-identical} traces across 10 diverse $r_2$ games (App.~\ref{app:rules}).
+
+\subsection{Main Results, Behavioral Diagnosis \& Live Contrast}
+\textbf{Main Trajectory (Table~\ref{tab:main}).} All 100 authoring units pass the opening-route pre-check (100\%), and 99/100 finish cleanly in primary budgets despite 0/100 1-shot pass rate (mean 2.70--3.40 attempts). At $r_0$, \mQW{} leads (58.5\% M0), yet only \mDS{} compounds gains across $r_0 \to r_1 \to r_2$ (54.1\% $\to$ 55.4\% $\to$ \textbf{60.9\%}), beating its frozen $r_0$ (56.0\%) and \texttt{baseline} (82.1\%). Overall evolutionary gains are modest: three models stay flat or decline.
+
+\textbf{Play Quality \& Dice-Allocation Bottlenecks.} Inspecting $r_2$ execution traces ($n=1{,}792$ games/model; App.~\ref{app:cost}) shows that without human priors, models do not reliably discover high-value human-standard lines, and intended plans often fail to execute cleanly. Because local decision trees lack multi-step lookahead, fine-grained choices requiring horizon foresight remain out of reach. Cross-model win-rate gaps arise primarily from action-priority miscalibration that fails to convert dice into damage: skill-dice share (67.8\% $\to$ 65.5\% $\to$ 64.8\% $\to$ 62.3\% $\to$ 60.7\%) and mean preview damage (32.87 $\to$ 31.75 $\to$ 30.66 $\to$ 29.78 $\to$ 27.63/game) track M0 win rate monotonically across the 5 models. Notably, \mMX{} expends \textbf{10.2\% of all spent dice} (5.17/game across 5.45 switches/game, vs.\ \textbf{3.6\%} / 2.00 for \mDS) on character switches---\textbf{51.1\%} (4,990/9,763) back-to-back in-round and \textbf{71.5\%} (6,976/9,763) with no subsequent skill that round---causing idle dice burn and cutting skill dice to 30.89/game (vs.\ 37.54 for \mDS).
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{2.9pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Arm ($r_0{\to}r_1$) & Clean & \stk{Lint/\\100u} & \stk{Mesh/\\Scr.\,\%} & \stk{vs.\\Flat} & \stk{vs.\\Base} \\
+\midrule
+\texttt{Flat} & 40/40 & 67.35 & 0 / 0 & --- & \textbf{79.5\%} \\
+\texttt{Mesh} & 40/40 & 54.78 & 100 / 0 & 38.9\% & 75.6\% \\
+\texttt{Mesh+Script} & 40/40 & \textbf{45.86} & 100 / 23.4 & 37.5\% & 68.6\% \\
+\bottomrule
+\end{tabular}
+\caption{Three-arm ablation (\mDS{} and \mQW, $r_0\to r_1$; vs.\ Base $n=256$). Structured layers cut lint by 31.9\% yet trail \texttt{Flat} H2H ($n=256$); \texttt{Mesh+Script} leads \texttt{Mesh} at $r_1$ (53.5\%, +3.5\,pp, $n=128$).}
+\label{tab:ablation}
+\end{table}
+
+\textbf{Structural Ablation (Table~\ref{tab:ablation}).} Enabling Intent Meshes (100\%) and Option Scripts (23.4\%) cuts lint density by 31.9\% ($67.35 \to 45.86$/100u). Qualitatively, structured policies (\texttt{Mesh} and \texttt{Mesh+Script}) articulate finer-grained, more human-aligned strategic intents than \texttt{Flat} (though a gap to human play persists), yet 1-gen structured policies lose paired H2H matches against \texttt{Flat} (38.9\% and 37.5\%). Why explicit intent meshes underperform simpler flat trees H2H despite fewer lints remains unidentified and is left for future work.
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{2.9pt}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Metric (\texttt{v4.0.0}) & Live Agent ($n=6$) & Compiled Policy \\
+\midrule
+LLM Calls & 197.5/g; 0 offl. & \stk{\textbf{0/game} play;\\(34.3+7.5)/d$\times$r} \\
+Tokens* & 35.32M/g; 0 offl. & \stk{\textbf{0/game} play;\\(1.97M+3.69M)/d$\times$r} \\
+Wall ($c=1$) & 2,451.2\,s/g; 0 offl. & \stk{\textbf{1.29\,s/game} play;\\(2,642+408)\,s/d$\times$r} \\
+\stk[l]{Play Err.\ /\\Offl.\ Rej.} & \stk{9.0/g (53 tot.);\\N/A} & \stk{\textbf{0/game} play;\\13+11 offl.\ (fixed)} \\
+Determinism & Non-det. & \textbf{4/4} (All: \textbf{10/10}) \\
+176-Game Play & $\sim$5.0 days & \stk{\textbf{226.6\,s} ($c{=}1$) /\\44.1\,s ($c{=}14$)} \\
+\bottomrule
+\end{tabular}
+\caption{Live agent vs.\ compiled policy (\mDS; offline per deck $\times$ round, d$\times$r, *89.8\%/87.2\% cached). Across all 5 models, 4/80 rejected offline sessions hit turn caps (Table~\ref{tab:main}).}
+\label{tab:live}
+\end{table}
+
+\textbf{Live vs.\ Compiled Contrast (Table~\ref{tab:live}).} Both pipelines call the LLM: offline synthesis pays (34.3+7.5) calls, (1.97M+3.69M) tokens, and (2,642+408)\,s per deck and reflect round while resolving 13+11 validator rejections (5.0\% of all rejected sessions benchmark-wide still stall at turn caps). Once compiled, play needs 0 LLM calls at 1.29\,s/game (\textbf{1,900$\times$} faster play, 0 play tool errors, breaking even on wall-clock after $\sim$2 games/deck).
+
+\subsection{Neuro-Symbolic Diagnostic Analysis}
+Across main sessions, \textbf{76/80 (95.0\%)} blocking-rejected sessions (83.4\% of 145 events) resolved, versus only \textbf{177/1,352 (13.1\%)} tracked advisory warnings fixed in-session (\texttt{card-face} 6.2\%, \texttt{repetition} 14.2\%, \texttt{sequence} 21.9\%; 694 left at $r_2$, 35.7\% $r_0{\to}r_2$ turnover) \cite{huang2024selfcorrect}. Auditing all 14 non-clean sessions finds \textbf{12/14 (85.7\%)} are \textbf{Bucket A (Unclosed Valid Draft)} (\mMX{} $r_1$ missing verdicts; 0/14 Bucket B; 2/14 Bucket C truncation/parse in \mMM), while \textbf{870/1,100 (79.1\%)} evolved rule keys stayed byte-identical and 80 $r_2$ runs logged 8,817 script gate fails vs.\ 943 advances (App.~\ref{app:cases}).
+
+\section{Limitations, Future Work, and Conclusion}
+\textbf{Limitations \& Future Work.} Four concrete directions stand out: (1) testing closed-source frontier models alongside open-source Flash models to analyze differences in strategic reasoning and symbolic policy authoring; (2) diagnosing and fixing why explicit Intent-Mesh variants trail simpler flat rule trees head-to-head despite lower lint density; (3) integrating lightweight lookahead search so compiled policies can make fine-grained horizon-dependent choices beyond pure decision trees; and (4) expanding deck coverage beyond midrange, control, and aggro archetypes to include combo/OTK decks, testing whether zero-prior synthesis can discover narrow, high-payoff multi-card lethal lines without external hints.
+
+\textbf{Conclusion.} Under an offline synthesis harness without strong external baselines or human strategic priors injected into prompts, open-source LLMs can generate and iteratively refine symbolic policies to lift win rates while delivering 1,900$\times$ faster execution (1.29\,s/game), zero play-time LLM calls, and 10/10 determinism once compilation is amortized. However, overall evolutionary gain amplitude remains modest, constrained by dice-allocation miscalibration, local tree expressiveness, and a sharp 95.0\% vs.\ 13.1\% blocking-vs-advisory compliance cliff.
+
+\textbf{Code \& Data.} Anonymous review code: \url{https://anonymous.4open.science/r/GITCG-Bench-E070/}. To preserve double-blind anonymity, the full 26.9\,GB (1.1\,GB compressed) trace archive will be released publicly upon acceptance.
+% Camera-ready only (uncomment after acceptance, removing [submission]):
+% Code: \url{https://github.com/Meowrium/GITCG-Bench}
+% Data: \url{https://huggingface.co/datasets/Meowrium/GITCG-Bench-20261129}
+% \section*{Acknowledgments}
+% We thank piovium and the open-source community for developing and supporting the Genius Invokation TCG rules simulator (\url{https://github.com/piovium/genius-invokation}) that underpins GITCG-Bench.
+
+\bibliography{references}
+
+% =========================================================================
+% APPENDICES (Unlimited Length in NeSy-FM Workshop)
+% =========================================================================
+\appendix
+
+\section{GITCG Rules and Engine Overview}
+\label{app:rules}
+\subsection{Complete GITCG Rules}
+GITCG-Bench follows the official rules of \emph{Genius Invokation TCG} (\texttt{v4.0.0}). Each match is a two-player, turn-based zero-sum game in which each player brings a deck of 3 distinct Character cards and 30 Action cards (Equipment, Event, and Support cards), with hidden hands and deck orders alongside public board zones (active/standby characters, HP, energy, statuses, summons, and support slots). At the start of each round, players roll 8 eight-sided elemental dice (covering seven elements plus Omni dice) and alternate taking Fast Actions (playing Equipment, Events, or Supports, or Elemental Tuning by discarding a card to convert a die's element) or Combat Actions (using character skills, switching the Active Character, or Declaring End to pass initiative and determine next-round first player). Combat actions trigger elemental applications, reactions, summons, and Energy accumulation toward high-impact Elemental Bursts. A player wins immediately upon defeating all three opposing Character cards.
+
+\subsection{Deterministic Engine Implementation}
+We execute all rollouts on the community-developed open-source GITCG rules simulator pinned strictly to \texttt{v4.0.0}. The engine enforces full legality checks, resolves trigger and reaction priority queues deterministically, and exposes both an online tool-calling harness for turn-by-turn LLM play and an offline policy interpreter. Controlled evaluation assigns symmetric seat pairs (Seat 0 vs.\ Seat 1) across seeded rollouts, yielding 10/10 byte-identical action-trace hashes across re-simulated $r_2$ matches.
+
+Figure~\ref{fig:simboard} illustrates the simulator's board state representation during an interactive match. For each player, the interface displays: (i) three Character cards (top/bottom center) indicating HP, Energy, active vs.\ standby status, equipped cards (weapons, artifacts, talents), and attached character or elemental statuses; (ii) the Support Zone (left of the characters); (iii) the Summon Zone (right of the characters, with usage counters); (iv) the Draw Deck and round indicator (far left); and (v) the active player's hand cards (bottom center), character skill buttons (bottom right), current Elemental Dice (bottom right), and the opponent's remaining dice count badge (top right, alongside hidden opponent hand backs). Automated benchmark rollouts execute the same state-transition engine headlessly without browser rendering.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.86\textwidth]{figures/sim_board.png}
+\caption{Simulator board interface for GITCG (\texttt{v4.0.0}, player identifiers anonymized for review). The board exposes both sides' three Character cards (equipment icons, active vs.\ standby state, HP, Energy, and character/elemental statuses), Support Zone (left), Summon Zone (right), Draw Deck and round counter (far left), active hand cards (bottom center), own Elemental Dice and skill controls (bottom right), and opponent remaining dice count (top right). Benchmark games run headlessly on this identical deterministic rules engine.}
+\label{fig:simboard}
+\end{figure*}
+
+\section{Structured Policy Contract \& Full 16-Kind Static Lint Distribution}
+\label{app:schema}
+A structured policy artifact specifies deck/opponent context (\texttt{v4.0.0}), opening setup (\texttt{mulligan}, \texttt{active}), \texttt{intents[]}, global \texttt{rules[]}, \texttt{phases[]}, \texttt{predictions}, and \texttt{fallback}. During execution, the deterministic interpreter resolves actions via strict precedence: active script step (after preemption checks on horizon, success/fail/interrupt conditions, and transitions) $\to$ intent rules $\to$ phase/global rules $\to$ fallback. Table~\ref{tab:lint16} reports deduplicated lint counts across all 100 main trees at $r_0$ (1,225 rules + 152 script steps = 1,377 units; 7.26/tree) and $r_2$ (1,175 rules + 140 script steps = 1,315 units; 6.94/tree), plus $r_0 \to r_2$ turnover across the 4 evolved open-source models (80 trees).
+
+\begin{table}[tbp]
+\centering
+\small
+\setlength{\tabcolsep}{2.9pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Lint Category & $r_0$ & Share & $r_2$ & Fix \\
+\midrule
+\texttt{chain}                 & 196 & 27.0\% & 204 & 56.9\% \\
+\texttt{repetition}            & 148 & 20.4\% & 137 & 31.4\% \\
+\texttt{play-timing}           & 131 & 18.0\% & 129 & 28.7\% \\
+\texttt{mesh}                  & 114 & 15.7\% & 109 & 8.0\%  \\
+\texttt{reachability}          & 50  & 6.9\%  & 46  & 35.0\% \\
+\texttt{card-face}             & 37  & 5.1\%  & 31  & 21.2\% \\
+\texttt{script}                & 21  & 2.9\%  & 13  & 61.5\% \\
+\texttt{estimate-blindspot}    & 13  & 1.8\%  & 12  & 36.4\% \\
+\texttt{sequence}              & 11  & 1.5\%  & 9   & 66.7\% \\
+\texttt{reason-immediacy}      & 5   & 0.7\%  & 4   & 20.0\% \\
+Zero-count (6 kinds)* & 0 & 0.0\% & 0 & --- \\
+\midrule
+Total / 100u & 726 / 52.7 & 100\% & 694 / 52.8 & 35.7\% \\
+\bottomrule
+\end{tabular}
+\caption{Deduplicated advisory lint findings across 100 main trees ($r_0$ vs.\ $r_2$) and evolved-model fix rate (80 trees). *Zero-count categories: \texttt{contradiction}, \texttt{tuning}, \texttt{reason-defid}, \texttt{estimate-leg-true-zero}, \texttt{energy-feasibility}, \texttt{roles}.}
+\label{tab:lint16}
+\end{table}
+
+\section{Stage-Level Cost, Dice/Switch Diagnostics \& Turn-Cap Breakdown}
+\label{app:cost}
+Figure~\ref{fig:diagnostics} plots the generational M0 trajectories alongside the blocking-vs-advisory compliance cliff. Table~\ref{tab:behav} breaks down exact $r_2$ dice allocation, switch redundancy, and preview damage across all five open-source Flash models ($n=1{,}792$ games/model), Table~\ref{tab:stagecost} summarizes token usage (with prompt caching) and wall-clock time per synthesis stage, and Table~\ref{tab:turncap} summarizes all 14 non-clean sessions across primary and recovery runs.
+
+\input{figures/fig2_diagnostics}
+
+\begin{table*}[tp]
+\centering
+\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lccccccccc@{}}
+\toprule
+Model ($r_2$ Sym., $n=1{,}792$) & \stk{Dice\\/g} & \stk{Skill Dice\\(Dice/g)} & \stk{Card\\Dice} & \stk{Switch Dice\\(Dice/g)} & \stk{Sw.\\/g} & \stk{Consec.\ Sw.\\(\%)} & \stk{Sw.\ No-\\Skill} & \stk{Prev.\\Dmg/g} & \stk{Dmg\\/Die} \\
+\midrule
+deepseek-v4.1-flash-1017 & 55.36 & \textbf{67.8\%} (37.54) & 28.6\% & \textbf{3.6\%} (2.00) & 2.00 & \textbf{10.9\%} (389) & \textbf{36.2\%} & \textbf{32.87} & \textbf{0.594} \\
+qwen-3.8-flash           & 56.65 & 65.5\% (37.09) & 28.2\% & 6.3\% (3.58) & 3.70 & 24.3\% (1,607) & 44.2\% & 31.75 & 0.560 \\
+mimo-v2.6-flash          & 55.28 & 64.8\% (35.85) & 25.6\% & 9.6\% (5.29) & 5.40 & 35.7\% (3,454) & 52.6\% & 30.66 & 0.555 \\
+glm-5.3-flash            & 57.64 & 62.3\% (35.90) & 31.9\% & 5.8\% (3.33) & 3.63 & 27.0\% (1,756) & 52.2\% & 29.78 & 0.517 \\
+minimax-m3.1-flash       & 50.85 & 60.7\% (30.89) & 29.1\% & 10.2\% (5.17) & 5.45 & 51.1\% (4,990) & 71.5\% & 27.63 & 0.543 \\
+\bottomrule
+\end{tabular}
+\caption{Action-level dice allocation and character-switch redundancy across all 5 open-source Flash models ($r_2$ held-out symmetric tournament, $n=1{,}792$ traces/model). Higher skill-dice share and lower idle switching align monotonically with cross-model M0 win rate (Table~\ref{tab:main}).}
+\label{tab:behav}
+\end{table*}
+
+\begin{table*}[tp]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}llccccccc@{}}
+\toprule
+Stage & Model & $n$ & \stk{Clean\\/Act.} & \stk{Prompt\\Med/Tot} & \stk{Cache\\\%} & \stk{Compl.\\Med/Tot} & \stk{Reas.\\Tot} & \stk{Wall s\\Med/Tot} \\
+\midrule
+Author-Gen. & deepseek-v4.1-flash-1017 & 4  & 4/4  & 179.6k/0.72M & 89.6\% & 63.7k/0.25M & 0.20M & 399/1,654 \\
+Author-Gen. & qwen-3.8-flash           & 4  & 4/4  & 157.5k/0.69M & 63.4\% & 66.2k/0.28M & 0.19M & 636/2,535 \\
+Author-Gen. & glm-5.3-flash            & 4  & 4/4  & 190.9k/0.73M & 11.0\% & 137.4k/0.55M & 0.50M & 3,211/12,861 \\
+Author-Gen. & mimo-v2.6-flash          & 4  & 3/4  & 207.0k/0.82M & 76.2\% & 89.2k/0.37M & 0.32M & 2,611/10,548 \\
+Author-Gen. & minimax-m3.1-flash       & 4  & 4/4  & 207.0k/0.83M & 69.9\% & 84.4k/0.32M & 0.25M & 657/2,497 \\
+Author-Sgl. & deepseek-v4.1-flash-1017 & 16 & 16/16 & 294.6k/4.71M & 91.6\% & 60.3k/0.97M & 0.85M & 346/6,242 \\
+Author-Sgl. & qwen-3.8-flash           & 16 & 16/16 & 289.8k/4.19M & 87.7\% & 41.7k/0.72M & 0.59M & 428/7,501 \\
+Author-Sgl. & glm-5.3-flash            & 16 & 16/16 & 322.2k/5.14M & 67.0\% & 108.8k/1.83M & 1.71M & 2,457/41,200 \\
+Author-Sgl. & mimo-v2.6-flash          & 16 & 16/16 & 333.1k/5.08M & 83.1\% & 29.2k/0.52M & 0.45M & 816/14,719 \\
+Author-Sgl. & minimax-m3.1-flash       & 16 & 16/16 & 386.6k/5.98M & 87.0\% & 29.6k/0.52M & 0.44M & 237/3,941 \\
+Compose     & deepseek-v4.1-flash-1017 & 4  & 4/4  & 225.1k/0.83M & 80.0\% & 111.2k/0.41M & 0.40M & 675/2,671 \\
+Compose     & qwen-3.8-flash           & 4  & 4/4  & 261.0k/0.92M & 79.4\% & 47.5k/0.20M & 0.20M & 470/1,991 \\
+Compose     & glm-5.3-flash            & 4  & 4/4  & 96.8k/0.40M  & 56.0\% & 49.0k/0.20M & 0.20M & 1,240/4,901 \\
+Compose     & mimo-v2.6-flash          & 4  & 3/4  & 133.0k/0.51M & 82.3\% & 16.0k/0.17M & 0.17M & 478/5,327 \\
+Compose     & minimax-m3.1-flash       & 4  & 4/4  & 173.1k/0.71M & 79.0\% & 8.7k/0.04M  & 0.04M & 104/411 \\
+Reflect     & deepseek-v4.1-flash-1017 & 4  & 4/4  & 3,642k/14.41M & 87.2\% & 85.4k/0.33M & 0.28M & 417/1,631 \\
+Reflect     & qwen-3.8-flash           & 4  & 4/4  & 3,700k/14.31M & 89.9\% & 56.8k/0.24M & 0.17M & 521/2,038 \\
+Reflect     & glm-5.3-flash            & 4  & 4/4  & 2,592k/11.94M & 79.2\% & 127.6k/0.50M & 0.45M & 2,122/8,187 \\
+Reflect     & mimo-v2.6-flash          & 4  & 3/4  & 4,305k/16.44M & 93.1\% & 133.4k/0.59M & 0.55M & 3,395/14,481 \\
+Reflect (PR)& minimax-m3.1-flash       & 4  & 0/0  & 10,155k/41.36M & 99.7\% & 76.8k/0.29M & 0.25M & 1,061/5,681 \\
+\bottomrule
+\end{tabular}
+\caption{Stage-level token, prompt-cache hit rate, reasoning token, and wall-clock consumption in the main benchmark.}
+\label{tab:stagecost}
+\end{table*}
+
+\begin{table}[tbp]
+\centering
+\small
+\setlength{\tabcolsep}{2.9pt}
+\begin{tabular}{@{}lccp{3.2cm}@{}}
+\toprule
+Failure Bucket & Sess. & Share & Primary Root Cause \\
+\midrule
+A: Unclosed Draft & 12 & 85.7\% & \mMX{} $r_1$ (turns 10--16): verdicts \\
+B: Val.\ Thrashing & 0 & 0.0\% & --- \\
+C: Trunc.\ / Proto. & 2 & 14.3\% & \mMM{} $r_0$ (length, parse, empty) \\
+\bottomrule
+\end{tabular}
+\caption{Turn-cap taxonomy across all 14 non-clean sessions (primary + archived recovery attempts).}
+\label{tab:turncap}
+\end{table}
+
+\section{Decks, Live-Agent Breakdown \& Evaluation Suite Summary}
+\label{app:prov}
+Table~\ref{tab:decks} summarizes the four \texttt{v4.0.0} benchmark decks (held-out $r_2$ win rates: \texttt{d0} 49.0\%, \texttt{d1} 60.0\%, \texttt{d2} 55.6\%, \texttt{d3} 35.4\%; decoded 30-card lists are archived in the table source comments). Table~\ref{tab:live6} details every game of the live probe (\mDS, \texttt{v4.0.0}), Table~\ref{tab:h2hfull} lists all paired cross-arm ablation H2H cells, and Table~\ref{tab:prov} summarizes each evaluation suite and probe split in the benchmark.
+
+\input{tables/tab_decks}
+
+\begin{table*}[tp]
+\centering
+\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}l p{3.8cm} p{7.4cm}@{}}
+\toprule
+Evaluation Suite / Split & Volume ($n$) & Experimental Purpose \\
+\midrule
+Main Offline Synthesis \& Reflection & 140 active + 12 recovery sess. & Measure compilation reliability, validator vs.\ linter repair, and token cost across 5 models \\
+Held-Out Cross-Model Tournament (M0/M0s) & 15,960 symmetric games & Evaluate cross-model strength ($r_0, r_1, r_2$) with Seat 0/1 pairing and rotated seeds \\
+Generational Self-Play Anchor (M1) & 2,240 games & Measure each model's $r_1/r_2$ portfolio against its own frozen $r_0$ baseline \\
+Fixed External Anchors & 1,680 games (120 cells) & Benchmark every generation against deterministic heuristic baseline and random policies \\
+3-Arm Structural Ablation & 6,048 official + 1,536 H2H & Isolate contributions of Intent Meshes and Option Scripts vs.\ flat rule trees \\
+Live-Agent \& Engine Probes & 6 live + 232 timing + 10 replay & Compare online turn-by-turn cost against compiled play and verify 10/10 determinism \\
+\bottomrule
+\end{tabular}
+\caption{Summary of evaluation suites and verification probes conducted on the version-pinned \texttt{v4.0.0} GITCG simulator.}
+\label{tab:prov}
+\end{table*}
+
+\begin{table}[tbp]
+\centering
+\small
+\setlength{\tabcolsep}{2.9pt}
+\begin{tabular}{@{}lccccrr@{}}
+\toprule
+Matchup & Win & Rnd & Wall (s) & Calls & Tokens & Err \\
+\midrule
+\texttt{01 d0-d1} & P0 & 9 & 2,594.8 & 217 & 57.33M & 10 \\
+\texttt{02 d0-d2} & P1 & 6 & 2,227.9 & 178 & 25.13M & 8 \\
+\texttt{03 d0-d3} & P0 & 7 & 2,307.7 & 171 & 26.95M & 7 \\
+\texttt{04 d1-d2} & P1 & 8 & 2,919.6 & 225 & 46.31M & 8 \\
+\texttt{05 d1-d3} & P1 & 8 & 2,878.1 & 235 & 43.68M & 10 \\
+\texttt{06 d2-d3} & P1 & 5 & 1,987.2 & 164 & 21.18M & 10 \\
+\midrule
+\stk[l]{Med.\\(Tot.)} & --- & 7.5 & 2,451.2 & \stk[r]{197.5\\(1,190)} & \stk[r]{35.32M\\(220.6M)} & \stk[r]{9.0\\(53)} \\
+\bottomrule
+\end{tabular}
+\caption{Per-game metrics for live turn-by-turn \mDS{} on \texttt{v4.0.0} (\texttt{0} engine I/O errors across 6/6 games).}
+\label{tab:live6}
+\end{table}
+
+\begin{table}[tbp]
+\centering
+\small
+\setlength{\tabcolsep}{2.9pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Cross-Arm Paired H2H & Slice & $n$ & W--D--L & WR \% \\
+\midrule
+\texttt{Mesh} vs.\ \texttt{Flat} & $r_0$ / $r_1$ & 128/ea & \stk{48-0-80 /\\51-1-76} & \stk{37.5\% /\\40.2\%} \\
+\texttt{Mesh+Script} vs.\ \texttt{Flat} & $r_0$ / $r_1$ & 128/ea & \stk{51-1-76 /\\44-1-83} & \stk{40.2\% /\\34.8\%} \\
+\texttt{Mesh+Script} vs.\ \texttt{Mesh} & $r_0$ / $r_1$ & 128/ea & \stk{59-3-66 /\\68-1-59} & \stk{47.3\% /\\53.5\%} \\
+\bottomrule
+\end{tabular}
+\caption{Controlled paired-seed cross-arm ablation H2H (\texttt{v4.0.0}, 16 games $\times$ 2 models $\times$ 4 decks per generation; \mDS{} and \mQW).}
+\label{tab:h2hfull}
+\end{table}
+
+\section{Recovery Notes \& Case-Study Patch Excerpts}
+\label{app:cases}
+All recovery interventions are preserved in the released archives: (1) \mMM{} reused a clean 4-turn $r_0$ family for one General policy after an 8-turn opening-route failure; (2) \mMM{} (\texttt{d1} $r_2$) and ablation \texttt{Mesh+Script} (\mQW{} \texttt{d0} $r_1$) each archived one initial orchestration collision and succeeded cleanly within their 10-turn budgets (8 and 9 turns); (3) \mMX{} retained $r_0$ via audited parent retention across $r_1/r_2$ for all 4 decks.
+
+\textbf{Positive Patch Excerpt (deck \texttt{d0}, \mDS, 27 diffs).} Reflection lowered an unreachable summon-removal guard (\texttt{opponent.summons.count >= 2} $\to$ \texttt{>= 1} with \texttt{hand.count >= 3}), cleared tautological empty conditions via \texttt{dice.total >= 3} guards, and blocked invalid elemental-tuning discards on 3-cost combo cards via explicit ID exclusions after 44 constraint-miss events, raising \texttt{vs.\ baseline} from 42.9\% ($r_0$) to 85.7\% ($r_2$).
+
+\textbf{Negative Script Excerpt (\mGL{} \texttt{d3}).} An initial \texttt{convert\_quicken} script advanced prematurely due to a tautological gate check, while downstream burst scripts logged 869 gate failures and 140 step misses against only 28 successful advances (0 aborts).
+
+\end{document}

@@ -20,6 +20,7 @@ import {
   Switch,
   createEffect,
   createSignal,
+  onMount,
   untrack,
 } from "solid-js";
 import getData from "@gi-tcg/data";
@@ -46,6 +47,17 @@ import { StandaloneParentWithMCP } from "./StandaloneParentWithMCP";
 import { LOCAL_ASSETS_MANAGER } from "./localAssetsManager";
 import { attachDecisions } from "./replayDecisions";
 import { readPlayerLabelsFromLog } from "./playerLabels";
+import type { ReplayRootInfo } from "./replayLibraryCore";
+import { ReplayWorkbench } from "./ReplayWorkbench";
+import {
+  pickBrowserFolderReplays,
+  probeLocalReplayLibrary,
+  type BrowserFolderBundle,
+} from "./replayWorkbenchApi";
+import {
+  readWorkbenchUrlState,
+  writeWorkbenchUrlState,
+} from "./replayWorkbenchStore";
 
 // 摆盘器等内置工具默认走远端图库；这里统一改成随页面提供的本地卡图。
 configureAssetsManager(LOCAL_ASSETS_MANAGER);
@@ -56,6 +68,7 @@ enum GameMode {
   Editor = 2,
   ReplayFolder = 3,
   StandaloneWithMCP = 4,
+  ReplayWorkbench = 5,
 }
 
 const INIT_DECK0 =
@@ -88,6 +101,24 @@ export function App() {
   // MCP mode: each player can be independently "user" or "ai"
   const [player0Type, setPlayer0Type] = createSignal<"user" | "ai">("ai");
   const [player1Type, setPlayer1Type] = createSignal<"user" | "ai">("user");
+  const [localRoots, setLocalRoots] = createSignal<ReplayRootInfo[]>([]);
+  const [workbenchSourceMode, setWorkbenchSourceMode] = createSignal<
+    "local" | "browser"
+  >("local");
+  const [workbenchBundle, setWorkbenchBundle] =
+    createSignal<BrowserFolderBundle | null>(null);
+
+  onMount(() => {
+    void probeLocalReplayLibrary().then((roots) => {
+      if (!roots || roots.length === 0) return;
+      setLocalRoots(roots);
+      const urlState = readWorkbenchUrlState();
+      if (urlState.mode === "workbench" || urlState.dir) {
+        setWorkbenchSourceMode("local");
+        setMode(GameMode.ReplayWorkbench);
+      }
+    });
+  });
 
   /**
    * 统一的选择器：单个/多个 json 日志，或整个文件夹（含子目录）。
@@ -308,17 +339,21 @@ export function App() {
     void prefetchReplayFiles();
   };
 
-  /** 首页「导入文件夹」：整棵目录树替换当前列表。 */
+  /** 首页「导入文件夹」：过滤噪音 JSON 后直接进入可折叠工作台。 */
   const openReplayFolder = async () => {
-    const files = await pickReplayFiles({ directory: true });
-    if (files.length === 0) {
+    const bundle = await pickBrowserFolderReplays();
+    if (!bundle) {
       return;
     }
-    setReplayFiles(files);
-    setReplayIndex(0);
-    setFilesVersion((v) => v + 1);
-    setMode(GameMode.ReplayFolder);
-    void prefetchReplayFiles();
+    setWorkbenchBundle(bundle);
+    setWorkbenchSourceMode("browser");
+    setMode(GameMode.ReplayWorkbench);
+  };
+
+  /** 首页「对局库工作台」：直连本地 gi-agent/output，按需浏览与连续审阅。 */
+  const openReplayWorkbench = () => {
+    setWorkbenchSourceMode("local");
+    setMode(GameMode.ReplayWorkbench);
   };
 
   let deckBuilderDialog!: HTMLDialogElement;
@@ -446,7 +481,17 @@ export function App() {
                 <button onClick={openSingleLog} title="可多选；进去之后还能继续追加其它目录的日志">
                   导入日志
                 </button>
-                <button onClick={openReplayFolder}>导入文件夹</button>
+                <button onClick={openReplayFolder} title="导入整个文件夹并自动剔除 plan_trace 等非回放文件">
+                  导入文件夹
+                </button>
+                <Show when={localRoots().some((r) => r.available)}>
+                  <button
+                    onClick={openReplayWorkbench}
+                    title="直接浏览本地 gi-agent/output 对局库（懒加载目录树 + 连续看局工作台）"
+                  >
+                    对局库工作台
+                  </button>
+                </Show>
                 <button onClick={() => setMode(GameMode.Editor)}>摆盘器</button>
               </div>
             </div>
@@ -650,6 +695,17 @@ export function App() {
             enableMCP={true}
             player0Type={player0Type()}
             player1Type={player1Type()}
+          />
+        </Match>
+        <Match when={mode() === GameMode.ReplayWorkbench}>
+          <ReplayWorkbench
+            localRoots={localRoots()}
+            initialSourceMode={workbenchSourceMode()}
+            initialBrowserBundle={workbenchBundle()}
+            onBackHome={() => {
+              writeWorkbenchUrlState({});
+              setMode(GameMode.NotStarted);
+            }}
           />
         </Match>
       </Switch>

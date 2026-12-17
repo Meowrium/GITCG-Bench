@@ -17,8 +17,10 @@ import { describe, expect, test } from "bun:test";
 import {
   buildReplayTimeline,
   clampIndex,
+  computeLandingStep,
   countActions,
   describeEntry,
+  roundAtStep,
   seekCheckpoint,
   seekEnd,
   seekRound,
@@ -151,5 +153,20 @@ describe("describeEntry", () => {
     expect(describeEntry(logs[3])).toBe("第 1 回合 · 投掷阶段");
     expect(describeEntry(logs[13])).toBe("对局结束 · 先手获胜");
     expect(describeEntry(undefined)).toBe("—");
+  });
+});
+
+describe("computeLandingStep", () => {
+  const timeline = buildReplayTimeline(logs);
+
+  test("按落点策略定位新对局起始步", () => {
+    expect(computeLandingStep(timeline, "start")).toBe(0);
+    expect(computeLandingStep(timeline, "firstAction")).toBe(4);
+    expect(computeLandingStep(timeline, "end")).toBe(13);
+    expect(computeLandingStep(timeline, "keepRound", 2)).toBe(10);
+    expect(computeLandingStep(timeline, "keepRound", 5)).toBe(13);
+    expect(computeLandingStep(timeline, "keepRound", 0)).toBe(0);
+    expect(roundAtStep(logs, 10)).toBe(2);
+    expect(roundAtStep(logs, 999)).toBe(0);
   });
 });

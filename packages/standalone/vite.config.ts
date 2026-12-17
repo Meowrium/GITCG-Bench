@@ -20,6 +20,7 @@ import { viteStaticCopy } from "vite-plugin-static-copy";
 import { mcpBridgePlugin } from "./src/mcpBridgePlugin";
 import { cardImagesPlugin } from "./src/cardImagesPlugin";
 import { uiAssetsPlugin } from "./src/uiAssetsPlugin";
+import { replayLibraryPlugin } from "./src/replayLibraryPlugin";
 
 export default defineConfig({
   server: {
@@ -36,6 +37,7 @@ export default defineConfig({
     mcpBridgePlugin(),
     cardImagesPlugin(),
     uiAssetsPlugin(),
+    replayLibraryPlugin(),
     viteStaticCopy({
       silent: true,
       targets: [

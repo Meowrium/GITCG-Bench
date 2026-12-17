@@ -60,6 +60,51 @@ type AiDecisionLog = {
   time: number;
 };
 
+/**
+ * 人类侧的只读镜像。只提供 buildBridgeSnapshot 需要的三个读数：
+ * 当前待决策的 RPC、最近一次通知，以及方法名。
+ *
+ * 与 AIClientPlayerIO 的差别（这是它存在的全部理由）：
+ * 它**没有** respondToRpc —— 桥上的命令队列不被消费，人类决定永远由 UI 提交。
+ */
+type HumanIoMirror = {
+  getPendingRpc: () => { request?: { request?: unknown } | null } | null;
+  getPendingMethod: () => string | null;
+  getLatestNotification: () => { state?: unknown } | null;
+};
+
+/**
+ * buildBridgeSnapshot 实际消费的读数子集。
+ *
+ * AIClientPlayerIO 与人类侧镜像都满足它（两者都只被读 `request.request`
+ * 与 `getLatestNotification().state`），因此快照构建无需区分两侧来源。
+ */
+type BridgedIoReadings = {
+  pendingRpc: { request?: { request?: unknown } | null } | null;
+  pendingMethod: string | null;
+  latestNotification: { state?: unknown } | null;
+};
+
+/** AI 侧适配：AIClientPlayerIO → 读数子集。 */
+const readingsOfAiIo = (io: AIClientPlayerIO | null): BridgedIoReadings | null =>
+  io === null
+    ? null
+    : {
+        pendingRpc: (io.getPendingRpc() as BridgedIoReadings["pendingRpc"]) ?? null,
+        pendingMethod: io.getPendingMethod() ?? null,
+        latestNotification: (io.getLatestNotification() as BridgedIoReadings["latestNotification"]) ?? null,
+      };
+
+/** 人类侧适配：只读镜像 → 读数子集。 */
+const readingsOfMirror = (mirror: HumanIoMirror | null): BridgedIoReadings | null =>
+  mirror === null
+    ? null
+    : {
+        pendingRpc: mirror.getPendingRpc(),
+        pendingMethod: mirror.getPendingMethod(),
+        latestNotification: mirror.getLatestNotification(),
+      };
+
 const formatAiCommand = (
   method: PendingBridgeCommand["method"],
   payload: unknown,
@@ -282,6 +327,22 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
     return result;
   };
 
+  /**
+   * 需要向桥**发布状态**的一侧：AI 侧（AIClientPlayerIO）与人类侧（只读镜像）。
+   *
+   * 与 `aiPlayers()` 的分工是刻意的：命令轮询（pollNextCommand）只能作用于
+   * `aiPlayers()`——人类侧的待决策必须由 UI 提交，桥不得代为落子；而状态发布
+   * 两侧都要有，否则人类侧的快照会冻结在开局那一刻（陈旧手牌 / 陈旧待决策）。
+   */
+  const bridgeSyncPlayers = (): Who[] => {
+    // 按**配置**而非运行时 io 是否存在来判定：定时器与 PRE-SYNC 都在 createGame
+    // 之前注册，此刻 aiPlayerIos / humanIoMirror 还全是 null。若按 io 判存在，
+    // 这里会返回空数组 ⇒ 一个同步定时器都注册不上（人类侧随后彻底冻结）。
+    // 真正的"该侧是否已接线"由 syncBridgeSnapshot 自己守卫。
+    if (!mcpEnabled()) return [];
+    return [0, 1];
+  };
+
   const humanWho = (): Who => (p1isAi() && !p0isAi() ? 0 : 1);
 
   const [aiLogs, setAiLogs] = createSignal<AiDecisionLog[]>([]);
@@ -397,6 +458,15 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
 
   let game: Game | null = null;
   const aiPlayerIos: Record<Who, AIClientPlayerIO | null> = { 0: null, 1: null };
+  /**
+   * 人类侧的只读镜像：人类玩家不用 AIClientPlayerIO（决策由 UI 客户端提交），
+   * 但桥仍需看到该侧视角（自己的手牌、骰面、当前待决策动作列表）。
+   *
+   * 只读是刻意的：本镜像只**记录**通知与待办 RPC，不提供 respondToRpc，
+   * 也不注册命令轮询定时器 ⇒ 外部无法通过 /api/mcp/:who/action 替人类落子。
+   * 状态本体仍来自 stateListener（全量 GameState），按 who 做 exposeState 脱敏。
+   */
+  const humanIoMirror: Record<Who, HumanIoMirror | null> = { 0: null, 1: null };
   const stateListener = GameStateListener.getInstance();
   const effectTracker = new McpActionEffectTracker(
     (id) => DEFAULT_ASSETS_MANAGER.getNameSync(id) ?? null,
@@ -442,14 +512,19 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
 
   // Build a bridge snapshot for a specific AI player, exposing only that player's perspective
   const buildBridgeSnapshot = (who: Who, extraEffects?: readonly ActionEffectV1[]) => {
-    const aiIo = aiPlayerIos[who];
-    const pendingRpc = aiIo?.getPendingRpc() ?? null;
-    const pendingMethod = aiIo?.getPendingMethod() ?? null;
+    // AI 侧用 AIClientPlayerIO；人类侧用只读镜像（同样的三个读数，但没有
+    // respondToRpc ⇒ 桥无法代人类落子）。
+    // AI 侧与人类侧统一成同一组读数；两边 getPendingRpc 的返回类型在标称上
+    // 不同（AIClientPlayerIO 的 PendingRpc vs 镜像），但下游只读
+    // `request.request` 与 `getLatestNotification().state`，按读数形状消费即可。
+    const source = readingsOfAiIo(aiPlayerIos[who]) ?? readingsOfMirror(humanIoMirror[who]);
+    const pendingRpc = source?.pendingRpc ?? null;
+    const pendingMethod = source?.pendingMethod ?? null;
     const latestState = stateListener.getLastState();
     const exposed = latestState ? exposeState(who, latestState) : null;
 
-    const latestNotification = aiIo?.getLatestNotification() ?? null;
-    const notificationState = latestNotification?.state ?? null;
+    const latestNotification = source?.latestNotification ?? null;
+    const notificationState = (latestNotification?.state ?? null) as typeof exposed;
     const effectiveExposed = (pendingRpc && notificationState) ? notificationState : exposed;
 
     // Extract this player's data from the PbGameState.player array.
@@ -497,7 +572,8 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
   };
 
   const syncBridgeSnapshot = async (who: Who, pendingEffects?: readonly ActionEffectV1[]) => {
-    if (!mcpEnabled() || !aiPlayerIos[who]) return;
+    // 人类侧没有 AIClientPlayerIO，但有只读镜像 ⇒ 也参与同步（只发布状态，不消费命令）。
+    if (!mcpEnabled() || (!aiPlayerIos[who] && !humanIoMirror[who])) return;
     try {
       const snapshot = buildBridgeSnapshot(who, pendingEffects);
       await postBridgeJson(`/api/mcp/${who}/sync`, { snapshot });
@@ -534,7 +610,7 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
    * protobuf phase enum values.
    */
   const pushGameOverSignal = async (who: Who, winner: number | null) => {
-    if (!mcpEnabled() || !aiPlayerIos[who]) return;
+    if (!mcpEnabled() || (!aiPlayerIos[who] && !humanIoMirror[who])) return;
     try {
       await postBridgeJson(`/api/mcp/${who}/game-over`, { winner });
     } catch (e) {
@@ -612,7 +688,7 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
 
   const disconnectBridge = async () => {
     if (!mcpEnabled()) return;
-    for (const who of aiPlayers()) {
+    for (const who of bridgeSyncPlayers()) {
       try { await postBridgeJson(`/api/mcp/${who}/disconnect`, {}); } catch (e) { /* ignore */ }
     }
   };
@@ -630,9 +706,10 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
       effectTracker.feed(typedMutations, canResume, state.phase, state.roundNumber, state.currentTurn);
       stateListener.onPause(state, typedMutations, canResume);
       const pendingEffects = effectTracker.takeSegments();
-      // Sync the regular snapshot for both AI players first — this carries
-      // the final board state, phase, and (now) the gameOver/winner fields.
-      await Promise.all(aiPlayers().map((who) => syncBridgeSnapshot(who, pendingEffects)));
+      // Sync the regular snapshot for every bridged side (AI + human mirror) —
+      // this carries the final board state, phase, and (now) the
+      // gameOver/winner fields.
+      await Promise.all(bridgeSyncPlayers().map((who) => syncBridgeSnapshot(who, pendingEffects)));
 
       // When the game has just ended, additionally push a dedicated
       // game-over signal to both AI players. This is the "direct send"
@@ -643,7 +720,7 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
       // detection or protobuf phase-enum parsing.
       if (state.phase === "gameEnd") {
         const winner = state.winner === 0 || state.winner === 1 ? state.winner : null;
-        await Promise.all(aiPlayers().map((who) => pushGameOverSignal(who, winner)));
+        await Promise.all(bridgeSyncPlayers().map((who) => pushGameOverSignal(who, winner)));
       }
     }
   };
@@ -727,14 +804,44 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
           aiPlayerIos[who] = null;
           // Human player: use childIo for player 0 (popup), uiIo for player 1 (main)
           const humanIo: CancellablePlayerIO = who === 0 ? childIo : uiIo;
-          // 人类自己决策：清掉上一条 AI 决策记号，别把 AI 的编号贴到人的操作上。
-          currentGame.players[who].io = {
-            ...humanIo,
-            rpc: async (...params) => {
-              pendingDecision = null;
-              return humanIo.rpc(...params);
-            },
+          // 人类侧的只读镜像：包装一层记录本侧视角，供桥发布。
+          //
+          // 刻意**包装而非改写** humanIo：childIo / uiIo 是跨局复用的单例，
+          // 就地改写 notify / rpc 会在重开一局时被重复包裹，回调层层叠加。
+          // 包装器只旁路**记录**（不消费、不改写响应），决策语义原样透传给 UI。
+          let mirrorPendingRpc: unknown = null;
+          let mirrorPendingMethod: string | null = null;
+          let mirrorLatestNotification: unknown = null;
+          humanIoMirror[who] = {
+            getPendingRpc: () => mirrorPendingRpc as ReturnType<HumanIoMirror["getPendingRpc"]>,
+            getPendingMethod: () => mirrorPendingMethod,
+            getLatestNotification: () => mirrorLatestNotification as ReturnType<HumanIoMirror["getLatestNotification"]>,
           };
+          // 人类自己决策：清掉上一条 AI 决策记号，别把 AI 的编号贴到人的操作上。
+          const humanIoWrapper: CancellablePlayerIO = {
+            notify: (notification) => {
+              mirrorLatestNotification = notification ?? null;
+              return humanIo.notify(notification);
+            },
+            rpc: async (request) => {
+              pendingDecision = null;
+              // 与 AIClientPlayerIO.PendingRpc 同形状：外面包一层 `{ request }`。
+              // buildBridgeSnapshot 读的是 `pendingRpc.request.request`，少这层
+              // 会让桥拿到 pendingMethod 却有 pendingRequest=null。
+              mirrorPendingRpc = request ? { request } : null;
+              mirrorPendingMethod = request?.request?.$case ?? null;
+              // 人类提交决策后清空待决策读数：桥随之回到"该侧无待办"。
+              // 用 finally 保证 UI 侧抛错时镜像不残留一个假待办。
+              try {
+                return await humanIo.rpc(request);
+              } finally {
+                mirrorPendingRpc = null;
+                mirrorPendingMethod = null;
+              }
+            },
+            cancelRpc: () => humanIo.cancelRpc?.(),
+          };
+          currentGame.players[who].io = humanIoWrapper;
         }
       }
     } else {
@@ -753,7 +860,7 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
       const initialGame = createGame();
       game = initialGame;
       if (mcpEnabled()) {
-        for (const who of aiPlayers()) {
+        for (const who of bridgeSyncPlayers()) {
           await syncBridgeSnapshot(who);
         }
       }
@@ -775,7 +882,7 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
     const newGame = createGame(latestState.state);
     game = newGame;
     if (mcpEnabled()) {
-      for (const who of aiPlayers()) {
+      for (const who of bridgeSyncPlayers()) {
         await syncBridgeSnapshot(who);
       }
     }
@@ -809,14 +916,18 @@ export function StandaloneParentWithMCP(props: StandaloneParentWithMCPProps) {
       // "Deck info not available".  Agents start asynchronously (OpenCode
       // processes) so there is always a window where the snapshot has not
       // been populated yet.
-      for (const who of aiPlayers()) {
+      for (const who of bridgeSyncPlayers()) {
         await syncBridgeSnapshot(who);
       }
 
+      // 命令轮询只给 AI 侧：人类侧的决策由 UI 提交，桥不代落子。
       for (const who of aiPlayers()) {
         commandPollTimers.push(window.setInterval(() => {
           pollNextCommand(who).catch((e) => console.warn(e));
         }, MCP_COMMAND_POLL_INTERVAL_MS));
+      }
+      // 状态发布两侧都要：否则人类侧快照冻结（陈旧手牌与陈旧待决策）。
+      for (const who of bridgeSyncPlayers()) {
         snapshotSyncTimers.push(window.setInterval(() => {
           syncBridgeSnapshot(who).catch((e) => console.warn(e));
         }, MCP_SYNC_INTERVAL_MS));

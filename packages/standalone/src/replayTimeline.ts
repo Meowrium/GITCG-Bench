@@ -259,6 +259,60 @@ export function seekEnd(timeline: ReplayTimeline): number {
   return Math.max(timeline.size - 1, 0);
 }
 
+/** 切局后的默认落点策略。 */
+export type ReplayLandingStrategy = "start" | "firstAction" | "end" | "keepRound";
+
+/**
+ * 按落点策略计算新对局载入后应定位的下标：
+ * - `start`：开局第 1 步
+ * - `firstAction`：第 1 个行动阶段入口（跳过换牌/选人/投骰）
+ * - `end`：终局最后一步
+ * - `keepRound`：尽量停在与上一局相同的回合起点（若当前局总回合更短则落到末回合或终局）
+ */
+export function computeLandingStep(
+  timeline: ReplayTimeline,
+  strategy: ReplayLandingStrategy,
+  previousRound = 0,
+): number {
+  if (timeline.size === 0) {
+    return 0;
+  }
+  switch (strategy) {
+    case "start":
+      return seekStart(timeline);
+    case "end":
+      return seekEnd(timeline);
+    case "firstAction": {
+      const actionMarker = timeline.markers.find(
+        (marker) => marker.phase === "action",
+      );
+      return actionMarker?.index ?? seekStart(timeline);
+    }
+    case "keepRound": {
+      if (previousRound <= 0) {
+        return seekStart(timeline);
+      }
+      const exactRound = timeline.markers.find(
+        (marker) => marker.kind === "round" && marker.round === previousRound,
+      );
+      if (exactRound !== undefined) {
+        return exactRound.index;
+      }
+      const nextOrEqual = timeline.markers.find(
+        (marker) => marker.round >= previousRound,
+      );
+      return nextOrEqual?.index ?? seekEnd(timeline);
+    }
+  }
+}
+
+export function roundAtStep(
+  logs: readonly ReplayLogEntry[],
+  index: number,
+): number {
+  return logs[index]?.state.roundNumber ?? 0;
+}
+
 /** 不带回合前缀的短标签，用于跳转列表的行（例如「先手行动」「结束阶段」）。 */
 export function shortLabel(marker: ReplayMarker): string {
   switch (marker.kind) {

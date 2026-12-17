@@ -1118,6 +1118,9 @@ export class TriggeredSkillBuilder<
       id: this.id,
       ownerType: this.parent._type,
       skillType: this._asSkillType,
+      ...(!this._enableHandTriggering && !this._enablePileTriggering
+        ? { hiddenZoneFilter: "excluded" as const }
+        : {}),
       triggerOn,
       initiativeSkillConfig: null,
       filter,

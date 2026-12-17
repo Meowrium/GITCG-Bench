@@ -1549,6 +1549,8 @@ export type SkillActionFilter<Arg> = (
 export interface TriggeredSkillDefinition<E extends EventNames = EventNames>
   extends SkillDefinitionBase<EventArgOf<E>> {
   readonly triggerOn: E;
+  /** Proof metadata for filters installed by the builder; absence makes no guarantee. */
+  readonly hiddenZoneFilter?: "excluded" | "onlyEventSubject" | "ownSwitchInHand";
   readonly initiativeSkillConfig: null;
 }
 

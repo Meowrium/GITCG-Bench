@@ -692,6 +692,11 @@ export class CardBuilder<
         Object.keys(this._descriptionDictionary).length * 0.0001,
       ownerType: this._type,
       skillType: null,
+      // The switchActive descriptor checks from/to via checkRelative. From
+      // hands, SameArea is SamePlayer; the explicit pile filter above is required.
+      ...(!enableTriggerInPile && detailedEventName === "switchActive" &&
+        (listenTo === ListenTo.SameArea || listenTo === ListenTo.SamePlayer)
+        ? { hiddenZoneFilter: "ownSwitchInHand" as const } : {}),
       triggerOn: eventName,
       initiativeSkillConfig: null,
       filter: filterFn as any,
@@ -752,6 +757,7 @@ export class CardBuilder<
         ownerType: this._type,
         skillType: null,
         triggerOn: "onDispose",
+        hiddenZoneFilter: "onlyEventSubject",
         initiativeSkillConfig: null,
         action: disposeAction,
         filter: (st, info, arg) => {
@@ -794,6 +800,7 @@ export class CardBuilder<
         ownerType: this._type,
         skillType: null,
         triggerOn: "onHandCardInserted",
+        hiddenZoneFilter: "onlyEventSubject",
         initiativeSkillConfig: null,
         filter: (st, info, arg) => {
           return (

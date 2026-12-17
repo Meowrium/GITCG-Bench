@@ -48,7 +48,7 @@
     "frozen": {
       "packages/gi-agent/docs/oracle-free-harness-metrics.md": {
         "maxSectionEff": 7062.5,
-        "h2": 34
+        "h2": 40
       },
       "packages/gi-agent/docs/v26-hidden-constraints-validation-plan.md": {
         "maxSectionEff": 198.7,
@@ -201,7 +201,7 @@
       "packages/gi-agent/docs/v29-transition-scoring-deep-dive.md": 23,
       "packages/gi-agent/docs/v31-theory-alignment-fixes.md": 1,
       "packages/gi-agent/examples/plans/roundP1-portfolio/README.md": 1,
-      "packages/gi-agent/scripts/plan-tree-viewer/README.md": 124,
+      "packages/gi-agent/scripts/plan-tree-viewer/README.md": 135,
       "packages/gi-agent/scripts/plan-tree-viewer/script-ledger.contract.md": 4,
       "packages/gi-agent/smoke/ACCEPTANCE.md": 2,
       "packages/gi-agent/src/runtime/plan-oneshot/prompts/author-system.md": 2,

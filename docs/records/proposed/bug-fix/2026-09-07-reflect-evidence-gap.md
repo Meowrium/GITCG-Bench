@@ -176,6 +176,6 @@ alternates（同卡组同 gameVersion）。
 
 - 设施侧实现点：`cli/modules.ts`（模块注册表）、`cli/evidence-extract.ts`（机械证据）、
   `fields-lint.ts`（链级 lint）、`cli/ablate-criteria.ts`（消融判据）、
-  `docs/oracle-free-harness-metrics.md`（计数口径，改动时需同步）
+  `packages/gi-agent/docs/oracle-free-harness-metrics.md`（计数口径，改动时需同步）
 - 实验数据：`output/anchor-exp-v40/run/anchor-review.md`（错误编目）、
   `output/anchor-exp-v40/iterate/r1-changes.md`（r1 修复对照）

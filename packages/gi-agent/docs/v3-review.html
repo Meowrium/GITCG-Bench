@@ -1,0 +1,59 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>V3 决策树 | 对局特化能改变多少胜负？</title>
+<style>
+*{box-sizing:border-box}body{background:#f2f5f4;color:#172e39;margin:0;font:16px/1.65 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}main{width:min(1020px,94%);margin:32px auto}h1,h2,h3,p{margin:0 0 10px}h1{font-size:clamp(25px,4vw,40px);line-height:1.28;margin:10px 0 18px}h2{font-size:22px}h3{font-size:17px}header,section,article{padding:24px 26px;border-radius:16px;background:white;margin:14px 0}header{background:#122d38;color:#fff}header p{color:#c9dce2}small,.sub{color:#4a6570;font-size:14px}header small{color:#90ddcd;letter-spacing:2px}.row{display:flex;gap:14px;flex-wrap:wrap}.row>*{flex:1;min-width:270px}article{margin:0}b{color:#087569}strong{font-size:27px}.neg{color:#ad493c}button{background:#e0e9eb;border:none;border-radius:8px;color:#304c56;font:inherit;padding:5px 14px;cursor:pointer;margin:0 6px 8px 0}button[aria-pressed=true]{background:#173f50;color:white}.rail{background:#e3ebee;display:flex;height:12px;margin:5px 0 12px;border-radius:3px;overflow:hidden}.rail i{display:block;background:#66869d}.rail .s{background:#108379}.rail .none{background:#d6e1e6}.rail .r{background:#b45341}.rail .light{background:#6bbfb2}.flow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:16px 0}.flow span{background:#e6eef3;padding:12px 16px;border-radius:8px}.flow .s{background:#d9f1eb;color:#075e51}.flow .warn{background:#ffead8;color:#834318}table{width:100%;border-collapse:collapse;font-size:15px;text-align:right;white-space:nowrap}td,th{border-bottom:1px solid #e2ebed;padding:6px 10px}td:first-child,th:first-child{text-align:left}th{font-weight:600;color:#536c7a}.wrap{overflow:auto;margin:8px 0 16px}.cut{margin-top:18px;border-top:1px solid #e1eaee;padding-top:15px}a{color:#026e68}summary{cursor:pointer;font-weight:600}li{margin-bottom:8px}footer{overflow-wrap:anywhere;margin:18px 8px;color:#48606a;font-size:14px}@media(max-width:600px){header,section,article{padding:17px}.row>*{min-width:100%}.flow span{font-size:14px;padding:6px 9px}}
+</style>
+<main>
+<header><small>离线复核　/　PLAN-ONESHOT V3　/　v4.0.0</small>
+<h1>对局特化能改变多少胜负？</h1>
+<p>重云、申鹤、雷电将军　×　固定训练对手 train　·　deepseek-flash 的两套历史方案</p>
+<p>这次用同一对手比较保留和移除 Single 的结果。若要测模型能否写出整套不同的打法，还需给它独立起草的机会。</p></header>
+<section><h2>01　同一个对手，两种执行方式</h2>
+<p>每套方案各用 128 个种子，双方交换座位，形成 256 对结果。下方差值均为加入 Single 后的变化，单位为百分点。</p>
+<div class="row" id="cards"></div>
+<p class="sub">95% 区间按种子整组重采样，两座一起抽取。红色和绿色分别标出转负、转胜的局数。灰色表示胜负未变。胜负相同的两局仍可能走了不同路线。</p>
+</section>
+<section><h2>02　逐轮检查</h2>
+<button id="mental" onclick="show('mental')">mental · 重云首发</button><button id="tool" onclick="show('tool')">tool · 雷电将军首发</button>
+<div id="detail" aria-live="polite"></div>
+<p class="sub">左侧比较同一份父方案是否启用 Single。右侧两列来自历史采纳闸，比较整份子方案与原父方案，可能同时改动两层。每行是独立的 32 局证据池。两列差值都用胜局数表示。</p>
+</section>
+<section><h2>03　模型写下的策略怎样生效</h2>
+<p>普通 V3 先在未知对手下写 General，再为每个不同的训练对手牌组写一份增量 Single。只有牌组码精确匹配才会启用该层。</p>
+<div class="flow"><span class="s">Single 活跃意图</span>→<span>General 活跃意图</span>→<span class="s">Single 普通规则</span>→<span>General 普通规则</span></div>
+<p class="sub">上图只表示未指定插入位置的行动规则。显式 insertBefore 可以插入 General 的指定位置。若指定的意图当前未激活，对应规则在本次决策中缺席。首发、换牌、重投各有自己的判定流程。</p>
+<h3 class="cut">这两份 Single 实际改了什么</h3>
+<p>两份 Single 的换牌、首发和重投数组均为空。两份 Single 的普通规则均已写明 insertBefore 锚点，未触发无锚点普通规则被 General 活跃意图挡住的情况。mental 的特化集中在对洛蒂娅爆发的防守。tool 的 lodia_race 意图里，优先级 10 的普攻规则命中 830 次，占该方案全部 Single 行动命中的 34.4%。该条规则在活跃角色能量未满且至少有 3 骰时尝试普攻。仅靠命中次数无法判断这条规则带来多少胜负变化。</p>
+<h3 class="cut">建议给已知对手增加独立模式</h3>
+<div class="flow"><span>牌组码匹配</span>→<span class="s">选择增量或独立方案</span>→<span class="s">按起手和公开局势切换意图</span></div>
+<p>独立模式允许对局专属默认首发，搭配换牌、重投、前两轮行动和后续转线。General 只提供显式调用的公共规则。未识别牌组沿用通用策略。两种模式都禁止读取对手隐藏信息。</p>
+<details><summary>如何检验双层架构是否压低模型成绩</summary>
+<ol><li>固定己方牌组，挑选需要抢攻、蓄力或防守的不同对手。对同一对手也覆盖不同起手及不同操作者。</li>
+<li>平衡总生成预算、推演工具、对局数和训练信息。比较现行 V3、仅修正提示词、再允许对局默认首发、再允许完全独立方案。重复多次独立起草。</li>
+<li>只用训练数据选方案。对新种子、同牌组不同打法、未见牌组分别报告配对差值和最弱对局。记录换牌与首发分布、前两轮关键动作、实际转线及规则冲突。</li></ol></details>
+<details><summary>复核位置与采纳机制</summary>
+<p>以下位置相对 packages/gi-agent/src/runtime/plan-oneshot。</p>
+<ul><li>起草与路由见 evolution/v3-actors.ts 第 329、514、1343 行及 portfolio.ts 第 120 行。种群流程另见 evolution/v3-population-cycle.ts 第 1591 行，周期末刷新 Single。</li>
+<li>cli/run-plan-author.ts 第 806 行和 prompts/v3-author-symmetric-layers-harness.md 把 Single 描述为整体优先；prompts/decision-discipline.layers.md 第 3 行仍写 Single 整体遮蔽 General；prompts/rewrite-system-v3.md 第 28 行把悬空锚点误写为退到链尾（实为丢弃）；prompts/harness-patch-reflect.md 第 243 行的 Single revise_opening 示例缺少条件与依据。实际行动排序见 rule-chain.ts 第 313–404 行。首发限制见同文件第 618–669 行及 cli/run-plan-author.ts 第 1165 行。</li>
+<li>plan-player-io.ts 第 3420、3505 行逐层维护意图，已激活的两层意图都按实际消耗的动作计数；第 3040 行处理阵亡补位，第 3250 行处理重投（带 intentIds 的规则会跨层优先于无作用域重投）。某层没有赢得这次决策，也可能耗掉意图的动作窗口。</li>
+<li>evolution/v3-cycle.ts 第 93–113 行使用同一轮证据池做修订和父子对照。evolution/v3-gate.ts 第 517–583 行合并训练对手结果，证据不足保留原方案，再检查各公开参照是否显著退化或均值为负。建议把未确定的候选保留到独立训练种子复核，并保持评级池和封存池隔离。</li></ul></details></section>
+<footer>归档位于 packages/gi-agent/output/v3-formal-multigen-crn32-20261206-153626。读取两条单线的 r0–r7 证据池和历史采纳记录。用本地游戏引擎离线重放 1,024 局，其中原组合 512 局的胜负及回合数逐局吻合。配对区间采用 20,000 次百分位 bootstrap，两方案各自使用 Python Random(20261214).choices(..., k=128)。区间仅描述固定方案与此对手的种子波动。未使用封存池或重新调用模型。<br><a href="v3-pairs.csv">查看 512 对逐局数据</a></footer>
+</main>
+<script>
+const data={"mental": {"a": [14, 9, 15, 10, 8, 7, 11, 9], "b": [15, 7, 14, 10, 11, 9, 11, 10], "lo": -3.515625, "hi": 7.03125, "plus": 26, "minus": 22, "hits": [474, 216, 447, 7492], "gates": [["fast", "inconclusive", 2, ["pub-b"]], ["fast", "inconclusive", 1, []], ["slow", "reject", -7, ["pub-a", "pub-b"]], ["fast", "inconclusive", 3, []], ["fast", "inconclusive", 4, []], ["slow", "inconclusive", -5, ["pub-b"]], ["fast", "inconclusive", 5, []]], "openers": {"1104": 256}}, "tool": {"a": [9, 9, 14, 13, 8, 10, 9, 7], "b": [5, 5, 8, 8, 9, 7, 6, 7], "lo": -16.015625, "hi": -3.125, "plus": 27, "minus": 51, "hits": [1768, 642, 879, 5124], "gates": [["fast", "inconclusive", 3, []], ["fast", "inconclusive", 1, []], ["slow", "inconclusive", -4, ["pub-a", "pub-b"]], ["fast", "inconclusive", 1, ["pub-b"]], ["fast", "inconclusive", 0, ["pub-b"]], ["slow", "reject", -5, ["pub-a", "pub-b"]], ["fast", "inconclusive", 0, ["pub-a"]]], "openers": {"1407": 256}}}
+const sum=a=>a.reduce((x,y)=>x+y,0), sign=n=>n>0?'+'+n:n, fmt=n=>sign(+n.toFixed(1)), ratio=n=>(n/2.56).toFixed(1)+'%', colored=n=>'<b class="'+(n<0?'neg':'')+'">'+sign(n)+'</b>'
+function rail(parts){return '<div class="rail">'+parts.map(([n,c])=>'<i class="'+c+'" style="width:'+n+'%"></i>').join('')+'</div>'}
+document.getElementById('cards').innerHTML=Object.entries(data).map(([k,d])=>{
+ const a=sum(d.a),b=sum(d.b)
+ return '<article><h3>'+k+'　'+(k==='mental'?'重云':'雷电将军')+'首发</h3><strong>'+colored(+((b-a)/2.56).toFixed(1))+'</strong> 个百分点<br><small>95% 区间 ['+fmt(d.lo)+', '+fmt(d.hi)+']</small><p class="cut">仅 General　'+a+' 胜 · '+ratio(a)+'</p>'+rail([[a/2.56,'']])+'General + Single　'+b+' 胜 · '+ratio(b)+rail([[b/2.56,'s']])+'<div class="cut"><b>转胜 '+d.plus+'</b>　不变 '+(256-d.plus-d.minus)+'　<b class="neg">转负 '+d.minus+'</b></div>'+rail([[d.plus/2.56,'s'],[(256-d.plus-d.minus)/2.56,'none'],[d.minus/2.56,'r']])+'</article>'
+}).join('')
+function show(k){
+ for(const key of Object.keys(data))document.getElementById(key).setAttribute('aria-pressed',key===k)
+ const d=data[k],h=d.hits,total=sum(h),s=h[0]+h[1]
+ document.getElementById('detail').innerHTML='<p>Single 占已命中行动规则的 <b>'+(s*100/total).toFixed(1)+'%</b>（'+s+' / '+total+'）。该比例不含开局等非行动决策和兜底。</p>'+rail(h.map((n,i)=>[n*100/total,['s','light','','none'][i]]))+'<p class="sub">Single 意图 '+h[0]+'　Single 普通 '+h[1]+'　General 意图 '+h[2]+'　General 普通 '+h[3]+'</p><div class="wrap"><table><tr><th>证据池</th><th>仅通用</th><th>原组合</th><th>加入 Single</th><th>历史子方案增减</th><th>历史裁决</th></tr>'+d.a.map((a,i)=>{
+ const g=d.gates[i-1]
+ return '<tr><td>E'+i+'</td><td>'+a+' 胜</td><td>'+d.b[i]+' 胜</td><td>'+colored(d.b[i]-a)+'</td><td>'+(i?((g[0]==='slow'?'重写 ':'补丁 ')+colored(g[2])):'—')+'</td><td>'+(i?(g[1]==='reject'?'拒绝':'证据不足，保留父方案'):'初稿')+'</td></tr>'
+ }).join('')+'</table></div>'
+}
+show('mental')
+</script></html>

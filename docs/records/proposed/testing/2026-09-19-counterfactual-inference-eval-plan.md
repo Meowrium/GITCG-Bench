@@ -2,7 +2,7 @@
 
 Status: proposed —— 提案（待评审/挂起/未实施）；P5 记录层迁移自 `packages/gi-agent/docs/plans/`
 
-> **状态：提案（未实施）** · 日期：2026-09-19 · 依据：`docs/oracle-free-harness-metrics.md`（现行口径文档）+ `src/runtime/plan-oneshot/` 与 `src/evaluation/plan-eval/eval-game.ts`、`src/runtime/adapters/sim-adapter.ts` 源码核查 · 本文只做设计，不改任何现有代码与产物 schema。
+> **状态：提案（未实施）** · 日期：2026-09-19 · 依据：`packages/gi-agent/docs/oracle-free-harness-metrics.md`（现行口径文档）+ `src/runtime/plan-oneshot/` 与 `src/evaluation/plan-eval/eval-game.ts`、`src/runtime/adapters/sim-adapter.ts` 源码核查 · 本文只做设计，不改任何现有代码与产物 schema。
 >
 > 关联的未覆盖项：口径文档 §11「`game_state_log.e` 的消费方未落地」、§8「thenMiss 类修订在断言里恒 ineffective/no-target」、§5.7d 设计动机「r8 参照读数 39/54 op 断言 no-target——模型的可证伪断言大多落不到可观测量上」。
 

@@ -18,8 +18,8 @@ Status: implemented —— 已落地（`spend-planner.ts`/`spendGate` 已在 `pa
 > 9. 时点校正：INFRA-DIAGNOSIS 的 R2（调和弃牌规格）已在 **2026-09-29 批实装**（`TuningDiscardSpecV1`，AGENTS.md:43 / oracle-free-harness-metrics.md §10.39），"未实装"仅对该审计时点成立；本方案 P3 正是复用该 `discard.prefer` 口径，无冲突。sha16（精确 14 条）钉的是**合并后的系统提示词**而非单个 .md 文件；本方案不改提示词 ⇒ 不触发，结论不变。
 - 动机来源：基础设施审计 `output/attribution-testdata/_audit-infra/INFRA-DIAGNOSIS.md` 的 **R1 / R2 / R3 / R6**
 - 相关前作（**必读，本方案刻意不再走一遍它的失败路径**）：
-  - `docs/plans/2026-09-30-route-a-gated-search.md`（路线 A 门控搜索，**P0 已暂停**）
-  - `docs/plans/lookahead-planning-literature.md`（前瞻算法文献调研）
+  - `docs/records/archived/feature/2026-09-30-route-a-gated-search.md`（路线 A 门控搜索，**P0 已暂停**）
+  - `packages/gitcg-theory/paper-scout/analysis/lookahead-planning-literature.md`（前瞻算法文献调研）
   - `output/option-seq-probe-20260930/REPORT.md`（方案 B 终审："表达力不是瓶颈，可达性与取舍才是"）
 
 ---
@@ -495,7 +495,7 @@ trace 落一条 note（`spend:abstain → search`）以便事后统计这类点�
 
 ### 10.1 路线 A 已经试过"在 fallback 点用求解器改写树的选择"，结果是**负的**
 
-`docs/plans/2026-09-30-route-a-gated-search.md:4-10` 的终审读数（两批零 LLM 验证）：
+`docs/records/archived/feature/2026-09-30-route-a-gated-search.md:4-10` 的终审读数（两批零 LLM 验证）：
 
 - P0（250ms 预算 + 三触发，**含 `tree_fallback`**）门控侧 **ΔWR −29.2pp**；
   机制 = **预算 100% 截断 + HP 叶值无信息**；

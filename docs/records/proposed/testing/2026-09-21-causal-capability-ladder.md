@@ -1,4 +1,4 @@
-# Agent Note: 因果能力阶梯：受测模型能力评估细分（C1–C8 × E0–E3）
+# Agent Note: 因果操作与证据预算：受测模型能力评估细分（CausalOp.C1–C8 × EvidenceBudget.E0–E3）
 
 Status: proposed —— 提案（待评审/挂起/未实施）；P5 记录层迁移自 `packages/gi-agent/docs/plans/`
 
@@ -19,9 +19,9 @@ Status: proposed —— 提案（待评审/挂起/未实施）；P5 记录层迁
 
 仓内已并存三套 L 编号：cf-plan §8.2 的探针 L1/L2/L3、`plan:opening-probe` 的 L0/L1/L2（口径文档 §10.31）、Pearl 的 L1/L2/L3。能力评估跨文档引用必然误读。
 
-**决议**：本方案启用 **C1–C8（操作）** 与 **E0–E3（证据预算）** 两套新编号，与一切 L 编号脱钩；Pearl 层在本文一律写 **rung 1 / 2 / 3**。cf-plan 后续修订时其探针编号建议同步改为 P1/P2/P3（不在本文范围）。
+**决议**：操作轴统一写 **CausalOp.C1–C8**，证据预算轴统一写 **EvidenceBudget.E0–E3**；旧名 C1–C8 与 E0–E3 保留为同表简写，首次出现和跨文档引用必须带轴前缀。opening 处理阶段另写 `OpeningStage.L0:describe / L1:probe / L2:inject`，Pearl 层仍写 **rung 1 / 2 / 3**，三者不与本文两轴映射。cf-plan 后续修订时其探针编号建议同步改为 P1/P2/P3（不在本文范围）。统一映射见[编号轴与旧名映射决议](../architecture/2026-11-08-level-numbering-axes.md)。
 
-## 2. 主轴 A 定稿：操作阶梯 C1–C8
+## 2. 主轴 A 定稿：因果操作 CausalOp.C1–C8
 
 ### 2.0 校对记录（相对 2026-09-21 对话草案的三处修正）
 
@@ -44,7 +44,7 @@ Status: proposed —— 提案（待评审/挂起/未实施）；P5 记录层迁
 
 C1/C6 是元能力（判断题目可不可答），C3/C4 是算能力，C5 是诊断能力，C7 是自知，C8 是主动性。CLADDER 只覆盖 C3 一族 + 少量 C7；C5/C8 是静态题库结构上测不到的，为本管线独有。
 
-## 3. 主轴 B 定稿：证据预算 E0–E3
+## 3. 主轴 B 定稿：证据预算 EvidenceBudget.E0–E3
 
 ### 3.0 校对记录（两处修正）
 

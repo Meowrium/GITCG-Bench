@@ -113,7 +113,7 @@ pnpm run plan:arena -- \
 
 ### 10.20 威胁读数的减费覆盖边界 = 残余下偏估计（2026-09-19，e1；同日 P4-e2 实装可见源下界修正；同日 P1-6 增补可见增伤源上界修正）
 
-> 本节 = §10「已知计数偏差」的第 20 条（与 1–15 同源；独立成节以便 §3.4 与进度文档按 `§10.20` 直接引用）。事实来源：`threat.ts` 文件头注与 `visibleDeductAdjust` 头注、`docs/plans/2026-09-19-cost-modification-transmission-plan.md` §2.2(e)（逐条读代码核对，非转述）。
+> 本节 = §10「已知计数偏差」的第 20 条（与 1–15 同源；独立成节以便 §3.4 与进度文档按 `§10.20` 直接引用）。事实来源：`threat.ts` 文件头注与 `visibleDeductAdjust` 头注、`docs/records/archived/feature/2026-09-19-cost-modification-transmission-plan.md` §2.2(e)（逐条读代码核对，非转述）。
 
 **口径**：`opp.threat.*` 的成本基准是 **GameData 静态卡面费**，再加 e2 的**可见源下界修正**（见下）。三类来源**仍不计入**：① 对手**手牌附着** 202（费用降低）/ 206（赋能改任意骰）——`hide=true` 时对手 `handCard[].attachment` 整体为 `[]`，机械上读不到；② 对手可见的**支援 / 装备 / 状态**类 deduct 中**不满足恒常判据**的部分（次数池 `.usage(N)`；可见变量池＝材料 / 进度 / 层数（`variableName`）；**每回合限次正证据** `hasUsagePerRound === true`；卡面表 `costModsOf` 查不到或未实现该可选方法）；③ **行动级 deduct**（`modifyAction*` 类，逐动作瞬时求值，静态侧不可知）。
 

@@ -1,6 +1,6 @@
 # Agent Note: 自主策略发现与复合策略优化管线改造提案
 
-Status: proposed —— 提案待评审；只读代码与既有产物，不修改实现、不跑新对局
+Status: proposed —— P0-1/P0-2/P0-3/P1-4/P1-7/P1-8/P2-9/P2-10 已落地；P1-5 作者侧强制已于 2026-11-09 落地（`authorCandidates` 缺省 2，候选模式强制 one-shot），探针侧比较读数早前已落地。逐项状态与代码证据见「仍需改动」开头的表。本文只读代码与既有产物，不跑新对局
 
 ## Problem
 
@@ -31,7 +31,7 @@ Status: proposed —— 提案待评审；只读代码与既有产物，不修�
 
 第二，探索与确认分成两个阶段（P0-2）。探索期允许模型看到失败读数并修订候选，这些读数与种子一律不进确认；确认期冻结候选字节与种子阶梯，且不调用 LLM。
 
-第三，先补决策状态与资源可行性（P0-3），再谈多候选与更大规模的对局。B 的 T2 爆发 0/16 是资源与时序问题，不是“再多跑几局就能看到”的问题。
+第三，先补决策状态与资源可行性（P0-3），再谈多候选与更大规模的对局。B 的第 2 回合爆发 0/16 是资源与时序问题，不是“再多跑几局就能看到”的问题。
 
 ### 决定一：复合包候选只能测量，不能授权 opening 改写
 
@@ -50,7 +50,7 @@ Status: proposed —— 提案待评审；只读代码与既有产物，不修�
 
 ### 决定三：资源可行性先于更多候选
 
-reflect 的逐点读数没有 HP、能量、状态、装备；计划语言能写 `round` 与 `self.active.energy`，但没有任何检查核算“按这套牌的能量曲线，第 R 回合能否开出这次爆发”。B 的失败正好落在这里：候选臂 16 局里夜兰只在 R4 开大 2 次，T2 结束前开大两臂都是 0/16（`route-opening-composite-human-20261103/RUN-REPORT.md` 第 2 节与第 6.3 条）。先补读数与检查，才能让“多候选”这一步有可比较的对象。
+reflect 的逐点读数没有 HP、能量、状态、装备；计划语言能写 `round` 与 `self.active.energy`，但没有任何检查核算“按这套牌的能量曲线，第 R 回合能否开出这次爆发”。B 的失败正好落在这里：候选臂 16 局里夜兰只在 R4 开大 2 次，第 2 回合结束前开大两臂都是 0/16（`route-opening-composite-human-20261103/RUN-REPORT.md` 第 2 节与第 6.3 条）。先补读数与检查，才能让“多候选”这一步有可比较的对象。
 
 ## 已完成、不要重复建设
 
@@ -64,11 +64,26 @@ reflect 的逐点读数没有 HP、能量、状态、装备；计划语言能写
 | 方向利好条件 | `openingCandidateAuthorises` 要求 `favourableToCandidate === true`；反向或不可判一律不授权 | `route-opening-human-hypotheses-20261103/RUN-REPORT.md` 第 2 节（A 为 `mechanism-flag` 但方向不利，被拒） |
 | 完整 evidence 读取后再 2/8 封存 | probe 在封存前读满 8 局，之后按固定索引保留 2 局；`complete=true` 写入清单 | 同上报告第 1 节；`scripts/ops/route-strength-storage.ts` 的 `EVIDENCE_SAMPLE_INDICES = [0, 1]` |
 | 冻结候选计划与完整 diff | `--candidate-plan` 整份计划作候选臂；报告落 `frozenPlan{file,sha256,planId,parentPlanId,diff,diffSummary}`；`plan-diff.ts` 做叶级 diff | `route-opening-composite-human-20261103/RUN-REPORT.md` 第 1 节、第 4 节 |
-| T2/T3 定制端点 | `opening-outcome.ts` 的 `OPENING_MECHANIC_IDS` 与 `openingMechanicsOf`；7 个机制端点键 | `route-opening-human-hypotheses-20261103/RUN-REPORT.md` 第 1 节、第 2 节 |
+| 第 2/3 回合定制端点 | `opening-outcome.ts` 的 `OPENING_MECHANIC_IDS` 与 `openingMechanicsOf`；7 个机制端点键 | `route-opening-human-hypotheses-20261103/RUN-REPORT.md` 第 1 节、第 2 节 |
 | 预注册身份 fail-fast | `opening-prereg.ts` 在跑任何一局之前逐项比对身份与 `frozenPlan`，不符即退出且 0 对局 | 同上报告第 0 节、第 4 节 |
 | 双字段谱系 | `parentPlanId` 指上一代已发布计划，`derivedFromPlanId` 指定稿前的中间树 | `src/runtime/plan-oneshot/plan-lineage.ts` 文件头 |
 
 ## 仍需改动
+
+本节小标题正文保留提案时的改动描述（记录层按事件保留原文），**现行状态以下表为准**：
+
+| 项 | 现行状态 | 代码/产物证据 |
+|---|---|---|
+| P0-1 拒绝复合授权 | 已落地 | `cli/route-audit.ts:202`（`openingCandidateAuthorises` 对 `frozen-composite-plan` 或自带 `frozenPlan` 恒不授权）、`:383`/`:434`（候选来源字段）、`cli/route-audit-evidence.ts:127-134`（读报告顶层 `candidateSource`，旧报告缺省 = `mechanical-enumeration`）；`candidateSource` 另由 `plan:opening-probe --candidate-plan` 写进报告（契约 `plan:opening-probe` 的授权面段） |
+| P0-2 探索/确认两阶段 | 已落地 | `opening-prereg.ts:277`（`phase?` 字段）、`:399-432`（`phase` 与 `explorationSeeds` 的形态校验、确认种子相交即拒）、`:590`（写进报告）；编排器 `--phase` 与 `--stage=freeze\|verify\|run` 见契约 `scripts/ops` 的 `route-opening-*-human-20261103.ts` 条 |
+| P0-3 决策视图与资源可行性 | 已落地 | v2 sidecar（`viewVersion: 2`）导出己方 HP/能量/状态/装备与剩余动作数（契约 `plan:decision-evidence` 行）；fields-lint 第 ⑮ 类 `energy-feasibility`（`fields-lint.ts:223` 的 `PlanLintKind`、`:2490` 起实现、`:2959` 起测试）；`opening-outcome.ts` 的 `energyAtRoundEnd`/`burstRound` |
+| P1-4 `roles` 职责与分回合表示 | 已落地 | `game-plan-v1.ts:270-330`（`roles` 三个子结构）、`:643`（`roles?` 段）；fields-lint `roles` 类（`PlanLintKind` 含 `"roles"`）；旧计划无该段时整段跳过、planId 不变 |
+| P1-5 多候选生成与比较 | 已落地（作者侧 2026-11-09） | 探针侧：`--candidate-plan` 可重复、`<out>/comparison.json`（`OpeningProbeComparisonV1`）逐候选记录端点与未选中理由（契约 P1-5 段）。作者侧：锦标赛配置 `authorCandidates` 缺省 2、候选模式强制 `--candidates N --candidate-differentiation on --turns 1`、产物准入重算机制差异并拒收单稿（本节末「现行实现边界」；证据 `model-tournament.test.ts` B1 组） |
+| P1-6 reflect 信息质量 | 已落地 | `cli/reflect-context-section.ts` 与 `run-plan-reflect.ts:1844` 起注入本侧牌表 + 计划实际引用的卡面；`retained x/y traces` 分母（`:51-68`）；通用机制端点替代写死 id（契约 P1-6 段）；`--reflect-context` 默认 on（契约 `plan:reflect --reflect-context`） |
+| P1-7 原子提交 | 已落地 | `plan-patch.ts:404`（`atomicSet?: PlanPatchAtomicSet`）、`:681-703`（`parsePlanPatchAtomicSet`，未知键整体拒绝）；审计派生整包绑定 + `composite_rewrite` 首改 + accepted patchset sidecar 见契约 `plan:opening-probe` 的冻结复合候选通道段 |
+| P1-8 多候选统计 | 已落地 | `opening-probe.ts:625-626`（`alpha / (3 × candidatesTested)` 与阈值标签）、`:951`/`:968`、`:1324-1325`（报告行）；`mde` 计入报告（契约 P1-8 段） |
+| P2-9 成本分层 | 已落地 | `experiment-tier.ts:41`（`EXPERIMENT_TIERS = ["T0","T1","T2","T3"]`）、`:29-30`（不跳层与跨模型前置）；编排器 `--tier=T0\|T1\|T2\|T3` 见契约 `scripts/ops` 条 |
+| P2-10 可审查产物 | 已落地 | `experiment-run-report.ts`（`experiment-run-report/2`：`status` 三态 + `paper`/`modelClaim`/`mechanism`/`strength` 四分块）；旧 v1 报告字节不改、v2 写旁档（契约 P2-10 段） |
 
 ### P0-1 复合包证据不得授权 opening-only 改写
 
@@ -96,7 +111,7 @@ reflect 的逐点读数没有 HP、能量、状态、装备；计划语言能写
 
 ### P0-3 决策状态与资源可行性
 
-问题：reflect 的逐点读数只有骰面、手牌与对手数量，没有 HP、能量、状态、装备、回合；计划能写 `round` 与能量条件，但计划检查不核算能量能否在目标回合到达。B 的 T2 爆发 0/16 不是“能量永远不到”，而是“能量到得太晚或到在不能再行动的位置”，现有读数无法区分这两种情况。
+问题：reflect 的逐点读数只有骰面、手牌与对手数量，没有 HP、能量、状态、装备、回合；计划能写 `round` 与能量条件，但计划检查不核算能量能否在目标回合到达。B 的第 2 回合爆发 0/16 不是“能量永远不到”，而是“能量到得太晚或到在不能再行动的位置”，现有读数无法区分这两种情况。
 
 证据：`src/runtime/plan-oneshot/decision-evidence.ts` 的 `DecisionEvidenceView` 只有 `dice`、`hand`、`opp` 三个字段，digest 行头只有 `r{round}t{turn}`；`fields.ts` 的字段词表含 `round`、`self.active.energy`、`maxEnergy`，而 A 的 r0 到 r3 全树 `round` 出现 0 次（`strategy-reasoning-audit-20261103/REPORT.md` 第 3.1 节）；B 复合包的 `yelanBurstByT2End` 两臂都是 0/16（`route-opening-composite-human-20261103/RUN-REPORT.md` 第 2 节）；`validate.ts` 检查脚本步骤次序、声明结束位置等结构约束，`fields-lint.ts` 的多条检查里没有一条按牌组能量曲线核算“第 R 回合可达”。本次只读核对补一条：读 `route-opening-composite-human-20261103/units/B/opening-probe/attempt-1/runs/frozen-2106a021b7b7/game-*/game_state_log.json`，按角色 1209 的能量扫 R2，16 局里 7 局在 R2 内出现过 3 能，但 R2 内技能 12093 的使用仍是 0/16；state log 的快照写在动作结算之后，所以这条读数只能说明“R2 到过 3 能”，不能说明“当时还能再行动”。这恰好是缺决策时刻资源视图的证据。
 
@@ -130,11 +145,19 @@ reflect 的逐点读数没有 HP、能量、状态、装备；计划语言能写
 
 验收方式：一个 unit 产出两个候选且 diff 汇总满足最小差异判据；只改注释或只改 planId 的两份计划被判为同一候选并拒绝；comparison 产物含每个候选的端点数与 n。
 
+**现行实现边界（2026-11-09 收尾，B1）**：作者侧的「至少两个候选包」已强制落地——锦标赛配置 `authorCandidates` **缺省 2**（正式路径不得缺省退化为单稿），显式 `1` 才回到 legacy 单稿（仅用于复现历史批次，author 仍跑 harness 轮次、产物无候选旁档）；两条路以 author 阶段启动日志的一行模式声明区分。
+
+**候选模式强制 one-shot，author 的 harness 轮次关闭**：`plan:author` 的 `--candidates N` 与 `--turns>1`（agentic harness）互斥，故候选模式下 author 子进程固定 `--turns 1 --repair 1`，General 的 legacy 4 轮与 `singleTurns` 在 author 阶段**均不生效**；reflect / compose 的 harness 轮次不受影响。
+
+**对比较口径的影响（必须写进任何跨批对照）**：已完成的历史矩阵（含 r0–r4 与 measure 批次）其 author 是 **harness 多轮 + 单稿**；双候选批次的 author 是 **one-shot + 2..4 个机制差异化候选（同一对话内顺序起草 + 即时评审择一）**。两者起草预算与信息面不同 ⇒ **同模型跨该断点的强度读数不可直接相减**，也不得把历史矩阵回写成「当时使用了双候选」。要对照须按预注册把两个 arm 各跑一遍（且 pair 与 seed 纪律不变）。
+
+**产物与准入**：候选模式落 `<out>.candidate-review.json`（候选身份/声明机制/逐对 diff/评审 choice）与 `<out>.alternates.json`（N 份整份计划），锦标赛侧准入用 `plan-diff` 的 `candidateMechanismDiffOf` 对 alternates 里的计划**重算**逐对机制差异（不只信旁档自报）；缺旁档、候选数不符、planId 重复、choice 越界一律拒收。证据与门禁：`model-tournament.test.ts` 的 B1 组用例（缺省双候选 / 显式 legacy / 单稿拒收 / 只换说法拒收 / 配置面 / 纯函数），跑法见 `temp/vitest.t31.config.ts`。
+
 ### P1-6 reflect 信息质量
 
-问题：reflect 首轮没有卡面；逐点证据只覆盖 2 条保留 trace，而统计是 8 局口径，段标题未标分母；机制端点默认主端点是 R1 伤害，测不到 T2/T3。三件事合起来把模型限制在“按局部读数改规则”。
+问题：reflect 首轮没有卡面；逐点证据只覆盖 2 条保留 trace，而统计是 8 局口径，段标题未标分母；机制端点默认主端点是 R1 伤害，测不到第 2/3 回合。三件事合起来把模型限制在“按局部读数改规则”。
 
-证据：审计报告第 2.3 节，reflect prompt 里 `Your deck|Characters:|Cards (with copy counts)` 匹配 0，8 个被核对会话 `moduleRequests.total = 0`，而同批 k2/k3 与 off 臂用过 `card_detail`、`rule_drilldown`；第 2.4 节，A r1 的 digest 46 点对 8 局 293 个决策、B r1 79 点对 8 局 418 个决策，`fallback_report` 段写 “in total” 但只来自 2 局；`scripts/ops/route-strength-storage.ts` 的 `EVIDENCE_SAMPLE_INDICES = [0, 1]`；默认主端点 `dealtR1` 写在 `opening-probe.ts` 的 `OPENING_PRIMARY_ENDPOINTS`；T2/T3 端点只在 `opening-outcome.ts` 的 `OPENING_MECHANIC_IDS` 与 human-hypotheses 这批新增代码里；审计报告第 5.2 节记录模型把子集当总体。
+证据：审计报告第 2.3 节，reflect prompt 里 `Your deck|Characters:|Cards (with copy counts)` 匹配 0，8 个被核对会话 `moduleRequests.total = 0`，而同批 k2/k3 与 off 臂用过 `card_detail`、`rule_drilldown`；第 2.4 节，A r1 的 digest 46 点对 8 局 293 个决策、B r1 79 点对 8 局 418 个决策，`fallback_report` 段写 “in total” 但只来自 2 局；`scripts/ops/route-strength-storage.ts` 的 `EVIDENCE_SAMPLE_INDICES = [0, 1]`；默认主端点 `dealtR1` 写在 `opening-probe.ts` 的 `OPENING_PRIMARY_ENDPOINTS`；第 2/3 回合端点只在 `opening-outcome.ts` 的 `OPENING_MECHANIC_IDS` 与 human-hypotheses 这批新增代码里；审计报告第 5.2 节记录模型把子集当总体。
 
 改动：第一，reflect 首轮注入本侧牌表与卡面，至少覆盖全部被规则引用的卡与技能。第二，每段读数头部写分母，例如 `retained 2/8 traces`、`8-game batch`，禁用无分母的 “in total”。第三，把长时程端点纳入默认闭集（至少到 R3），并保持“跑前声明、跑后不换”的冻结纪律；样本不足时代码直接判 `insufficient`。第四，端点集与牌组解耦：`OPENING_MECHANIC_IDS` 现在写死重云、早柚、夜兰、莱欧斯利的 id 与冻结反应 106，换牌组就失效，改为从牌组与卡面数据派生机制事实。
 
@@ -172,11 +195,11 @@ reflect 的逐点读数没有 HP、能量、状态、装备；计划语言能写
 
 证据：`route-opening-probe-real-fixed-20261103/RUN-REPORT.md` 第 0 节、第 5 节、第 6 节；`route-opening-composite-human-20261103/RUN-REPORT.md` 第 5 节；`opening-outcome.ts` 的机制 id 写死两副牌。
 
-改动：定义 T0 到 T3 四层成本。T0 = 单测与静态检查；T1 = 单 unit、16 对种子的候选臂；T2 = 三对手各 100 局 held-out；T3 = 跨对手与跨模型。只有 T1 正向且候选已冻结才进 T2；跨模型臂在单模型能复现正向改写后再开，否则归因混淆。
+改动：定义 `CostTier.T0` 到 `CostTier.T3` 四层成本，现有 CLI 与产物值仍写 T0–T3。`CostTier.T0` = 单测与静态检查；`CostTier.T1` = 单 unit、16 对种子的候选臂；`CostTier.T2` = 三对手各 100 局 held-out；`CostTier.T3` = 跨对手与跨模型。只有 `CostTier.T1` 正向且候选已冻结才进 `CostTier.T2`；跨模型臂在单模型能复现正向改写后再开，否则归因混淆。成本层级不与 `EditScope.T1:leaf / T2:rule / T3:unit / T4:package` 映射。
 
 涉及文件：`packages/gi-agent/scripts/ops/`、`packages/gi-agent/src/runtime/plan-oneshot/opening-outcome.ts`。
 
-验收方式：编排器打印本层成本并拒绝跳层（例如没有 T1 正向就传 `--tier T3` 时 fail-fast）；每层产物写明本层用了多少局与多少 token。
+验收方式：编排器打印本层成本并拒绝跳层（例如没有 `CostTier.T1` 正向就传现有 CLI 字面值 `--tier T3` 时 fail-fast）；每层产物写明本层用了多少局与多少 token。
 
 ### P2-10 可审查产物
 

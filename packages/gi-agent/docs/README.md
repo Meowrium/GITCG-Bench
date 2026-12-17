@@ -17,9 +17,16 @@
 | [standalone-mcp-windows-startup.md](./standalone-mcp-windows-startup.md) | Standalone MCP Windows 启动指南 |
 | [nn-bridge-integration.md](./nn-bridge-integration.md) | 外部闭源 NN 参照实现（clean_genius_AI PPO checkpoint）接入交接：资产/架构/用法/实测/限制 |
 | [oracle-free-harness-metrics.md](./oracle-free-harness-metrics.md) | oracle-free harness（plan-oneshot engine-only 臂）错误模式检测/兜底/计数口径与产物 schema：trace 汇总、batch summary、反思证据锚点、harness 行为计数、patch 静态回放断言、消融判据、pattern-stats 报告 schema、已知计数偏差 |
+| [v3-offline-integration.md](./v3-offline-integration.md) | V3 演化管线**离线端到端**验收：`v3-smoke-inputs` 夹具构造器、loopback 假端点、真 author/batch/metrics/reflect/rewrite/gate 的串法；输入目录与运行期产物契约；离线与限额实战的机械隔离（`endpoint-insecure` / `pricing-missing`）；单价复核纪律 |
+| [V3 对局策略审查与改进方案](./v3-strategy-review.md) | General 与 Single 的执行顺序、512 对重放结果、独立策略与逐对手采纳提案、等预算消融实验 |
+| [character-design-plan.md](./character-design-plan.md) | 自主中间指标实验提案：现有计划字段与开局机制证据、指标质量评估、种子隔离和三臂对照 |
+| [closed-expression-component-plan.md](./closed-expression-component-plan.md) | 封闭表达式组件：现有条件、V2 意图与脚本状态、加权分、机制端点与核心查询的复用边界；JSON AST、类型、求值核心实现与后续接入设计 |
+| [GamePlanV1 反思回放抽样](./reflect-replay-sampling.md) | 反思模型如何选取对手组、整批对局与决策行，以及如何区分统计局数和可读记录数 |
 | [ismcts-selfplay-perf-optimizations.md](./ismcts-selfplay-perf-optimizations.md) | ISMCTS 自对弈采样加速方案（草案 v2，依 2026-06 代码核查重写；排除降搜索质量的方案） |
 | [capability-gap-audit-plan.md](./capability-gap-audit-plan.md) | 能力差距排查方案（引擎 / 卡牌数据 / LLM 管线）：待执行的方法与分工，不是对当前行为的描述 |
 | [capability-gap-remediation-plan.md](./capability-gap-remediation-plan.md) | 能力差距修复方案与执行清单（**已按 2026-10-23 确认结果执行**，结论与读数归 `docs/records/implemented/testing/2026-10-23-capability-gap-audit.md`） |
+| [generalization-readouts.md](./generalization-readouts.md) | 泛化性读数口径：G1 规则复现率（条件关联的 split-half 稳定性、`Δ_A−Δ_B` 自身区间、跨局标签置换零分布、A/B 各 ≥8 匹配的分母规则）与 G4 骰面组成位移（首回合首次 roll 的 15 格分层、seen/unseen 对比、样本不足 n/a） |
+| [harness-mechanism-audit-plan.md](./harness-mechanism-audit-plan.md) | Harness 机制使用与有效性核查计划：按五类策略缺陷核查机制是否存在、是否进入主流程、是否影响采纳、是否有强度证据；不预设任何机制缺失 |
 
 ## 🧭 版本演进（v26–v31）
 
@@ -45,6 +52,7 @@
 |------|------|
 | 云端训练服务器规格 | 已移至 [docs/cookbook/cloud-server-spec.md](../../../docs/cookbook/cloud-server-spec.md) |
 | [plans/2026-03-16-llm-deck-analyzer-v2-feature-spec.md](../../../docs/records/proposed/feature/2026-03-16-llm-deck-analyzer-v2-feature-spec.md) | LLM deck analyzer v2 功能规格 |
+| [2026-11-10-decision-value-and-counterfactual-routes.md](../../../docs/records/proposed/feature/2026-11-10-decision-value-and-counterfactual-routes.md) | V4.0 r4 决策收益问题证据与候选改进：尾盘收益兑现、主动换人组合、路线多步反事实与 portfolio 采纳检查（待评审，未实施） |
 | [plans/2026-04-08-hidden-constraints-analysis.md](../../../docs/records/archived/feature/2026-04-08-hidden-constraints-analysis.md) | 隐藏约束分析 |
 | [plans/2026-04-24-skill-to-execution-gap.md](../../../docs/records/proposed/architecture/2026-04-24-skill-to-execution-gap.md) | 技能-执行 gap 分析 |
 | [plans/2026-08-21-one-shot-gameplan-benchmark.md](../../../docs/records/archived/testing/2026-08-21-one-shot-gameplan-benchmark.md) | One-shot 决策树长程规划 benchmark：GamePlanV1 / PlanPlayerIO / plan_trace / oracle 回算 / 反思管线组件设计 |
@@ -122,6 +130,7 @@ docs/
 ├── v26-*.md  v27-*.md  v28-*.md  v29-*.md
 ├── v30-feature-free-learning-plan.md
 ├── v31-theory-alignment-fixes.md  v31-f9-character-skill-fingerprint.md
+├── generalization-readouts.md             ← G1/G4 泛化性读数口径
 ├── archive/                               ← 仅目录说明；正文已迁 docs/records/archived/
 └── images/
 ```

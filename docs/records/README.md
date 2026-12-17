@@ -29,6 +29,8 @@ Status: <proposed|implemented|rejected|archived — 一行理由>
 
 `archived/` 内含 **legacy 区**：P5 迁移的上游计划文档（原 `packages/gi-agent/docs/plans/`）未按四节骨架补壳，按复核 G3 整批降级封印、不再维护；其主题如有后续进展，以续写的新记录为准。
 
+**历史路径形态对照**：记录层正文（含 `archived/` 的封印件）里出现的下列裸路径是**迁移前的旧位置**，不是可点的相对链接，也不指向现存文件；查证时按下表换算，**不改写封印件**。`docs/plans/<slug>.md` 与 `packages/gi-agent/docs/plans/<slug>.md` ⇒ 现位于 `docs/records/archived/`（legacy 区）或已成为 `docs/records/{implemented,proposed}/<class>/` 下的同名记录，按 slug 检索；`docs/oracle-free-harness-metrics.md` ⇒ `packages/gi-agent/docs/oracle-free-harness-metrics.md`；`docs/v31-theory-alignment-fixes.md` ⇒ `packages/gi-agent/docs/v31-theory-alignment-fixes.md`。
+
 ## implemented 的骨架
 
 首三行之后依次：

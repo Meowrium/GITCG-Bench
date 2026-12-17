@@ -22,6 +22,7 @@
     "| `plan:ablate` | 消融臂：单变量验证 falsifiableClaim | [详情](contracts/gi-agent-cli.md#planablate) |",
     "| `plan:rule-ablation` | 通用预注册规则消融（同 seed/seat 配对 + 多重比较） | [详情](contracts/gi-agent-cli.md#planrule-ablation) |",
     "| `plan:batch` | one-shot 计划批量对局 | [详情](contracts/gi-agent-cli.md#planbatch) |",
+    "| `plan:vs-live` | 编译策略 vs 实时 MCP 决策直连对战 | [详情](contracts/gi-agent-cli.md#planvs-live) |",
     "| `plan:eval` | 计划 oracle 回算 | [详情](contracts/gi-agent-cli.md#planeval) |",
     "| `plan:oracle-lite-aggregate` | oracle-lite 离线聚合 | [详情](contracts/gi-agent-cli.md#planoracle-lite-aggregate) |",
     "| `plan:pattern-stats` | 决策树冗余模式扫描 | [详情](contracts/gi-agent-cli.md#planpattern-stats) |",

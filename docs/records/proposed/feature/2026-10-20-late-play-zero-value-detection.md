@@ -1,6 +1,6 @@
 # Agent Note: 回合末零收益打出（late-play）的机械检测与修复阶梯
 
-Status: proposed —— 提案（待评审，未实施）；P0 为只读检测器，不阻断、不改写任何现有代码路径与产物 schema
+Status: proposed —— 阶梯中 P0（只读检测器与读数内核 `late-play.ts`）与 P4（reflect 的 `# Late-play evidence` 证据段、fields-lint 第 ⑭ 类 `play-timing`）已落地，并已跑过四族 × 三代 reflect 与起草侧 A/B 验证；P1 的接管面按 P1-b 读数不扩；P2（`self.canActAgainThisTurn`）已按「行动窗口下界」口径落地（2026-11-09），P3（A 类布尔微搜索）未实施。检测与打分全程 advisory，不阻断、不改写任何现有代码路径与产物 schema
 
 > 日期：2026-10-20 · 范围：`packages/gi-agent/src/runtime/plan-oneshot/`（检测与打分）、`packages/gi-agent/src/runtime/adapters/`（P3 微搜索）
 > 相关前作（必读）：`docs/records/implemented/feature/2026-10-03-spend-planner.md`（同族问题的定性：「打分/兜底层缺一个资源感知的选择函数」）、`docs/records/archived/feature/2026-09-30-route-a-gated-search.md`（搜索洗清、瓶颈定格在叶值质量）、`docs/records/archived/testing/2026-08-29-why-llm-plan-weaker-than-nn.md`（时机三字段一轮反思零使用）
@@ -75,11 +75,15 @@ Status: proposed —— 提案（待评审，未实施）；P0 为只读检测�
 - **本回合收益项**：候选 playCard 匹配到 A 类判定时该项为 0，使其自然排在 declareEnd / 合理调和之后；B/C 豁免条件满足时不罚（持续物照常可打）。
 - **调和机会成本项**：spend-planner §2 坑 1 已把调和建模为「改变供给的动作」；同一装置给「烧掉最后手牌」定价——`hand.count` 低且存在未付得起的元素费需求时，弃牌/打出成本 > 0。
 
+> **2026-11-09 落地（D2 本批）**：两项价值项已进 `spend-planner.ts`，权重是 `SpendConfig` 的三个新字段（缺省值写在同一接口的注释里）：`handFloor = 1`（只在「调和后手牌归零」= 烧掉最后一张时才计价；实测把地板设 2 会连「1 次调和解锁 1 点伤害技能」这种正收益场景一起否掉，属过度惩罚）、`tuningHandPenalty = 1`（机会成本的收益门槛增量，与 `minValueForOverride` 缺省 1 同尺度）、`latePlayPenalty = 1`（A 类本回合收益项的负值量）。**边界**：其一，A 类在本仓的主落点仍是 `§4.1` 的**硬排除**（`willBeEffectless` 的 playCard 在 Step 1 直接不进可付集），所以 `latePlayPenalty` 只在「operator 把 `minValueForOverride` 调到 0」这条唯一能让 0 值 playCard 胜出的路径上可观测——那时它把 0 值 playCard 记成 −1，让 `declareEnd`（0）与合理调和自然排在前面，即本节要求的排序语义；其二，规划器入参**没有卡牌类别**（持续物 vs 事件牌），因此「B/C 豁免（持续物照常可打）」用配置表达而不是让规划器猜：阈值 0 的臂若要让持续物照常可打，显式传 `latePlayPenalty: 0`；其三，机会成本的「未付得起的元素费需求」按「本拍存在未付得起的**正值**需求」实现（不区分费的类型，因为需求多重集已按元素/万能展开）。两项都只写诊断增量键 `diagnostics.latePlay`（全 0 时不落键 ⇒ 旧产物形状不变）。验证 = `spend-planner.test.ts` 57 例全绿（含 7 例新增：A 类在阈值 0 下的排序、豁免通道、缺省不入选；机会成本的地板边界、清不过门槛时改走 `end_unjustified`、关掉该项后同一调和重新值得、无未付需求时不计价）。
+
 验收：同种子配对批下晚打零收益率下降、囤骰读数不回退；胜率读数只作背景，不进验收。
 
 ## 6. P2：`self.canActAgainThisTurn` 字段（条件启动）
 
 派生定义：本拍之后我方是否仍有行动窗口（本拍 fast/slow 性质 × `opponent.declaredEnd` × 余骰可达性）。同步进 `field-reference.md` / `plan-schema-spec.md` 与 fields-lint。**教训条款**：「字段给了 ≠ 会被用」（时机三字段一轮零使用，`why-llm-plan` 实测），所以 P2 必须与 P4 的证据回注捆绑交付，不允许只上字段。
+
+> **2026-11-09 落地（D1 本批）**：`self.canActAgainThisTurn` 已进 `fields.ts` 的静态字段白名单与求值分支，定义 = ¬`self.declaredEnd` ∧ ¬`opponent.declaredEnd` ∧ 骰池 ≥ 1；`field-reference.md` / `plan-schema-spec.md` 已同步；fields-lint 增 ③b 跨字段矛盾（同一条件组同时要求该字段为真与 `self.declaredEnd` / `opponent.declaredEnd` 为真、或 `dice.total == 0` ⇒ 条件组恒假，finding 级 warning；否定形态不做推断）。**与本节原定义的偏离**：fast/slow 是候选级属性（同一决策点的不同候选不同），一个静态布尔承载不了，故本字段只作「回合还开着吗」的下界，候选级时机仍归 fields-lint ⑭ `play-timing` 与 spend-planner 的收益项。验证 = `fields.test.ts` 5 例 + `fields-lint.test.ts` 4 例（`pnpm check` 覆盖类型面；本轮沙箱内 vitest 启动即挂起，行为断言另以 gnx 直跑同一组用例复核）。
 
 ## 7. P3：A 类布尔微搜索（条件启动）
 
@@ -90,6 +94,20 @@ Status: proposed —— 提案（待评审，未实施）；P0 为只读检测�
 late-play 率进 reflect 证据包（engine-only 口径，与 thenMiss/coverage 同列配置）；允许对它写 falsifiableClaim；`plan:ablate` 的 coverage/fallback 混淆闸（5pp）照常被触发，防「修时机修坏覆盖」。
 
 > **2026-10-20 落地（P2/P4 本批）**：证据包一段已接入（`# Late-play evidence`：逐规则 B₁/C₁/E/W_em=0 率 Top 10 + 合计行 + 口径警句 + `verdict`/`reason` 引用引导），`plan:ablate` 闸未改；**`falsifiableClaim` 语法本轮不扩展**（late-play 率的 claim 形态无机械判据前的锚，登记为留待后续）。读数、检查与「只作链路证明、不作强度结论」的边界见 `packages/gi-agent/output/plan-oneshot/late-play-p2p4-20261020/P2-P4.md`。
+
+## 8.1 V4.0 r4 复核与新提案入口（2026-11-10）
+
+后续 V4.0 r4 只读复核发现，portfolio 形态没有形成“检测 → 反思 → 采纳”的完整路径：`run-plan-reflect.ts` 在 portfolio 模式显式跳过 `# Late-play evidence`，`play-timing` 仍只作 advisory，1,880 个环内 battle 配置与 4,460 个 H 配置均未开启 spendGate/searchGate。实测 trace 中可见计划规则主动选择 `scoreBreakdown.score=0` 的尾盘料理，随后没有消费窗口；这不是执行器无候选时强制选择，而是现有采纳流程允许并保留了这类规则。
+
+因此，本文已落地的字段与提示不能被读成“该问题在 portfolio 已解决”；P0 的 `latePlayRate=n/a` 也仍然成立，不能拿 `W_em=0` 或 `declared_value=0` 直接冒充全批零收益率。新提案把尾盘收益兑现、主动换人后的组合兑现、路线总收益比较合并为同一评估问题，给出只读实例报告、同状态多步反事实、portfolio 证据回注与采纳检查的候选顺序，并保留“持续投资与合理防守不得误报”的边界。详见 [决策收益评估与多步反事实改进方案](2026-11-10-decision-value-and-counterfactual-routes.md)；该文仅登记提案，未实施。
+
+## 8.2 决策收益读数与采纳反馈的落地状态（2026-11-11）
+
+提案的 A–D 已实现并跑过双模型 pilot：A 的五个读数（`generatedButUnusedDice` / `unconsumedBuff` / `unconsumedDefense` / `sequenceOutcome` / `routeOpportunity`）有 observed / not_observed / undecidable / missing 四态与逐实例归因，B 的同状态多步路线比较有引擎结算，C 把两段证据注入 portfolio 反思（逐层 general / `single:<label>`），D 把机械可证明的 `not_observed` 变成 draft/final 的阻断项、其余只作提示。两个开关默认 off 时 prompt 与反馈逐字节等于旧实现。
+
+本文的两条旧结论因此需要按新读数读：portfolio 模式的 `# Late-play evidence` 仍被跳过（本次未改该段），尾盘消费的可判面改由 A 的 `generatedButUnusedDice` 承担，其比率分母是「动作区间内骰子净增 > 0 的 playCard 决策点」，覆盖率 40.3%–55.3%，不可与旧的 `latePlayRate` 混算；`unconsumedDefense` 在可判范围内没有 `not_observed`，但 ds-d7 / qw-d7 的可判分母为 0，仍是「没有可判定的实例」，不是零浪费。
+
+pilot 的主比较（treatment vs control）因 treatment 臂 0/4 未封出定稿而不可估计；可报告的是现行反思相对共享 r0 的三格配对读数与七个臂-格的过程读数。产物与逐项缺失见 `packages/gi-agent/output/decision-value-counterfactual-20261110/` 的 `EXPERIMENT-REPORT.md`，仓库记录见 [决策收益反事实实验](../../implemented/testing/2026-11-10-decision-value-counterfactual-experiment.md)。
 
 ## 9. Alternatives considered
 
@@ -148,6 +166,8 @@ P0 的全链路 W(k) 目前只能量到「以打出物实例（或其派生实�
 两条通道的**归属口径都是现成**的，缺的只是写入文件：引擎 `skill_executor.ts:163-164` 已经把「附属状态触发技能」的 `callerId` 归到其所属卡牌（`callerArea.cardId`），同一条 `skillUsed` 还带 `callerDefinitionId` 与 `skillType=TRIGGERED_FROM_ITS_ATTACHMENT`，是**实例级**归属（`callerId` = 卡实例 id，与 P0 归属链认实例的口径同源），但该 `ExposedMutation` 从不进归档产物；非伤害效果一侧则需新增一条与 `pushPhaseDamageLog` 同族的「效果触发」记录（源 = 卡的 `entityId`，同样禁止按 defId 归属）。
 
 现有 trace 侧的 `infoFlow` 折叠**不能替代**这两条：它只有 `create` / `remove` / `move` / `var` 四类（`plan-player-io.ts` 的白名单折叠，溢出另有 `more` 标记），描述的是「状态怎么变」，没有「谁触发了几次效果」这一维；两者合起来才够 P0 全链路。
+
+> **2026-11-09 通道验证（D4 本批）**：两条通道的**读数侧**已用真实变异批fixture 钉住，不再是「文档自述已落地」：`late-play.ts` 导出纯函数 `emChannelLegOf`（生产调用点唯一），`late-play.test.ts` 用 `{ mutation: { $case, value } }` 形态的批序列覆盖——通道②`skillUsed` 按 `callerId` 归到卡实例（附属触发即所属卡）、通道①治疗（`damage` 且 `healKind ≠ 0`）、挂状态（`modifyEntityVar`）、挂附属（`createAttachment`）各自按 `sourceId` / `entityId` / `masterCardId` 归属；`handleEvent` 只进窗口可观测面不归属（无源 id）；认出卡实例自身的 `moveEntity`/`removeEntity` 计 `identificationEms` 不冒充效果；窗口外（打出之前、回合结束后）批次不计；`available = false` 时全 0 且标「不可用」。段级互补断言在 `cli/late-play-section.test.ts`：通道在场 ⇒ 表头与表行出真分数（`W_em=0 2/3 (66.7%)`、`| global:1 | 3 | …`），`gamesWithChannel = 0` ⇒ 表头 `W_em=0 n/a (no EM channel)` 且表行 `n/a`（不用 0 冒充命中）。合计 23 例（新增 10：8 例归属内核 + 2 例段级互补），零对局。
 
 依赖顺序：第 1 条是 A 类判据复活的前置（决议 1 的可行性测试已给出 `triggerDerived` 无时间维度的负结果，A 类从 P0 移除）；第 2 条是决议 2 的实现面。两条都不改变现有读数：20 局 807 条伤害事件的源类型只有角色 532 / 召唤物 274 / 状态 1，以打出卡实例为源 0 条，非伤害效果与触发技能这两侧全部落在上述盲区里。
 

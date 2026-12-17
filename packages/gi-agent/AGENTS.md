@@ -21,6 +21,7 @@ src/
 │   ├── benchmark/cli/   # benchmark 运行与对比报告
 │   ├── branch-eval/cli/ # 分支评估
 │   ├── plan-eval/cli/   # one-shot 计划 oracle 回算（plan:eval）
+│   ├── search-behavior/ # 搜索行为识别实验
 │   └── requirements-tests/
 ├── graphs/              # battle-graph (LangGraph 实验)
 ├── knowledge/           # character-profiles / deck-priors / temporal-profiles

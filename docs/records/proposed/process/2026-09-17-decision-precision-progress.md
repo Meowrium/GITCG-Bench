@@ -150,9 +150,9 @@ print(hashlib.sha256(t.encode()).hexdigest(), len(t))"
 
 ### P0-1 文档同步（当前**零覆盖**）✅ 2026-09-17 完成
 
-> **✅ 落点**：`docs/oracle-free-harness-metrics.md` 新增 **§5.10**（`--decision-discipline` 条款集/占位符/可复现 sha 参照值）、**§5.11**（`--deck-detail-markers` 10 类标记清单 + "缺数据即逐字节退化" + 默认 on 决定与理由）、**§10.16**（零收益施放判据：符号约定 + join 口径 + 单步/三步窗口）——三样零覆盖已补齐，`grep` 可匹配到，后续实验口径引用该文档。
+> **✅ 落点**：`packages/gi-agent/docs/oracle-free-harness-metrics.md` 新增 **§5.10**（`--decision-discipline` 条款集/占位符/可复现 sha 参照值）、**§5.11**（`--deck-detail-markers` 10 类标记清单 + "缺数据即逐字节退化" + 默认 on 决定与理由）、**§10.16**（零收益施放判据：符号约定 + join 口径 + 单步/三步窗口）——三样零覆盖已补齐，`grep` 可匹配到，后续实验口径引用该文档。
 
-`docs/oracle-free-harness-metrics.md` 里 **完全没有** 这三样（已 grep 核实）：
+`packages/gi-agent/docs/oracle-free-harness-metrics.md` 里 **完全没有** 这三样（已 grep 核实）：
 ① `--decision-discipline` 条款集与占位符口径；② `--deck-detail-markers` 的 10 类标记清单与"缺数据即逐字节退化"约定；③ **零收益施放判据**（含符号约定与 join 口径，见 §6.1）。
 **验收**：文档更新 + `grep` 能匹配到；后续实验口径引用它而非各自的 report。
 
@@ -163,7 +163,7 @@ print(hashlib.sha256(t.encode()).hexdigest(), len(t))"
 
 ### P0-3 决定 `--deck-detail-markers` 的默认值并存档 ✅ 2026-09-17 完成
 
-> **✅ 落点**：决定 = **默认保持 on**；一行理由（标记是事实正确性修复——能量/基础伤害等数据派生事实；A/B 预注册判据未通过属欠功率即 MDE 59.6–70pp vs 效应量未知，而非有害证据；`skillIdsByCore` 的 id 修复独立于旗标）已写入 `packages/gi-agent/AGENTS.md` 的 `plan:author` 行与 `docs/oracle-free-harness-metrics.md` §5.11。默认值未改 ⇒ 无需调整字节参照值说明。
+> **✅ 落点**：决定 = **默认保持 on**；一行理由（标记是事实正确性修复——能量/基础伤害等数据派生事实；A/B 预注册判据未通过属欠功率即 MDE 59.6–70pp vs 效应量未知，而非有害证据；`skillIdsByCore` 的 id 修复独立于旗标）已写入 `packages/gi-agent/AGENTS.md` 的 `plan:author` 行与 `packages/gi-agent/docs/oracle-free-harness-metrics.md` §5.11。默认值未改 ⇒ 无需调整字节参照值说明。
 
 当前默认 **on**（标记是事实正确性修复，但 A/B 未证明胜率收益；id 映射修复独立于旗标）。
 **验收**：一行决定 + 理由，写进 `AGENTS.md` 与 metrics 文档；若改默认需同步 `plan-prompts.test.ts` 之外的字节参照值说明。

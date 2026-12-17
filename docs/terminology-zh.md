@@ -91,5 +91,5 @@
 | 收益三口径 |  | [strength-measurement.md](./contracts/strength-measurement.md) |
 | 信号余量预检 |  | [strength-measurement.md](./contracts/strength-measurement.md) |
 | 对称测量 |  | [strength-measurement.md](./contracts/strength-measurement.md) |
-| 因果能力阶梯 |  | [2026-09-19-counterfactual-causal-eval.md](./records/proposed/testing/2026-09-19-counterfactual-causal-eval.md) |
+| 因果操作与证据预算阶梯 |  | [2026-09-19-counterfactual-causal-eval.md](./records/proposed/testing/2026-09-19-counterfactual-causal-eval.md) |
 | 证据利用率 |  | [2026-09-19-counterfactual-causal-eval.md](./records/proposed/testing/2026-09-19-counterfactual-causal-eval.md) |

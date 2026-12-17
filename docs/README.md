@@ -14,3 +14,4 @@
 - 运维手册：[cookbook/](./cookbook/)
 - 实验版本登记（已停更，封印于记录层）：[records/archived/testing/2026-05-29-experiment-version-registry.md](./records/archived/testing/2026-05-29-experiment-version-registry.md)
 - gi-agent CLI 名册（机器生成，勿手改）：[cli-help.md](./cli-help.md)
+- 锦标赛正式矩阵读数（V4.0 五模型 × 八卡组，环内 36,320 局 + 环外封存池 62,440 局，合计 98,760 局）：[records/implemented/testing/2026-11-04-v40-five-model-tournament-formal-matrix.md](./records/implemented/testing/2026-11-04-v40-five-model-tournament-formal-matrix.md)

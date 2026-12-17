@@ -112,7 +112,7 @@ NN 产物当前有四个入口进反思环路，全部需要显式处理——**
 - `opp.hand.hasCardP.<defId>`（fields.ts）：超几何持牌概率，`PlanFieldContext.opponentDeckCards` 赛前明牌注入（非上帝视角）；batch-runner 双侧牌表自动接入，批跑/回放无需手工传参。
 - validate `warnings` 通道：hasCardP 引用不在对手牌表的卡→"恒 undefined 疑似死规则"警告（不影响 ok），警告会表面化进 reflect 的 prompt——**oracle-free 臂的 transcript 机检若按固定段落匹配 prompt 结构，需把 warnings 段纳入白名单**（其文本不含 oracle 信息，但会改变段落布局）。
 
-模型面向的字段规范以 `src/runtime/plan-oneshot/prompts/field-reference.md` 为唯一事实源；设计理据与校准纪律（"lethal 是上界/安全网，lethalP 是概率/主防御触发，建议阈值 ≥0.5"）见 `docs/plans/2026-08-29-why-llm-plan-weaker-than-nn.md` §10.6。roundT5 关键经验：模型在 6 轮预算内倾向旧语汇局部修补（HP 门）而非新概率语汇——oracle-free 臂若观测到同现象属预期，不是本臂缺陷。
+模型面向的字段规范以 `src/runtime/plan-oneshot/prompts/field-reference.md` 为唯一事实源；设计理据与校准纪律（"lethal 是上界/安全网，lethalP 是概率/主防御触发，建议阈值 ≥0.5"）见 `docs/records/archived/testing/2026-08-29-why-llm-plan-weaker-than-nn.md` §10.6。roundT5 关键经验：模型在 6 轮预算内倾向旧语汇局部修补（HP 门）而非新概率语汇——oracle-free 臂若观测到同现象属预期，不是本臂缺陷。
 
 **问题联动（2026-08-31 晚）**：你臂报告的三处问题中，问题①（when 里 `opp.threat.lethalP` 被校验器拒）根因是 fields.ts `STATIC_FIELDS` 白名单漏登记（求值器/prompt 齐、白名单缺），已由主线一行修复并探针验证（§10.6 勘误）——重跑作者/反思前拉取该文件即可。问题②③（add 型 verdict 构造消融臂、消融参照 thenMiss 语料）归你臂 S-M2 范围，主线未动 `ablate` 相关代码，无冲突。
 

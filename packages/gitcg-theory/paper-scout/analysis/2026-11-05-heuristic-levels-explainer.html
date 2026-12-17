@@ -1,0 +1,1197 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>启发式与启发式学习的层级：系统说明</title>
+<!-- Status: implemented — 与 2026-11-05-heuristic-levels.md 配套的系统性讲解（同一检索批，2026-11-05）；结论以该 md 为精简权威版 -->
+<style>
+  :root{
+    --bg:#fbfaf7;
+    --panel:#ffffff;
+    --text:#1f2328;
+    --muted:#5c6672;
+    --line:#dfe3e8;
+    --accent:#1f6f4a;
+    --accent-soft:#e8f2ec;
+    --warn:#8a4b12;
+    --warn-soft:#fdf1e3;
+    --myth:#8c2f39;
+    --myth-soft:#fbeaec;
+    --code-bg:#f4f5f2;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#15181c;
+      --panel:#1c2026;
+      --text:#e6e8ea;
+      --muted:#a2acb8;
+      --line:#2e343c;
+      --accent:#6fbf94;
+      --accent-soft:#1e2f27;
+      --warn:#e0a468;
+      --warn-soft:#2e2418;
+      --myth:#e58b96;
+      --myth-soft:#2f1d20;
+      --code-bg:#232830;
+    }
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;
+    background:var(--bg);
+    color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    font-size:16.5px;
+    line-height:1.85;
+    -webkit-font-smoothing:antialiased;
+  }
+  .layout{
+    display:grid;
+    grid-template-columns:250px minmax(0,1fr);
+    gap:48px;
+    max-width:1180px;
+    margin:0 auto;
+    padding:40px 28px 120px;
+  }
+  nav.toc{
+    position:sticky;
+    top:28px;
+    align-self:start;
+    max-height:calc(100vh - 56px);
+    overflow-y:auto;
+    font-size:13.5px;
+    line-height:1.7;
+    padding-right:8px;
+  }
+  nav.toc .toc-title{
+    font-size:12px;
+    letter-spacing:.12em;
+    color:var(--muted);
+    margin:0 0 10px;
+  }
+  nav.toc ol{list-style:none;margin:0;padding:0}
+  nav.toc li{margin:0}
+  nav.toc a{
+    display:block;
+    padding:4px 8px;
+    color:var(--muted);
+    text-decoration:none;
+    border-left:2px solid transparent;
+    border-radius:0 4px 4px 0;
+  }
+  nav.toc a:hover{color:var(--text);background:var(--accent-soft)}
+  nav.toc a.l2{padding-left:20px;font-size:13px}
+  main{min-width:0}
+  header.doc-head{
+    border-bottom:1px solid var(--line);
+    padding-bottom:24px;
+    margin-bottom:40px;
+  }
+  header.doc-head h1{
+    font-size:1.95rem;
+    line-height:1.35;
+    margin:0 0 12px;
+    letter-spacing:-.01em;
+  }
+  header.doc-head .sub{color:var(--muted);margin:0}
+  .meta{
+    margin-top:18px;
+    display:flex;
+    flex-wrap:wrap;
+    gap:8px 18px;
+    font-size:13.5px;
+    color:var(--muted);
+  }
+  .meta span b{color:var(--text);font-weight:600}
+  h2{
+    font-size:1.42rem;
+    margin:64px 0 18px;
+    padding-bottom:8px;
+    border-bottom:1px solid var(--line);
+    letter-spacing:-.01em;
+  }
+  h2 .num{
+    color:var(--accent);
+    font-variant-numeric:tabular-nums;
+    margin-right:.5em;
+  }
+  h3{
+    font-size:1.1rem;
+    margin:38px 0 12px;
+  }
+  h3 .num{
+    color:var(--muted);
+    font-variant-numeric:tabular-nums;
+    margin-right:.45em;
+    font-weight:500;
+  }
+  p{margin:0 0 16px}
+  ul,ol{margin:0 0 18px;padding-left:1.4em}
+  li{margin:6px 0}
+  strong{font-weight:650}
+  a{color:var(--accent)}
+  code{
+    font-family:"SFMono-Regular",Consolas,"Liberation Mono",Menlo,monospace;
+    font-size:.88em;
+    background:var(--code-bg);
+    padding:.12em .38em;
+    border-radius:4px;
+  }
+  pre{
+    background:var(--code-bg);
+    border:1px solid var(--line);
+    border-radius:8px;
+    padding:16px 18px;
+    overflow-x:auto;
+    font-size:13.5px;
+    line-height:1.7;
+    margin:0 0 20px;
+  }
+  pre code{background:none;padding:0;font-size:inherit}
+  table{
+    width:100%;
+    border-collapse:collapse;
+    margin:0 0 22px;
+    font-size:14.5px;
+    line-height:1.65;
+  }
+  th,td{
+    border:1px solid var(--line);
+    padding:9px 12px;
+    text-align:left;
+    vertical-align:top;
+  }
+  th{background:var(--accent-soft);font-weight:650}
+  tbody tr:nth-child(even){background:rgba(127,127,127,.035)}
+  .callout{
+    border-left:3px solid var(--accent);
+    background:var(--accent-soft);
+    padding:14px 18px;
+    border-radius:0 8px 8px 0;
+    margin:0 0 22px;
+    font-size:15.5px;
+  }
+  .callout .tag{
+    display:block;
+    font-size:12px;
+    letter-spacing:.1em;
+    color:var(--accent);
+    margin-bottom:6px;
+  }
+  .callout p:last-child{margin-bottom:0}
+  .warn{border-left-color:var(--warn);background:var(--warn-soft)}
+  .warn .tag{color:var(--warn)}
+  .myth{border-left-color:var(--myth);background:var(--myth-soft)}
+  .myth .tag{color:var(--myth)}
+  .lede{
+    font-size:17.5px;
+    color:var(--text);
+    margin:0 0 20px;
+  }
+  .muted{color:var(--muted)}
+  .small{font-size:14px}
+  .kicker{
+    font-size:13px;
+    letter-spacing:.1em;
+    color:var(--muted);
+    text-transform:uppercase;
+    margin:0 0 8px;
+  }
+  .rule-example{
+    border:1px solid var(--line);
+    border-radius:8px;
+    background:var(--panel);
+    padding:18px 20px;
+    margin:0 0 22px;
+  }
+  .rule-example h4{
+    margin:0 0 10px;
+    font-size:14px;
+    letter-spacing:.06em;
+    color:var(--muted);
+    font-weight:600;
+  }
+  .rule-example dl{margin:0;font-size:14.5px}
+  .rule-example dt{color:var(--muted);margin-top:8px}
+  .rule-example dt:first-child{margin-top:0}
+  .rule-example dd{margin:2px 0 0 0}
+  .axis-grid{
+    display:grid;
+    grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
+    gap:14px;
+    margin:0 0 22px;
+  }
+  .axis-card{
+    border:1px solid var(--line);
+    border-radius:8px;
+    background:var(--panel);
+    padding:16px 18px;
+  }
+  .axis-card h4{margin:0 0 6px;font-size:15px}
+  .axis-card p{margin:0;font-size:14px;color:var(--muted);line-height:1.65}
+  footer{
+    margin-top:72px;
+    padding-top:24px;
+    border-top:1px solid var(--line);
+    color:var(--muted);
+    font-size:13.5px;
+  }
+  @media (max-width:920px){
+    .layout{grid-template-columns:1fr;gap:0;padding:24px 18px 90px}
+    nav.toc{position:static;max-height:none;margin-bottom:32px;border-bottom:1px solid var(--line);padding-bottom:18px}
+    nav.toc ol{columns:2;column-gap:18px}
+  }
+  @media print{
+    nav.toc{display:none}
+    .layout{display:block;max-width:none;padding:0}
+    body{font-size:11pt}
+    h2{page-break-after:avoid}
+    table,.callout,.rule-example{page-break-inside:avoid}
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+
+<nav class="toc" aria-label="目录">
+  <p class="toc-title">目录</p>
+  <ol>
+    <li><a href="#s1">1 从一条规则说起</a></li>
+    <li><a href="#s2">2 术语</a></li>
+    <li><a class="l2" href="#s2-1">2.1 解与启发式</a></li>
+    <li><a class="l2" href="#s2-2">2.2 元启发式</a></li>
+    <li><a class="l2" href="#s2-3">2.3 超启发式</a></li>
+    <li><a class="l2" href="#s2-4">2.4 低层启发式与领域无关</a></li>
+    <li><a class="l2" href="#s2-5">2.5 设计空间</a></li>
+    <li><a class="l2" href="#s2-6">2.6 术语总表</a></li>
+    <li><a href="#s3">3 三条轴</a></li>
+    <li><a class="l2" href="#s3-1">3.1 轴一：被操作对象</a></li>
+    <li><a class="l2" href="#s3-2">3.2 轴二：学习机制</a></li>
+    <li><a class="l2" href="#s3-3">3.3 轴三：计算控制</a></li>
+    <li><a class="l2" href="#s3-4">3.4 三轴正交</a></li>
+    <li><a href="#s4">4 表示层：符号与数值</a></li>
+    <li><a class="l2" href="#s4-1">4.1 用途与材料是两个维度</a></li>
+    <li><a class="l2" href="#s4-2">4.2 历史上的等式及其破裂</a></li>
+    <li><a class="l2" href="#s4-3">4.3 三条连接通道</a></li>
+    <li><a class="l2" href="#s4-4">4.4 四条不可互相替代的差异</a></li>
+    <li><a class="l2" href="#s4-5">4.5 数值模式与大模型的位置</a></li>
+    <li><a class="l2" href="#s4-6">4.6 对启发式学习的含义</a></li>
+    <li><a class="l2" href="#s4-7">4.7 与本项目的分工</a></li>
+    <li><a href="#s5">5 层级一词的四种用法</a></li>
+    <li><a href="#s6">6 强度怎么衡量</a></li>
+    <li><a class="l2" href="#s6-1">6.1 没有单一的强度轴</a></li>
+    <li><a class="l2" href="#s6-2">6.2 三个可测量的指标</a></li>
+    <li><a class="l2" href="#s6-3">6.3 静态字段匹配的位置</a></li>
+    <li><a href="#s7">7 四条增强方向</a></li>
+    <li><a class="l2" href="#s7-1">7.1 方向 A：扩大信息集</a></li>
+    <li><a class="l2" href="#s7-2">7.2 方向 B：升级被操作对象</a></li>
+    <li><a class="l2" href="#s7-3">7.3 方向 C：加学习</a></li>
+    <li><a class="l2" href="#s7-4">7.4 方向 D：加元推理</a></li>
+    <li><a class="l2" href="#s7-5">7.5 四条方向的关系</a></li>
+    <li><a href="#s8">8 判断该往哪个方向加</a></li>
+    <li><a class="l2" href="#s8-1">8.1 从症状反推方向</a></li>
+    <li><a class="l2" href="#s8-2">8.2 三条反面证据</a></li>
+    <li><a class="l2" href="#s8-3">8.3 判断顺序</a></li>
+    <li><a href="#s9">9 一条规则的完整增强过程</a></li>
+    <li><a class="l2" href="#s9-1">9.1 起点</a></li>
+    <li><a class="l2" href="#s9-2">9.2 加派生特征</a></li>
+    <li><a class="l2" href="#s9-3">9.3 加第二条规则与优先级</a></li>
+    <li><a class="l2" href="#s9-4">9.4 加历史统计</a></li>
+    <li><a class="l2" href="#s9-5">9.5 加前瞻与预算分配</a></li>
+    <li><a class="l2" href="#s9-6">9.6 加学习型选择器</a></li>
+    <li><a class="l2" href="#s9-7">9.7 加生成机制</a></li>
+    <li><a class="l2" href="#s9-8">9.8 加元层</a></li>
+    <li><a class="l2" href="#s9-9">9.9 全过程对照</a></li>
+    <li><a href="#s10">10 常见误解</a></li>
+    <li><a href="#s11">11 中英术语对照</a></li>
+    <li><a href="#s12">12 参考文献</a></li>
+    <li><a href="#s13">13 库内文件</a></li>
+  </ol>
+</nav>
+
+<main>
+
+<header class="doc-head">
+  <p class="kicker">概念说明</p>
+  <h1>启发式与启发式学习的层级：系统说明</h1>
+  <p class="sub">这份文档从零开始讲清一件事：启发式之上还有哪些层，这些层各自解决什么问题，以及一条简单的规则要怎么一步步变强。</p>
+  <div class="meta">
+    <span><b>读者</b>　希望建立系统认识、但不熟悉运筹学与自动算法设计文献的读者</span>
+    <span><b>性质</b>　概念说明，不描述本仓库的实现</span>
+    <span><b>日期</b>　2026-11-05</span>
+    <span><b>配套</b>　<code>2026-11-05-heuristic-levels.md</code></span>
+  </div>
+</header>
+
+<h2 id="s1"><span class="num">1</span>从一条规则说起</h2>
+
+<p class="lede">本文讨论的对象是一条只读当前字段的规则。先看它在七圣召唤决策树里的样子。</p>
+
+<p>在七圣召唤的决策树里，一条规则通常长这样：</p>
+
+<div class="rule-example">
+  <h4>规则 R1</h4>
+  <dl>
+    <dt>条件</dt>
+    <dd>我方生命值小于等于 3，且手牌中有治疗牌，且本回合剩余骰子不少于 3</dd>
+    <dt>动作</dt>
+    <dd>打出治疗牌</dd>
+  </dl>
+</div>
+
+<p>这条规则只做三件事：读当前局面的几个字段，比较它们，给出一个动作。它有三个性质，这三个性质决定了它在文献里的位置：</p>
+
+<ul>
+  <li><strong>只读当前状态</strong>。它不看上一回合发生了什么，不看对手手牌的可能分布，也不模拟后续回合。</li>
+  <li><strong>计算量固定</strong>。无论局面多复杂，判断这条规则花的时间都一样。它的开销与局面复杂度无关。</li>
+  <li><strong>不随经验改变</strong>。对局打了一万局，这条规则还是这条规则；除非有人手工改它。</li>
+</ul>
+
+<p>这类规则在文献里有好几个名字：条件-动作规则、产生式规则、决策表的一行。在启发式搜索的语境里，它就是一条<strong>启发式</strong>。本文把它叫作<strong>静态字段匹配</strong>，因为它只做一件事：把当前状态的字段与写死的条件做匹配。</p>
+
+<p>本文要回答三个问题：</p>
+
+<ol>
+  <li>这条规则在文献的分类体系里处在什么位置？</li>
+  <li>它的“强度”应该怎么衡量？为什么不能简单地说它“弱”？</li>
+  <li>把它变强有哪些方向？每个方向各要付出什么代价，各自会引入什么新的失败方式？</li>
+</ol>
+
+<h2 id="s2"><span class="num">2</span>术语</h2>
+
+<p class="lede">理解后文只需要七个术语。每个术语都配一条判据，读者可以用判据自己判断一个方法属于哪一类。</p>
+
+<h3 id="s2-1"><span class="num">2.1</span>解与启发式</h3>
+
+<p><strong>解</strong>是问题的一个答案。在组合优化里，解是一个排好的序列或一个分配方案；在卡牌对局里，解是这一步要执行的动作。</p>
+
+<p><strong>启发式</strong>是一条在信息不足或计算受限时给出可接受答案的规则。它不保证最优，但保证在有限时间内给出一个答案。贪心、最近邻、两两交换的局部改进，都是启发式。</p>
+
+<p>判据：一个方法的输入是问题状态，输出是一个解或解的一部分，它就是启发式。静态字段匹配满足这条判据，所以它是最底层的启发式。</p>
+
+<h3 id="s2-2"><span class="num">2.2</span>元启发式</h3>
+
+<p><strong>元启发式</strong>是一套高层策略，它规定如何组织对解的搜索：什么时候接受一个更差的解，什么时候从局部最优里跳出来，搜索资源怎么在探索和利用之间分配。遗传算法、模拟退火、禁忌搜索、蚁群算法都属于这一类。</p>
+
+<p>这里有一个必须说清的点，也是全文最容易误解的地方：<strong>元启发式的“元”不改变被操作的对象</strong>。它仍然在解空间里搜索，只是它指挥的是别的启发式，而不是自己直接给动作。Blum 与 Roli 在 2003 年的综述里把元启发式刻画为“引导并控制从属的、问题特定启发式的高层策略”。这句话里的“高层”指的是策略的组织层级，不是被操作对象的层级。</p>
+
+<p>判据：一个方法不直接给出一个动作，而是给出一套产生动作的流程，它就是元启发式。它操作的对象仍然是解。</p>
+
+<h3 id="s2-3"><span class="num">2.3</span>超启发式</h3>
+
+<p><strong>超启发式</strong>的操作对象不再是解，而是启发式本身。它有两种做法：从一组已有的启发式里挑一个来用，叫作<strong>选择</strong>；造出一个原来没有的启发式，叫作<strong>生成</strong>。</p>
+
+<p>Burke 等人在 2013 年的综述里给出三条定义性判据，这三条可以直接拿来检验一个方法是不是超启发式：</p>
+
+<ol>
+  <li>它是管理一组低层启发式的高层启发式；</li>
+  <li>它搜索的是“好方法”，而不是“好解”；</li>
+  <li>它只使用有限的问题特定信息。</li>
+</ol>
+
+<p>第三条被作者视为最关键的一条，它在工程上有一个直接后果，叫作<strong>领域屏障</strong>：超启发式与低层启发式之间的接口只允许传递非问题特定的信号，例如消耗的 CPU 时间、目标函数值的变化量。问题本身的知识不允许穿过这个接口。Cowling 等人在 2001 年首次提出这个概念时，用的原话是超启发式“operates at a higher level of abstraction than current metaheuristic approaches”，也就是处在一个比当时的元启发式更高的抽象层。</p>
+
+<p>判据：一个方法如果搜索的对象是“该用哪条规则”或“该造一条什么规则”，它就是超启发式。它操作的对象是启发式。</p>
+
+<h3 id="s2-4"><span class="num">2.4</span>低层启发式与领域无关</h3>
+
+<p><strong>低层启发式</strong>是超启发式管理的那些简单规则，也就是 2.1 里的启发式。它们通常知识贫乏、实现简单、单条效果一般，但组合起来有可用性。</p>
+
+<p><strong>领域无关</strong>指方法本身不含问题特定的知识，换一个领域仍然能用。这是超启发式的定义性特征之一。一条静态字段匹配规则通常不是领域无关的：它的字段和阈值都是为某一个具体问题写的。</p>
+
+<h3 id="s2-5"><span class="num">2.5</span>设计空间</h3>
+
+<p><strong>设计空间</strong>是把一个算法的可选组件、参数取值、结构选择放在一起形成的集合。自动设计就是在这个集合上搜索，找出一个表现好的组合。</p>
+
+<p>Stützle 与 López-Ibáñez 在 2019 年的手册章节里做了一处区分，这处区分对理解“层级”很重要：<strong>元启发式是模板</strong>，它是一套需要被实例化的规则；<strong>元启发式算法是模板的实例化</strong>，所有设计选项和参数都已经定下来。因此“自动实例化一个固定模板”和“自动生成一个新模板”是两件不同的事，后者比前者高一层。</p>
+
+<h3 id="s2-6"><span class="num">2.6</span>术语总表</h3>
+
+<table>
+  <thead>
+    <tr><th>术语</th><th>一句话定义</th><th>被操作的对象</th><th>典型例子</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>解</td><td>问题的一个答案</td><td>—</td><td>一个动作序列</td></tr>
+    <tr><td>启发式</td><td>信息不足时给出可接受答案的规则</td><td>解</td><td>贪心、最近邻</td></tr>
+    <tr><td>元启发式</td><td>组织搜索的高层策略</td><td>解</td><td>遗传算法、模拟退火</td></tr>
+    <tr><td>低层启发式</td><td>被超启发式管理的简单规则</td><td>解</td><td>一条优先规则</td></tr>
+    <tr><td>超启发式</td><td>选择或生成启发式的方法</td><td>启发式</td><td>选择函数、遗传编程生成规则</td></tr>
+    <tr><td>设计空间</td><td>组件、参数与结构选择的集合</td><td>算法模板</td><td>算法框架的配置项集合</td></tr>
+    <tr><td>领域无关</td><td>方法本身不含问题特定知识</td><td>—</td><td>跨三个不同问题仍可用</td></tr>
+  </tbody>
+</table>
+
+<h2 id="s3"><span class="num">3</span>三条轴</h2>
+
+<p class="lede">文献用三个独立维度描述一个方法的位置。三条轴回答三个不同的问题，不能互相替代。</p>
+
+<p>讨论“某个方法在哪个层级”时，文献实际上在三个不同的问题上给出答案。把这三个问题混在一起，就会出现“元启发式是不是比启发式高一层”这类说不清的争论。</p>
+
+<div class="axis-grid">
+  <div class="axis-card">
+    <h4>轴一　被操作的对象是什么</h4>
+    <p>解、启发式、超启发式，还是算法模板。这一轴回答“这个方法在搜索什么”。</p>
+  </div>
+  <div class="axis-card">
+    <h4>轴二　被学习的东西是什么</h4>
+    <p>参数、选择策略、可执行程序，还是学习过程本身。这一轴回答“经验被用来改变什么”。</p>
+  </div>
+  <div class="axis-card">
+    <h4>轴三　被决策的是做什么还是想多久</h4>
+    <p>对象级计算还是元级计算。这一轴回答“这个决策是在选动作，还是在选计算”。</p>
+  </div>
+</div>
+
+<h3 id="s3-1"><span class="num">3.1</span>轴一：被操作对象</h3>
+
+<p>这一轴给出由低到高的五个位置。判断一个方法在哪一层，只看一个问题：它搜索或选择的对象是什么。</p>
+
+<table>
+  <thead>
+    <tr><th>位置</th><th>被操作的对象</th><th>判据</th><th>出处</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>L1 启发式</td>
+      <td>解</td>
+      <td>输入状态，输出一个动作或解的一部分</td>
+      <td>任意启发式算法</td>
+    </tr>
+    <tr>
+      <td>L2 元启发式</td>
+      <td>解</td>
+      <td>给出一套产生动作的流程，不直接给动作；被指挥的是从属启发式</td>
+      <td>Blum 与 Roli 2003</td>
+    </tr>
+    <tr>
+      <td>L3 超启发式</td>
+      <td>启发式</td>
+      <td>搜索“好方法”而不是“好解”；只用有限的问题特定信息</td>
+      <td>Cowling 等 2001；Burke 等 2013</td>
+    </tr>
+    <tr>
+      <td>L4 元超启发式</td>
+      <td>超启发式</td>
+      <td>超启发式套超启发式，嵌套深度可以大于 2</td>
+      <td>Swan 等 2011；Swan 等 2014</td>
+    </tr>
+    <tr>
+      <td>L5 自动设计</td>
+      <td>算法模板与设计空间</td>
+      <td>搜索的是模板本身，或模板的实例化方式</td>
+      <td>Stützle 与 López-Ibáñez 2019；Zhao 等 2023</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>L2 与 L3 的分界是这一轴的关键。L2 的“元”说的是策略组织，L3 才是对象层级的跃迁：被搜索的东西从解变成了启发式。一个方法如果仍然在解空间里搜索，无论它的策略多复杂，它都在 L2，不在 L3。</p>
+
+<p>L4 有形式化依据，不只是说法。Swan 等人在 2014 年把超启发式的数学形式化扩展之后，得到一个递归定义：超启发式可以作用在超启发式上。Swan 等人在 2011 年的 Hyperion 框架里给出了对应的工程实现，并留下一句可以直接引用的空白陈述：据作者所知，当时没有人显式研究过嵌套深度大于 2 的情形。</p>
+
+<p>L5 内部还有两级，这一区分来自 Stützle 与 López-Ibáñez 2019 年第 5.3 节。元启发式是模板，元启发式算法是模板的实例化。因此自动设计分成两件事：自动实例化一个固定模板，以及自动生成一个新模板。后者比前者高一层。</p>
+
+<h3 id="s3-2"><span class="num">3.2</span>轴二：学习机制</h3>
+
+<p>这一轴只问一个问题：被更新的对象是什么。四个位置，每个位置产出的东西形态不同。</p>
+
+<table>
+  <thead>
+    <tr><th>位置</th><th>学什么</th><th>产出的形态</th><th>代表工作</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>S0 不学习</td><td>不更新任何东西</td><td>写死的规则</td><td>静态字段匹配</td></tr>
+    <tr><td>S1 参数层</td><td>参数的取值</td><td>一组数值</td><td>自动算法配置，如 irace</td></tr>
+    <tr><td>S2 选择层</td><td>何时用哪个启发式或算法</td><td>一个选择器</td><td>算法选择综述；强化学习型选择超启发式</td></tr>
+    <tr><td>S3 生成层</td><td>如何造一个新的启发式</td><td>可执行程序</td><td>遗传编程超启发式；用大模型生成启发式</td></tr>
+    <tr><td>S4 元层</td><td>如何学习或如何设计</td><td>学习器、算子、模板生成器</td><td>元学习；元认知进化</td></tr>
+  </tbody>
+</table>
+
+<p>S0 对应 Burke 等人分类里的“无学习”取值，它不是一个缺陷，而是一个合法选项：在分布稳定、规则覆盖充分的场景里，不学习往往是最省成本的正确选择。</p>
+
+<p>S2 与 S3 的分界就是 Burke 分类里的选择与生成两支。二者都叫超启发式，但学习产物一个是策略，一个是程序。写论文时把二者混称，会直接丢掉贡献的边界。</p>
+
+<p>S3 内部还有一个新出现的单位变化：从单个启发式到启发式集合。2026 年 8 月的 MuEvo 明确把这一点作为出发点，它认为实际求解器依赖多个相互作用的组件，而此前用大模型做自动启发式设计的工作只优化单个启发式，于是它把进化的单位改成集合，反馈也改成集合级。</p>
+
+<h3 id="s3-3"><span class="num">3.3</span>轴三：计算控制</h3>
+
+<p>这一轴来自 Russell 与 Wefald 1991 年的元推理工作，它给的不是分类，而是一个决策论框架。对象级推理决定做什么，元级推理决定想什么、想多久。一次计算的效用可以被推导出来，据此选择计算动作。Alpha-beta 剪枝是元级决策的标准例子：它丢弃某些思考路径，理由是元级的定理证明这些路径不可能改变对象级的选择。</p>
+
+<p>对应到对局，这一轴长这样：</p>
+
+<ul>
+  <li>第一层，评估函数给局面打分；</li>
+  <li>第二层，搜索深度与时间分配，决定花多少计算在打分上；</li>
+  <li>第三层，是否继续思考、是否换一种思考方式，这是对第二层的决策。</li>
+</ul>
+
+<p>这一轴与轴一没有关系。元推理不是在启发式空间里搜索，而是在计算动作空间里搜索。把两者混起来，会写出“用元推理做超启发式”这种不成立的句子。</p>
+
+<h3 id="s3-4"><span class="num">3.4</span>三轴正交</h3>
+
+<p>三条轴可以独立取值，所以同一个方法在三条轴上各有一个位置。下面这张表用几个具体方法说明这一点。</p>
+
+<table>
+  <thead>
+    <tr><th>方法</th><th>轴一</th><th>轴二</th><th>轴三</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>静态字段匹配规则</td><td>L1 启发式</td><td>S0 不学习</td><td>无</td></tr>
+    <tr><td>Cowling 2001 的选择函数</td><td>L3 选择支</td><td>S2 在线选择</td><td>无</td></tr>
+    <tr><td>用大模型生成启发式</td><td>L3 生成支</td><td>S3 离线生成</td><td>无</td></tr>
+    <tr><td>元认知进化</td><td>L4 到 L5</td><td>S4 元层</td><td>无</td></tr>
+    <tr><td>Alpha-beta 剪枝</td><td>不涉及</td><td>S0</td><td>有，元级决策</td></tr>
+  </tbody>
+</table>
+
+<p>最后一行是理解正交性的关键：一个方法可以在轴三上有明确位置，而在轴一上根本不参与。这说明“层级高”不是一个单一的量，不能说某个方法“整体上更高一层”。</p>
+
+<h2 id="s4"><span class="num">4</span>表示层：符号与数值</h2>
+
+<p class="lede">启发式与符号推理不是包含关系：“启发式”说的是用途，“符号”说的是材料。两个维度分开之后，才能看出它们之间有哪些连接。</p>
+
+<p>第 2 节与第 3 节讲的都是用途：一个方法在搜索什么、学什么、决定什么。本节补上另一条与之交叉的区分：一个方法用什么材料实现知识。这条区分不属于第 3 节的三条轴，而是一条与三条轴都交叉的表示维度。讨论启发式时经常把它混进用途里，于是产生“启发式是不是符号推理”这类问法。</p>
+
+<h3 id="s4-1"><span class="num">4.1</span>用途与材料是两个维度</h3>
+
+<p>“启发式”是一条在信息不足或计算受限时给出可接受答案的规则，它不保证最优；<strong>精确</strong>方法则保证最优或完备。这个区分说的是<strong>用途</strong>，也就是结果被允许差到什么程度。“符号”表示用离散结构存放知识，例如规则、逻辑式、树、图；<strong>数值</strong>表示用连续向量或实数函数存放知识，例如权重、打分、概率。这个区分说的是<strong>材料</strong>，也就是知识存在什么形状的容器里。</p>
+
+<p>两个维度交叉，得到四种组合。判断一个方法属于哪一种，问两个问题就够：它保证最优吗？它的知识存在离散结构里还是实数里？</p>
+
+<table>
+  <thead>
+    <tr><th></th><th>符号表示</th><th>数值表示</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>启发式用途</strong><br>不保证最优</td>
+      <td>规则评估函数；A* 里的距离估计；贪心规则</td>
+      <td>学到的价值网络；线性打分；策略先验</td>
+    </tr>
+    <tr>
+      <td><strong>精确用途</strong><br>保证最优或完备</td>
+      <td>精确动态规划；完备搜索；SAT 求解器</td>
+      <td>精确数值优化，在容差内证明最优</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout">
+  <span class="tag">这张表要说明的事</span>
+  <p>符号的东西可以是启发式，也可以不是；数值的东西同样。因此“启发式”不是“符号推理”的子类，二者只是恰好经常一起出现。</p>
+</div>
+
+<h3 id="s4-2"><span class="num">4.2</span>历史上的等式及其破裂</h3>
+
+<p>“恰好经常一起出现”不是一句空话：在经典人工智能里，二者几乎就是同一件事。</p>
+
+<p>Newell 与 Simon 提出的物理符号系统假设，把智能定义为在符号结构上做搜索。在这个框架里，启发式搜索就是“在符号结构上做受限搜索”。Pearl 在 1984 年的《Heuristics》里讲的就是搜索的控制知识：怎么给待展开的节点排序，什么时候剪枝。在那个语境下问“启发式是不是符号推理”，答案基本是“是”。</p>
+
+<p>这个等式在两处破裂。</p>
+
+<p><strong>第一处是元启发式。</strong>遗传算法、模拟退火、禁忌搜索在数值目标函数上工作，不需要任何符号结构。启发式在这里变成“搜索策略”，而不是“符号知识”。第 2 节引用的 Blum 与 Roli 2003 年综述用强化与多样化描述这些方法，通篇没有符号表示的位置。</p>
+
+<p><strong>第二处是学习型启发式。</strong>AlphaZero 的策略先验是一个数值启发式：它给树搜索提供排序信号，本身不是任何规则。DeepXube 把学到的距离估计直接替换掉 A* 里手写的距离函数。</p>
+
+<p>结论是：符号性不是启发式的定义特征，它只是启发式在某个历史阶段的默认实现方式。</p>
+
+<h3 id="s4-3"><span class="num">4.3</span>三条连接通道</h3>
+
+<p>两个维度虽然不同，却不是互不相干。它们之间有三条通道，每条都能在文献里找到干净的例子。</p>
+
+<table>
+  <thead>
+    <tr><th>通道</th><th>做什么</th><th>例子</th><th>要注意的地方</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>数值到符号</td>
+      <td>用数值函数给符号搜索提供排序信号</td>
+      <td>把神经网络当作程序空间的连续松弛，训练后的损失作为近似可采纳的启发式，引导 A* 搜索</td>
+      <td>“可采纳”原本是符号搜索里可证明的性质，这里只能近似获得，不保证成立</td>
+    </tr>
+    <tr>
+      <td>符号到数值</td>
+      <td>把符号结构编译成数值函数</td>
+      <td>决策树是分段常数函数；一组规则是若干指示函数的加权和</td>
+      <td>反向抽取会损失精度，抽出的规则不保证与原模型等价</td>
+    </tr>
+    <tr>
+      <td>混合</td>
+      <td>数值负责打分，符号负责结构与约束</td>
+      <td>AlphaZero 的数值先验加树搜索；学到的距离估计加 A*</td>
+      <td>两者的接口决定了哪一部分可以被机械检查</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>第一条通道有一个值得注意的细节。可采纳性在符号搜索里是一个可证明的性质：启发式不高估真实代价，搜索就保证找到最优解。当数值函数被拿来当启发式时，它只能近似这个性质；训练损失小不等于可采纳。所以这条通道得到的保证是经验性的，不是证明。</p>
+
+<p>第三条通道在神经符号领域被系统整理过。2024 年的一份手册按架构把这类系统分成两族：<strong>复合式</strong>让符号组件与神经组件保持分离，在接口上传递数值；<strong>单一式</strong>把逻辑推理做进网络结构，融合成一个可微分对象。前者保留了机械检查符号部分的能力，后者换来更平滑的梯度，但失去这种能力。</p>
+
+<h3 id="s4-4"><span class="num">4.4</span>四条不可互相替代的差异</h3>
+
+<p>两条通道能连起来，不等于两种材料可以互相替代。它们各有对方没有的性质，这些性质决定一个系统把哪部分交给哪种材料。</p>
+
+<table>
+  <thead>
+    <tr><th>性质</th><th>符号</th><th>数值</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>组合性</td><td>有系统的组合结构，支持变量绑定</td><td>向量表示，没有天然的变量绑定</td></tr>
+    <tr><td>泛化方式</td><td>按结构泛化，重组已知构件</td><td>按相似性泛化，本质是插值</td></tr>
+    <tr><td>样本效率</td><td>先验强，少样本可用</td><td>需要数据</td></tr>
+    <tr><td>可验证性</td><td>可机械检查：类型、约束、覆盖率</td><td>只能统计检验</td></tr>
+  </tbody>
+</table>
+
+<p>这四条解释了混合系统为什么常见：数值擅长在相似局面之间平滑过渡，符号擅长组合、约束与可验证。两边各补对方的短处，也各自把短处带进来。</p>
+
+<h3 id="s4-5"><span class="num">4.5</span>数值模式与大模型的位置</h3>
+
+<p>“基于数值的模式”通常指统计模式识别：从数据估计一个从输入到输出的函数。它是<strong>函数逼近</strong>，可以作为启发式的实现，但“启发式”说的是使用这个函数的角色。</p>
+
+<p>一个更细的区分在可解释的单位上。数值模式的可解释单位是特征或方向：这个局面在若干维度上像赢的局面。符号的可解释单位是命题或规则：若生命值小于等于 3 且有治疗牌则治疗。前者说的是相似，后者说的是条件。</p>
+
+<p>大模型的位置比较特殊。它既不是纯符号也不是纯数值，而是用连续表示做离散检索。这解释了两件看起来矛盾的事。第一，它能做符号数学，但走的是模式搜索而不是规则推演。第二，它在需要逐步结算的任务上会出错，因为计算必须被展开成一个个中间结果才能完成，不展开就没有足够的计算步数。</p>
+
+<h3 id="s4-6"><span class="num">4.6</span>对启发式学习的含义</h3>
+
+<p>表示层的选择直接决定学习发生在哪里。这一点与第 3 节的轴二对接。</p>
+
+<table>
+  <thead>
+    <tr><th>启发式的材料</th><th>学习发生在</th><th>搜索空间</th><th>学习信号</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>符号</td><td>生成或选择符号结构，即轴二的 S3 与 S2</td><td>离散的程序或规则空间</td><td>标量适应度</td></tr>
+    <tr><td>数值</td><td>拟合函数，即轴二的 S1 与 S2 的数值形式</td><td>连续参数空间</td><td>梯度</td></tr>
+  </tbody>
+</table>
+
+<p>两条路的取舍是本质的，不是工程细节：符号一侧样本效率高、可机械检查，但每改一次都要重新搜索离散空间；数值一侧能平滑外推、覆盖长尾，但不可检查、需要数据。</p>
+
+<div class="callout warn">
+  <span class="tag">一个反直觉的点</span>
+  <p>符号方法有时用更少的迭代就达到更好结果，原因不是符号更聪明，而是搜索空间的结构不同。离散空间里的一步可以是一个整体替换，例如换掉算法骨架；梯度下降的一步是参数空间里的微小移动。把“符号比梯度快”当成普遍结论是错的，它只在搜索空间允许整体替换时成立。</p>
+</div>
+
+<h3 id="s4-7"><span class="num">4.7</span>与本项目的分工</h3>
+
+<p>把第 1 节那条规则放进这张表：它是符号表示加启发式用途，落在左上格；同一个系统里的价值网络或大模型先验是数值表示加启发式用途，落在右上格。</p>
+
+<p>两者不能互相顶替，只能分工。数值部分负责打分与排序：它能在没见过的局面上给出一个连续的估计。符号部分负责约束与结构：它保证产出的动作合乎规则，并且可以通过机械检查。</p>
+
+<table>
+  <thead>
+    <tr><th>交给谁</th><th>做什么</th><th>理由</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>数值</td><td>给候选动作打分、排序，给搜索提供先验</td><td>相似局面之间平滑过渡，覆盖长尾</td></tr>
+    <tr><td>符号</td><td>定义合法动作集合、约束条件，产出可检查的规则</td><td>可机械检查，出错能定位到具体条目</td></tr>
+    <tr><td>不交给数值</td><td>直接输出动作</td><td>无法核对，出错也说不清原因</td></tr>
+    <tr><td>不交给符号</td><td>承担长尾覆盖</td><td>写不完，且每加一条都要人工确认不与已有条目冲突</td></tr>
+  </tbody>
+</table>
+
+<p>这个分工也解释了为什么“产物能不能被机械核对”会成为一条设计约束：它不是在挑技术偏好，而是在决定哪一部分必须留在符号一侧。</p>
+
+<h2 id="s5"><span class="num">5</span>层级一词的四种用法</h2>
+
+<p class="lede">文献里的“层级”一词有四种互不相同的用法。混淆这四种用法是这一题目下最常见的错误。</p>
+
+<table>
+  <thead>
+    <tr><th>说法</th><th>实际含义</th><th>出处</th><th>误读风险</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>对象层级</td>
+      <td>被操作的对象从解变成启发式，再变成模板</td>
+      <td>Cowling 2001；Burke 2013</td>
+      <td>低。这是本文轴一</td>
+    </tr>
+    <tr>
+      <td>抽象层级</td>
+      <td>方法含多少问题特定知识，知识越少抽象越高</td>
+      <td>Cowling 2001 的原话；Burke 2013 的第三条判据</td>
+      <td>中。它与对象层级相关但不是同一件事</td>
+    </tr>
+    <tr>
+      <td>维度内的细分</td>
+      <td>同一个分类维度里的第二层取值，例如构造式与扰动式</td>
+      <td>Burke 2013 第 3 节</td>
+      <td>高。原文写“a second level in this dimension”，指的是维度内细分，不是第二层超启发式</td>
+    </tr>
+    <tr>
+      <td>学习发生的位置</td>
+      <td>经验被用来更新参数、选择、程序还是学习过程</td>
+      <td>本文轴二</td>
+      <td>中。它常被误当成对象层级</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout warn">
+  <span class="tag">需要单独说明</span>
+  <p>在线学习与离线学习不是层级，是维度。Burke 等人把“学习反馈的来源”作为分类的第二个维度，取值是在线、离线、无学习。它回答的是学习在什么时机发生，不是学习发生在哪一层。Swan 等人在 2014 年进一步指出，给学习分配多少资源本身就是一项高层控制决策，这句话容易被读成“学习也在层级里”，但它说的是资源分配，不是分类。</p>
+</div>
+
+<h2 id="s6"><span class="num">6</span>强度怎么衡量</h2>
+
+<p class="lede">三条轴是分类轴，不测强度。衡量强度要用三个可测量的指标，它们分别补在三条轴的位置上。</p>
+
+<h3 id="s6-1"><span class="num">6.1</span>没有单一的强度轴</h3>
+
+<p>三条轴是分类轴，它们只回答“在哪一格”，不回答“多强”。同一格里的两个方法，强度可以差很远：两条都属于 L1 的规则，一条读三个字段，另一条读三十个字段并做了三段条件组合，它们在同一格，但能处理的情形数量差很多。</p>
+
+<p>因此，“静态字段匹配的强度在哪个轴上”这个问题本身需要改写。更准确的问法是：用哪些可测量的指标来描述它的强度，以及这些指标各自对应哪条轴。</p>
+
+<h3 id="s6-2"><span class="num">6.2</span>三个可测量的指标</h3>
+
+<table>
+  <thead>
+    <tr><th>指标</th><th>定义</th><th>怎么测</th><th>静态字段匹配的取值</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>信息集</td>
+      <td>决策时允许读取的变量集合</td>
+      <td>列出变量清单，看是否含历史、对手模型、模拟结果</td>
+      <td>只含当前状态的少量字段</td>
+    </tr>
+    <tr>
+      <td>计算预算</td>
+      <td>单次决策消耗的运算量</td>
+      <td>统计节点数、模拟次数或实际耗时</td>
+      <td>常数，与局面复杂度无关</td>
+    </tr>
+    <tr>
+      <td>泛化度</td>
+      <td>换实例、换对局、换领域后还能用的程度</td>
+      <td>换一组对局后重新测表现，看下降多少</td>
+      <td>低，阈值是为单一卡组调的</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>这三个指标与三条轴的关系是：信息集和泛化度主要落在轴一，计算预算主要落在轴三，而“经验是否被用来改变规则”落在轴二。它们不是轴的替代品，而是给轴上的位置补上一个可比较的量。</p>
+
+<h3 id="s6-3"><span class="num">6.3</span>静态字段匹配的位置</h3>
+
+<p>把上面的指标合起来，静态字段匹配的位置是：轴一 L1，轴二 S0，轴三无，信息集最小，计算预算最小，泛化度最低。三个指标同时处在低端。</p>
+
+<div class="callout">
+  <span class="tag">低不等于差</span>
+  <p>低端位置有明确的成本优势：常数时间的决策、可直接阅读的规则、出错时能一眼看出是哪一条写错了。2025 年 9 月的一项工作给出了支持这一点的证据：研究者把低层启发式集合的构成与变换设计好之后，一个不做任何学习的随机选择机制，在三个真实问题上超过了当时最好的超启发式。这说明在正确的集合设计下，复杂的学习机制并不必然带来更好的结果。</p>
+</div>
+
+<h2 id="s7"><span class="num">7</span>四条增强方向</h2>
+
+<p class="lede">把静态字段匹配变强有四条互相独立的方向。它们不是一条由低到高的序列，把四条压成一条是这个题目下最典型的错误。</p>
+
+<p>很多人把“增强”想成一条从下往上爬的序列：规则、然后元启发式、然后超启发式、然后自动设计。这个图景是错的，因为它把三条轴压成了一条。实际有四条方向，每条方向上各有一串可选步骤。</p>
+
+<h3 id="s7-1"><span class="num">7.1</span>方向 A：扩大信息集</h3>
+
+<p>这条方向不改变方法在三条轴上的位置，只改变它能读到什么。它通常是最便宜的一步。</p>
+
+<table>
+  <thead>
+    <tr><th>步骤</th><th>加入什么</th><th>方法的位置变化</th><th>新增的失败方式</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>A1</td>
+      <td>派生特征，例如字段之间的差值、比率、组合条件</td>
+      <td>不变，仍是 L1 与 S0</td>
+      <td>特征算错，规则跟着错</td>
+    </tr>
+    <tr>
+      <td>A2</td>
+      <td>历史统计，例如某条规则过去若干局的收益</td>
+      <td>仍可留在 L1，但开始接近 S2</td>
+      <td>小样本噪声；版本更新后历史失效</td>
+    </tr>
+    <tr>
+      <td>A3</td>
+      <td>对手模型或信念分布，例如对手手牌的可能分布</td>
+      <td>不变，但输入从确定值变成分布</td>
+      <td>模型错误会稳定地传导到决策</td>
+    </tr>
+    <tr>
+      <td>A4</td>
+      <td>模拟后续回合，用搜索结果给候选动作打分</td>
+      <td>决策权从规则转移到搜索；规则退化为叶子评估</td>
+      <td>计算量超出预算；模拟器与真实规则不一致</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>A4 最容易被误解。它不是“同一条规则变强了”，而是决策权的转移：原来规则直接给动作，现在规则只负责给候选打分，选哪个由搜索决定。这一步之后，方法在轴一上的位置没变，但它已经不再是“规则决定动作”的系统了。在工程上，这通常意味着要同时引入方向 D，否则每一步都做模拟会让预算失控。</p>
+
+<h3 id="s7-2"><span class="num">7.2</span>方向 B：升级被操作对象</h3>
+
+<p>这条方向沿着轴一往上走，每一步都会引入一个新的问题，而不只是换一个更强的算法。</p>
+
+<table>
+  <thead>
+    <tr><th>步骤</th><th>加什么</th><th>新引入的问题</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>B1</td>
+      <td>从单条规则变成规则集，并加优先级或排序来消解冲突</td>
+      <td>第一次出现“该用哪条”的选择问题；规则之间开始互相影响</td>
+    </tr>
+    <tr>
+      <td>B2</td>
+      <td>加一个学习型选择器，由局面特征预测该用哪条</td>
+      <td>需要训练数据；冷启动；分布漂移后选择器失效</td>
+    </tr>
+    <tr>
+      <td>B3</td>
+      <td>加生成机制，造出原来没有的规则</td>
+      <td>需要可靠的评估口径；多样性容易塌缩；多代之后规则偏离目标</td>
+    </tr>
+    <tr>
+      <td>B4</td>
+      <td>让生成机制本身被生成或调整</td>
+      <td>元层不稳定；两层同时变化时难以归因</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>B1 是这条方向上最便宜、也最容易被跳过的一步。规则一多，静态字段匹配的主要失败方式就从“覆盖不到的局面多”变成“同一局面有两条规则同时匹配到，结果互相矛盾”。解决这个问题不需要任何学习，只需要一张优先级表，但它带来的稳定性提升往往比后面几步都大。</p>
+
+<h3 id="s7-3"><span class="num">7.3</span>方向 C：加学习</h3>
+
+<p>这条方向沿着轴二往上走。它有一个纪律：每一层的产出形态不同，不能跳层表述。</p>
+
+<ul>
+  <li>S1 的产出是一组数值。把阈值调优说成超启发式，是错的。Stützle 与 López-Ibáñez 在 2019 年的章节里明确写过，超启发式并不解决参数配置问题。</li>
+  <li>S2 的产出是一个选择器。它的有效性有可证的边界：2026 年 7 月的一项运行时间分析证明，强化学习型选择超启发式在合适的参数下能够学会选择，而在很宽的参数范围内学不会。也就是说，加学习型选择不是无条件带来提升。</li>
+  <li>S3 的产出是一段可执行程序。它需要一套评估口径来判断生成出来的规则好不好，这套口径的质量决定生成的方向是否正确。</li>
+  <li>S4 的产出是学习过程本身。它只在明确诊断出“瓶颈在学习过程”时才值得做，否则会变成两层同时调参。</li>
+</ul>
+
+<h3 id="s7-4"><span class="num">7.4</span>方向 D：加元推理</h3>
+
+<p>这条方向沿着轴三走，与前面三条正交。它不改变规则，也不改变学习，只增加一个决定“花多少计算”的层。</p>
+
+<table>
+  <thead>
+    <tr><th>步骤</th><th>加什么</th><th>典型做法</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>D1</td>
+      <td>把固定预算改成按局面分配预算</td>
+      <td>局面接近或规则冲突时才做模拟；局面明朗时直接按规则执行</td>
+    </tr>
+    <tr>
+      <td>D2</td>
+      <td>决定是否继续思考、是否换一种思考方式</td>
+      <td>比较“继续搜索的预期收益”与“消耗的时间成本”，收益不足就停</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>方向 D 的一个特点是可以独立加在任意组合上：可以“静态规则集加元推理”，规则照旧，只由元层决定何时调用搜索；也可以“强生成机制但没有元推理”，每条都全量搜索，计算量很快超出可接受范围。后者在实践中很常见，也是很多系统响应时间不稳定的原因。</p>
+
+<h3 id="s7-5"><span class="num">7.5</span>四条方向的关系</h3>
+
+<p>四条方向可以同时推进，但每加一步都会引入一种新的失败方式。因此有一条实用纪律：一次只加一层，并且先测出当前瓶颈在哪。</p>
+
+<table>
+  <thead>
+    <tr><th>方向</th><th>对应轴</th><th>主要收益</th><th>主要代价</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>A 扩大信息集</td><td>不在轴上，是知识</td><td>同样结构能处理更多局面</td><td>特征定义与维护成本</td></tr>
+    <tr><td>B 升级被操作对象</td><td>轴一</td><td>能处理规则之间、规则与模板之间的关系</td><td>每一步都引入新的稳定性问题</td></tr>
+    <tr><td>C 加学习</td><td>轴二</td><td>减少手工编写，适应分布变化</td><td>数据、训练、评估口径</td></tr>
+    <tr><td>D 加元推理</td><td>轴三</td><td>计算按需分配，响应时间可控</td><td>需要可信的收益估计</td></tr>
+  </tbody>
+</table>
+
+<h2 id="s8"><span class="num">8</span>判断该往哪个方向加</h2>
+
+<p class="lede">该往哪个方向加，取决于当前系统的主要失败方式。先定位失败方式，再选方向，不要按顺序往上爬。</p>
+
+<h3 id="s8-1"><span class="num">8.1</span>从症状反推方向</h3>
+
+<table>
+  <thead>
+    <tr><th>观察到的症状</th><th>瓶颈在哪</th><th>优先加的方向</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>大量局面没有任何规则匹配到，只能走默认动作</td>
+      <td>覆盖不足</td>
+      <td>A1 派生特征，或 B3 生成新规则</td>
+    </tr>
+    <tr>
+      <td>同一局面有多条规则匹配到，结果不稳定</td>
+      <td>冲突消解</td>
+      <td>B1 规则集加优先级</td>
+    </tr>
+    <tr>
+      <td>同一套规则在不同对局或不同版本上表现差异很大</td>
+      <td>分布漂移</td>
+      <td>B2 选择器，或 A3 对手模型</td>
+    </tr>
+    <tr>
+      <td>明显该多想一想的局面被瞬间决策，或反之</td>
+      <td>预算分配错位</td>
+      <td>D1 按局面分配预算</td>
+    </tr>
+    <tr>
+      <td>规则写不动，专家时间成为限制</td>
+      <td>编写成本</td>
+      <td>B3 生成</td>
+    </tr>
+    <tr>
+      <td>响应时间波动很大，有时超时</td>
+      <td>没有元层控制</td>
+      <td>D1 与 D2</td>
+    </tr>
+  </tbody>
+</table>
+
+<h3 id="s8-2"><span class="num">8.2</span>三条反面证据</h3>
+
+<p><strong>第一，集合设计可能比选择器学习更重要。</strong>2025 年 9 月的工作分析了跨域选择超启发式，结论是：把低层启发式集合的构成与变换设计好，一个不做学习的随机选择机制就能在三个真实问题上超过当时最好的方法。它的三条变换原则是解的接受、低层启发式的重复次数、扰动强度。这条证据的直接含义是：在 B2 上加复杂的学习之前，先把 B1 的集合设计做对。</p>
+
+<p><strong>第二，学习型选择有可证的边界。</strong>2026 年 7 月的运行时间分析证明，同一类强化学习型选择超启发式，在合适的参数与算子配置下能学会选择，在很宽的参数范围内则学不会。增益不是无条件的，它依赖参数设置与问题结构。</p>
+
+<p><strong>第三，不存在对所有问题都更好的方法。</strong>这是无免费午餐定理的直接推论。任何增强都只在某一类问题上带来提升，换一类问题可能变差。因此“往高处走”不是正确的目标，“在当前问题上找到瓶颈”才是。</p>
+
+<h3 id="s8-3"><span class="num">8.3</span>判断顺序</h3>
+
+<ol>
+  <li>先测当前系统的主要失败方式，归入 7.1 表的某一行。</li>
+  <li>只加一个方向的一步，其他保持不动。</li>
+  <li>用同一组对局重测，确认提升来自这一步，而不是同时改动的其他东西。</li>
+  <li>如果提升不明显，先怀疑这一步的必要性，而不是急着加下一步。</li>
+</ol>
+
+<h2 id="s9"><span class="num">9</span>一条规则的完整增强过程</h2>
+
+<p class="lede">第 1 节那条规则可以沿四条方向逐步增强。每一步都要说清改了什么、得到什么、失去什么。</p>
+
+<h3 id="s9-1"><span class="num">9.1</span>起点</h3>
+
+<p>规则 R1 读三个字段，给一个动作。它能处理的局面只有“生命值低且有治疗牌且有骰子”这一种。它的失败方式是覆盖不足：局面稍微偏离这个组合，它就匹配不到，系统走默认动作。</p>
+
+<h3 id="s9-2"><span class="num">9.2</span>加派生特征</h3>
+
+<p>加入一个派生特征：对手本回合最多能造成多少伤害。规则改成两段：如果对手最大伤害不低于我方生命值，治疗没有意义，改为抢先击杀；否则按原规则治疗。</p>
+
+<p>得到的是：同一套结构能区分的局面从一种变成两种。失去的是：派生特征算错时，规则会稳定地做错，而且错得看不出来，因为规则文本本身还是“合理”的。这一步没有改变方法的位置，它仍然是 L1 与 S0。</p>
+
+<h3 id="s9-3"><span class="num">9.3</span>加第二条规则与优先级</h3>
+
+<p>加入规则 R2，处理“抢先击杀”。此时出现新情况：某个局面同时匹配到 R1 与 R2。系统需要一个优先级表来决定用哪条。</p>
+
+<p>得到的是：覆盖范围扩大，且冲突有了确定的处理方式。失去的是：优先级表本身成为需要维护的东西，两条规则的效果不再独立，改一条可能影响另一条的适用场景。这一步仍然不需要学习，但它第一次引入了“选择问题”，也就是 B2 要解决的问题。</p>
+
+<h3 id="s9-4"><span class="num">9.4</span>加历史统计</h3>
+
+<p>给每条规则记录过去若干局中触发之后的胜负情况，按收益排序来决定冲突时的优先级。这是 Cowling 在 2001 年提出的选择函数的简化版本：用最近的表现给低层启发式排序。</p>
+
+<p>得到的是：优先级不再完全靠手工，系统能对局部变化做出反应。失去的是：样本少时排序噪声大；版本更新后旧统计失效，但系统不会自动知道这一点。这一步让方法从 S0 进入 S2 的边缘，但它还不是一个学习器，只是一条按历史排序的规则。</p>
+
+<h3 id="s9-5"><span class="num">9.5</span>加前瞻与预算分配</h3>
+
+<p>对冲突局面做模拟，比较治疗与抢杀两条线的结果。这里必须同时加预算分配：只在冲突局面或局面接近时模拟，其他时候直接按规则执行。</p>
+
+<p>得到的是：冲突局面的决策质量明显提升。失去的是：规则不再单独决定动作，决策权转移到搜索；模拟器与真实规则不一致时，搜索会稳定地给出错误结论。这一步之后，系统在轴一上的位置没变，但它已经不是一个“规则系统”了。</p>
+
+<div class="callout warn">
+  <span class="tag">顺序上的硬约束</span>
+  <p>前瞻与预算分配必须同时加。只加前瞻不加预算分配，系统会在每一步都做模拟，响应时间随局面复杂度上升，最终不可用。这不是可选的优化，而是这一步能否落地的前提。</p>
+</div>
+
+<h3 id="s9-6"><span class="num">9.6</span>加学习型选择器</h3>
+
+<p>用局面特征训练一个选择器，预测该用 R1、R2 还是搜索。这一步把冲突消解从手工优先级表换成模型。</p>
+
+<p>得到的是：选择规则可以随数据调整，不必逐条手写。失去的是：需要训练数据与冷启动方案；分布漂移后选择器会失效，而失效时不会报错，系统仍然会给出一个看起来正常的动作。这一步的有效性有边界，见 8.2 第二条。</p>
+
+<h3 id="s9-7"><span class="num">9.7</span>加生成机制</h3>
+
+<p>用大模型生成新的规则，替代手工编写。这一步的前提是有一套可靠的评估口径，否则生成机制会朝错误的目标优化。</p>
+
+<p>得到的是：规则数量可以远超手工编写的规模。失去的是：生成出来的规则可能过拟合到评估用的对局集；多代之后规则之间的重复度上升，覆盖面反而不增。2026 年 8 月的 MuEvo 正是针对后一个问题：它把进化的单位从单条规则改成规则集合，用集合级的表现而不是单条规则的表现来筛选。</p>
+
+<h3 id="s9-8"><span class="num">9.8</span>加元层</h3>
+
+<p>让生成机制本身被调整，例如让反思过程修改生成时使用的提示模板。这一步只在明确诊断出“瓶颈在生成过程本身”时才值得做。</p>
+
+<p>得到的是：生成策略可以跨版本调整。失去的是：两层同时变化时难以归因，出了问题分不清是规则变差还是生成过程变差。</p>
+
+<h3 id="s9-9"><span class="num">9.9</span>全过程对照</h3>
+
+<table>
+  <thead>
+    <tr><th>步骤</th><th>方向</th><th>加了什么</th><th>单次决策计算</th><th>新增的失败方式</th><th>需要的配套</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>起点</td><td>—</td><td>一条规则</td><td>常数</td><td>覆盖不足</td><td>无</td></tr>
+    <tr><td>9.2</td><td>A1</td><td>派生特征</td><td>常数</td><td>特征算错</td><td>特征定义</td></tr>
+    <tr><td>9.3</td><td>B1</td><td>规则集与优先级</td><td>常数</td><td>规则冲突</td><td>优先级表</td></tr>
+    <tr><td>9.4</td><td>A2</td><td>历史收益</td><td>常数加查表</td><td>小样本噪声、历史失效</td><td>收益统计</td></tr>
+    <tr><td>9.5</td><td>A4 与 D1</td><td>前瞻与预算分配</td><td>取决于预算</td><td>预算分配错位</td><td>模拟器、预算策略</td></tr>
+    <tr><td>9.6</td><td>B2</td><td>学习型选择器</td><td>常数加模型推理</td><td>冷启动、分布漂移</td><td>训练数据</td></tr>
+    <tr><td>9.7</td><td>B3</td><td>生成新规则</td><td>离线</td><td>优化错目标、多样性下降</td><td>评估口径</td></tr>
+    <tr><td>9.8</td><td>B4</td><td>调整生成过程</td><td>离线加元层</td><td>两层同时变化难归因</td><td>元层评估</td></tr>
+  </tbody>
+</table>
+
+<h2 id="s10"><span class="num">10</span>常见误解</h2>
+
+<p class="lede">下面十个误读反复出现，每一条都给出纠正。纠正的依据来自第 12 节的文献。</p>
+
+<div class="callout myth">
+  <span class="tag">误解一</span>
+  <p>元启发式是“更高级的启发式”。纠正：元启发式与启发式操作的对象相同，都是解。区别在于元启发式给的是搜索流程，不是单个动作。</p>
+</div>
+
+<div class="callout myth">
+  <span class="tag">误解二</span>
+  <p>超启发式是“更强的元启发式”。纠正：区别不在强弱，在对象。超启发式操作的对象是启发式本身，这是定义性的差别。</p>
+</div>
+
+<div class="callout myth">
+  <span class="tag">误解三</span>
+  <p>层级最多两层。纠正：递归定义允许任意深度。Swan 等人在 2011 年指出当时没有人显式研究过深度大于 2 的情形，这是研究空白，不是理论上限。</p>
+</div>
+
+<div class="callout myth">
+  <span class="tag">误解四</span>
+  <p>调参属于超启发式。纠正：超启发式不解决参数配置问题。参数调优在轴二的 S1，超启发式在轴一的 L3，两者不是同一件事。</p>
+</div>
+
+<div class="callout myth">
+  <span class="tag">误解五</span>
+  <p>在线学习与离线学习是两个层级。纠正：它们是同一个分类维度下的两个取值，回答的是学习在什么时机发生。</p>
+</div>
+
+<div class="callout myth">
+  <span class="tag">误解六</span>
+  <p>文献里的“第二层”都指第二层超启发式。纠正：Burke 等人 2013 年的原文里，“a second level in this dimension”指的是维度内的细分，例如构造式与扰动式。引用时要说清是哪一种。</p>
+</div>
+
+<div class="callout myth">
+  <span class="tag">误解七</span>
+  <p>强度越高越好。纠正：无免费午餐定理的直接推论是，任何增强只在某一类问题上带来提升。强度是相对的，取决于问题分布。</p>
+</div>
+
+<div class="callout myth">
+  <span class="tag">误解八</span>
+  <p>加学习一定带来提升。纠正：学习型选择有可证的边界，参数不合适时学不会，甚至比不学习更差。</p>
+</div>
+
+<div class="callout myth">
+  <span class="tag">误解九</span>
+  <p>把多条规则合成一个集合就是“更高一层”。纠正：集合是轴二 S3 内部的单位变化，不是轴一的新层。集合本身仍然由 L1 的规则组成。</p>
+</div>
+
+<div class="callout myth">
+  <span class="tag">误解十</span>
+  <p>加了前瞻就是“更强的规则”。纠正：这是决策权的转移。规则从“给动作”退化为“给打分”，选哪个动作由搜索决定。</p>
+</div>
+
+<h2 id="s11"><span class="num">11</span>中英术语对照</h2>
+
+<table>
+  <thead>
+    <tr><th>中文</th><th>英文</th><th>说明</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>启发式</td><td>heuristic</td><td>信息不足时给出可接受答案的规则</td></tr>
+    <tr><td>元启发式</td><td>metaheuristic</td><td>组织搜索的高层策略</td></tr>
+    <tr><td>超启发式</td><td>hyper-heuristic</td><td>选择或生成启发式的方法</td></tr>
+    <tr><td>低层启发式</td><td>low-level heuristic</td><td>被超启发式管理的简单规则</td></tr>
+    <tr><td>启发式选择</td><td>heuristic selection</td><td>从已有启发式里挑一个</td></tr>
+    <tr><td>启发式生成</td><td>heuristic generation</td><td>造出一个原来没有的启发式</td></tr>
+    <tr><td>领域屏障</td><td>domain barrier</td><td>只允许非问题特定信号穿过接口</td></tr>
+    <tr><td>设计空间</td><td>design space</td><td>组件、参数与结构选择的集合</td></tr>
+    <tr><td>算法选择问题</td><td>algorithm selection problem</td><td>为每个实例挑一个预期表现最好的算法</td></tr>
+    <tr><td>自动算法配置</td><td>automatic algorithm configuration</td><td>在参数空间上搜索好的参数取值</td></tr>
+    <tr><td>元推理</td><td>metareasoning</td><td>对“做什么计算”的决策</td></tr>
+    <tr><td>自动启发式设计</td><td>automated heuristic design</td><td>用自动方法产出启发式的总称</td></tr>
+    <tr><td>符号表示</td><td>symbolic representation</td><td>用离散结构存放知识</td></tr>
+    <tr><td>数值表示</td><td>numerical representation</td><td>用连续向量或实数函数存放知识</td></tr>
+    <tr><td>函数逼近</td><td>function approximation</td><td>从数据估计一个输入到输出的函数</td></tr>
+    <tr><td>可采纳</td><td>admissible</td><td>启发式不高估真实代价，保证搜索找到最优解</td></tr>
+    <tr><td>神经符号</td><td>neurosymbolic</td><td>把符号推理与神经网络结合的方法总称</td></tr>
+  </tbody>
+</table>
+
+<h2 id="s12"><span class="num">12</span>参考文献</h2>
+
+<p>下面按本文引用顺序列出。每条给出可核对的标识。</p>
+
+<ol class="small">
+  <li>Cowling, P., Kendall, G., &amp; Soubeiga, E. (2001). A Hyperheuristic Approach to Scheduling a Sales Summit. <em>PATAT 2000</em>, LNCS 2079:176–190. DOI 10.1007/3-540-44629-X_11</li>
+  <li>Burke, E. K., Gendreau, M., Hyde, M., Kendall, G., Ochoa, G., Özcan, E., &amp; Qu, R. (2013). Hyper-heuristics: a survey of the state of the art. <em>Journal of the Operational Research Society</em> 64(12):1695–1724. DOI 10.1057/jors.2013.71</li>
+  <li>Blum, C., &amp; Roli, A. (2003). Metaheuristics in Combinatorial Optimization: Overview and Conceptual Comparison. <em>ACM Computing Surveys</em> 35(3):268–308. DOI 10.1145/937503.937505</li>
+  <li>Swan, J., Özcan, E., &amp; Kendall, G. (2011). Hyperion: A Recursive Hyper-heuristic Framework. <em>LION 5</em>, LNCS 6683:616–630. DOI 10.1007/978-3-642-25566-3_48</li>
+  <li>Swan, J., Woodward, J., Özcan, E., Kendall, G., &amp; Burke, E. K. (2014). Searching the Hyper-heuristic Design Space. <em>Cognitive Computation</em> 6(1):66–73. DOI 10.1007/s12559-013-9201-8</li>
+  <li>Stützle, T., &amp; López-Ibáñez, M. (2019). Automated Design of Metaheuristic Algorithms. In <em>Handbook of Metaheuristics</em>, Springer, 541–579.</li>
+  <li>Russell, S., &amp; Wefald, E. (1991). Principles of Metareasoning. <em>Artificial Intelligence</em> 49(1–3):361–395. DOI 10.1016/0004-3702(91)90015-C</li>
+  <li>Kotthoff, L. (2012). Algorithm Selection for Combinatorial Search Problems: A Survey. arXiv:1210.7959</li>
+  <li>Kerschke, P., Hoos, H. H., Neumann, F., &amp; Trautmann, H. (2018). Automated Algorithm Selection: Survey and Perspectives. arXiv:1811.11597</li>
+  <li>Zhao, Q., Duan, Q., Yan, B., Cheng, S., &amp; Shi, Y. (2023). Automated Design of Metaheuristic Algorithms: A Survey. arXiv:2303.06532</li>
+  <li>Garouani, M. (2025). An Experimental Survey and Perspective View on Meta-Learning for Automated Algorithms Selection and Parametrization. arXiv:2504.06207</li>
+  <li>Oliveto, P. S., Wang, Z., Wu, P., &amp; Xu, M. (2026). On the Runtime Analysis of Reinforcement Learning Hyper-Heuristics. arXiv:2607.22036</li>
+  <li>Lv, H., Lu, N., Liu, S., Zhang, S., &amp; Tang, K. (2026). MuEvo: LLM-Driven Evolution of Multi-Heuristic Ensemble. arXiv:2608.03636</li>
+  <li>Sobotka, V., Kletzander, L., Musliu, N., &amp; Rudová, H. (2025). Key Principles in Cross-Domain Hyper-Heuristic Performance. arXiv:2509.02782</li>
+  <li>Marra, G., Dumančić, S., Manhaeve, R., &amp; De Raedt, L. (2021). From Statistical Relational to Neurosymbolic Artificial Intelligence: A Survey. arXiv:2108.11451</li>
+  <li>Feldstein, J., Dilkas, P., Belle, V., &amp; Tsamoura, E. (2024). Mapping the Neuro-Symbolic AI Landscape by Architectures. arXiv:2410.22077</li>
+  <li>Delvecchio, G. P., Molfetta, L., &amp; Moro, G. (2026). Neuro-Symbolic Artificial Intelligence: A Task-Directed Survey in the Black-Box Models Era. arXiv:2603.03177</li>
+</ol>
+
+<h2 id="s13"><span class="num">13</span>库内文件</h2>
+
+<p>下列文件位于本仓库的文献库中，可直接打开阅读。路径相对于本文件所在的目录。</p>
+
+<table>
+  <thead>
+    <tr><th>主题</th><th>文件</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>三条轴与层级的完整梳理</td><td><a href="2026-11-05-heuristic-levels.md">2026-11-05-heuristic-levels.md</a></td></tr>
+    <tr><td>超启发式定义与分类的原始出处</td><td><a href="../papers/heuristic-learning/burke2013-hyper-heuristics-survey.md">burke2013-hyper-heuristics-survey.md</a></td></tr>
+    <tr><td>首次提出超启发式与领域屏障</td><td><a href="../papers/heuristic-learning/cowling2001-hyperheuristic-scheduling-sales-summit.md">cowling2001-hyperheuristic-scheduling-sales-summit.md</a></td></tr>
+    <tr><td>递归定义与设计空间</td><td><a href="../papers/heuristic-learning/swan2014-hyper-heuristic-design-space.md">swan2014-hyper-heuristic-design-space.md</a></td></tr>
+    <tr><td>递归超启发式的工程实现</td><td><a href="../papers/heuristic-learning/swan2011-hyperion-recursive-hyper-heuristic.md">swan2011-hyperion-recursive-hyper-heuristic.md</a></td></tr>
+    <tr><td>模板与实例化的区分</td><td><a href="../papers/heuristic-learning/stutzle2019-automated-design-metaheuristics.md">stutzle2019-automated-design-metaheuristics.md</a></td></tr>
+    <tr><td>元启发式的概念比较</td><td><a href="../papers/heuristic-learning/blum2003-metaheuristics-conceptual-comparison.md">blum2003-metaheuristics-conceptual-comparison.md</a></td></tr>
+    <tr><td>元推理的原始文献</td><td><a href="../papers/heuristic-learning/russell1991-principles-metareasoning.md">russell1991-principles-metareasoning.md</a></td></tr>
+    <tr><td>算法选择综述</td><td><a href="../papers/heuristic-learning/1210.7959.md">1210.7959.md</a></td></tr>
+    <tr><td>自动算法选择综述</td><td><a href="../papers/heuristic-learning/1811.11597.md">1811.11597.md</a></td></tr>
+    <tr><td>元启发式自动设计综述</td><td><a href="../papers/heuristic-learning/2303.06532.md">2303.06532.md</a></td></tr>
+    <tr><td>元学习与选择、参数化</td><td><a href="../papers/heuristic-learning/2504.06207.md">2504.06207.md</a></td></tr>
+    <tr><td>选择型超启发式的运行时间分析</td><td><a href="../papers/heuristic-learning/2607.22036.md">2607.22036.md</a></td></tr>
+    <tr><td>集合级进化</td><td><a href="../papers/heuristic-learning/2608.03636.md">2608.03636.md</a></td></tr>
+    <tr><td>集合变换与随机选择的反例</td><td><a href="../papers/heuristic-learning/2509.02782.md">2509.02782.md</a></td></tr>
+    <tr><td>神经符号的七个共同维度</td><td><a href="../papers/neurosymbolic/2108.11451.md">2108.11451.md</a></td></tr>
+    <tr><td>按架构划分的神经符号版图</td><td><a href="../papers/neurosymbolic/2410.22077.md">2410.22077.md</a></td></tr>
+    <tr><td>黑箱模型时代的任务导向综述</td><td><a href="../papers/neurosymbolic/2603.03177.md">2603.03177.md</a></td></tr>
+  </tbody>
+</table>
+
+<footer>
+  <p>本文是概念说明，不描述本仓库的实现细节。文中所有术语定义与引用均可在第 12 节列出的文献中核对。若发现与原文不一致，以原文为准。</p>
+</footer>
+
+</main>
+</div>
+</body>
+</html>

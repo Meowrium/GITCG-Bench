@@ -21,6 +21,7 @@ packages/gi-ml/python/.venv/
 # Temp and scratch files
 .tmp/
 .scratch/
+.dsh-tmp/
 *.stackdump
 bash.exe.stackdump
 

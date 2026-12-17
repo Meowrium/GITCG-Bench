@@ -1,0 +1,30 @@
+{
+  "portfolio": "output/nesy-fm-v2-main-r2-20261126/portfolios/minimax-m3.1-flash/v4.0/0/portfolio.r0.json",
+  "opponent": {
+    "type": "baseline"
+  },
+  "opponentDeckCode": "BJFRyhsQBCFx9XQQCkFR9pYQDFEx97QQDIGB/rkQDNKhC7wRDKLBDL0RDbJxD8gRDeEB",
+  "games": 14,
+  "seedBase": 93005642,
+  "seeds": [
+    93005642,
+    93005643,
+    93005644,
+    93005645,
+    93005646,
+    93005647,
+    93005648
+  ],
+  "seedPool": {
+    "poolId": "H1",
+    "pool": "heldout",
+    "deriveVersion": 1,
+    "frozenAt": "2026-11-26T08:00:00.000Z"
+  },
+  "alternateFirstPlayer": true,
+  "seatPairs": true,
+  "concurrency": 1,
+  "outDir": "output/nesy-fm-v2-main-r2-20261126/anchors/baseline/minimax-m3.1-flash/d0/r0",
+  "gameVersion": "v4.0.0",
+  "traceSignatures": "lean"
+}

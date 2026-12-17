@@ -1,0 +1,42 @@
+[
+  {
+    "index": 0,
+    "sourceIndex": 0,
+    "deckName": "水债",
+    "characters": [
+      "菲谢尔",
+      "纯水精灵·洛蒂娅",
+      "愚人众·火之债务处理人"
+    ]
+  },
+  {
+    "index": 1,
+    "sourceIndex": 6,
+    "deckName": "水凝",
+    "characters": [
+      "芭芭拉",
+      "莫娜",
+      "凝光"
+    ]
+  },
+  {
+    "index": 2,
+    "sourceIndex": 3,
+    "deckName": "火刻",
+    "characters": [
+      "班尼特",
+      "可莉",
+      "刻晴"
+    ]
+  },
+  {
+    "index": 3,
+    "sourceIndex": 4,
+    "deckName": "莫皇草",
+    "characters": [
+      "莫娜",
+      "菲谢尔",
+      "纳西妲"
+    ]
+  }
+]

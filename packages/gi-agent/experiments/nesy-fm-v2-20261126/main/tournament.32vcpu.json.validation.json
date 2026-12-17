@@ -1,0 +1,111 @@
+{
+  "schema": "nesy-fm-config-validation/1",
+  "commit": "59e9fe31aadac163868a2cd661f50954aa63f25a",
+  "config": "tournament.32vcpu.json",
+  "gameVersion": "v4.0.0",
+  "models": 5,
+  "decks": [
+    {
+      "index": 0,
+      "deckCode": "BJFRyhsQBCFx9XQQCkFR9pYQDFEx97QQDIGB/rkQDNKhC7wRDKLBDL0RDbJxD8gRDeEB",
+      "characters": [
+        "纯水精灵·洛蒂娅",
+        "菲谢尔",
+        "愚人众·火之债务处理人"
+      ]
+    },
+    {
+      "index": 1,
+      "deckCode": "AZGxyisOAaGR4mcPCBGh43sPCiHR954QDIEx+rQQDNGx/7wRDKLBDL0RDbJxEMgRDfEB",
+      "characters": [
+        "莫娜",
+        "凝光",
+        "芭芭拉"
+      ]
+    },
+    {
+      "index": 2,
+      "deckCode": "ATAw4xwOAUBg5E8OBNDw7ZAPCRAA8ZcPCUBw9LwPC1DA9cgPDGCA9skQDLGQC9sRDjAA",
+      "characters": [
+        "班尼特",
+        "刻晴",
+        "可莉"
+      ]
+    },
+    {
+      "index": 3,
+      "deckCode": "ASCg8gsPAzAQ9JcPCUBw9acPC1DQ9r0PDICA+dIPDdEgCtsQDqHQC+0QD+EQDvERDzAA",
+      "characters": [
+        "菲谢尔",
+        "莫娜",
+        "纳西妲"
+      ]
+    }
+  ],
+  "strategyForm": "v2",
+  "optionSequences": "on",
+  "authorCandidates": 1,
+  "turns": {
+    "single": 6,
+    "compose": 6,
+    "reflect": 10
+  },
+  "concurrency": 26,
+  "llmConcurrency": 4,
+  "perModelConcurrency": {
+    "deepseek-flash": 2,
+    "qwen3.8-flash": 2,
+    "glm-5.3-flash": 3,
+    "mimo-v2.6-flash": 3,
+    "minimax-m3.1-flash": 2
+  },
+  "batchesByRound": {
+    "r0": 380,
+    "r1": 460,
+    "r2": 460
+  },
+  "inLoopGames": 5200,
+  "seedPool": {
+    "deriveVersion": 1,
+    "frozenAt": "2026-11-26T08:00:00.000Z",
+    "pools": [
+      {
+        "id": "V0",
+        "role": "rating",
+        "round": 0,
+        "rawSeeds": 1520
+      },
+      {
+        "id": "E1",
+        "role": "evidence",
+        "round": 1,
+        "rawSeeds": 1520
+      },
+      {
+        "id": "V1",
+        "role": "rating",
+        "round": 1,
+        "rawSeeds": 1840
+      },
+      {
+        "id": "E2",
+        "role": "evidence",
+        "round": 2,
+        "rawSeeds": 1840
+      },
+      {
+        "id": "V2",
+        "role": "rating",
+        "round": 2,
+        "rawSeeds": 1840
+      },
+      {
+        "id": "H1",
+        "role": "heldout",
+        "round": null,
+        "rawSeeds": 5810
+      }
+    ],
+    "sixWayCollisions": 0
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "models": [
+    {
+      "name": "qwen3.8-flash",
+      "baseUrl": "https://llm-ybbsgxztsxp2pt8v.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "model": "qwen3.8-flash",
+      "apiKeyEnv": "QWEN_API_KEY",
+      "maxTokens": 128000,
+      "reflectMaxTokens": 65536,
+      "thinkingEffort": "max",
+      "concurrency": 2
+    }
+  ],
+  "environments": [
+    {
+      "label": "v4.0",
+      "gameVersion": "v4.0.0",
+      "decks": [
+        "BJFRyhsQBCFx9XQQCkFR9pYQDFEx97QQDIGB/rkQDNKhC7wRDKLBDL0RDbJxD8gRDeEB"
+      ]
+    }
+  ],
+  "gamesPerCell": 2,
+  "rounds": 1,
+  "evidenceScope": "own-generations",
+  "seedBase": 20281126,
+  "outRoot": "output/nesy-fm-v2-smoke-qwen-r1-20261126",
+  "gameArchive": {
+    "stateLogSample": 1
+  },
+  "concurrency": 2,
+  "llmConcurrency": 2,
+  "composeTurns": 6,
+  "singleTurns": 6,
+  "reflectTurns": 10,
+  "authorCandidates": 1,
+  "strategyForm": "v2",
+  "optionSequences": "on",
+  "traceSignatures": "lean",
+  "evidenceMaxGroups": 4,
+  "evidenceMaxGamesPerGroup": 12,
+  "schedule": {
+    "crossGeneration": "none",
+    "chainGap": 1,
+    "selfCross": true
+  },
+  "seedPoolsFile": "experiments/nesy-fm-v2-20261126/smoke/seed-pools.json",
+  "seedClusterFile": "experiments/nesy-fm-v2-20261126/smoke/seed-clusters.json",
+  "measureFirstSeed": 98000000
+}

@@ -1,0 +1,377 @@
+{
+  "schema": "seed-pools/1",
+  "deriveVersion": 1,
+  "frozenAt": "2026-11-26T08:00:00.000Z",
+  "pools": [
+    {
+      "id": "V0",
+      "role": "rating",
+      "round": 0,
+      "rawSeeds": [
+        30000700,
+        30000701,
+        30000702,
+        30000703
+      ],
+      "derivedSeeds": [
+        {
+          "deriveVersion": 1,
+          "rawSeed": 30000700,
+          "seeds": {
+            "dice": 317674833,
+            "shuffle": [
+              837530906,
+              664784828
+            ],
+            "search": 1124060256,
+            "policy": [
+              888266719,
+              332317766
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 30000701,
+          "seeds": {
+            "dice": 1619323146,
+            "shuffle": [
+              705245386,
+              1703622807
+            ],
+            "search": 1593852828,
+            "policy": [
+              821487592,
+              867714327
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 30000702,
+          "seeds": {
+            "dice": 619308288,
+            "shuffle": [
+              1033138729,
+              1797667892
+            ],
+            "search": 684191575,
+            "policy": [
+              67867441,
+              614655380
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 30000703,
+          "seeds": {
+            "dice": 1354693965,
+            "shuffle": [
+              698492969,
+              1066681951
+            ],
+            "search": 1895741736,
+            "policy": [
+              1157820438,
+              1463959922
+            ]
+          }
+        }
+      ],
+      "visibleArtifacts": []
+    },
+    {
+      "id": "E1",
+      "role": "evidence",
+      "round": 1,
+      "rawSeeds": [
+        30000700,
+        30000701,
+        30000702,
+        30000703
+      ],
+      "derivedSeeds": [
+        {
+          "deriveVersion": 1,
+          "rawSeed": 30000700,
+          "seeds": {
+            "dice": 317674833,
+            "shuffle": [
+              837530906,
+              664784828
+            ],
+            "search": 1124060256,
+            "policy": [
+              888266719,
+              332317766
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 30000701,
+          "seeds": {
+            "dice": 1619323146,
+            "shuffle": [
+              705245386,
+              1703622807
+            ],
+            "search": 1593852828,
+            "policy": [
+              821487592,
+              867714327
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 30000702,
+          "seeds": {
+            "dice": 619308288,
+            "shuffle": [
+              1033138729,
+              1797667892
+            ],
+            "search": 684191575,
+            "policy": [
+              67867441,
+              614655380
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 30000703,
+          "seeds": {
+            "dice": 1354693965,
+            "shuffle": [
+              698492969,
+              1066681951
+            ],
+            "search": 1895741736,
+            "policy": [
+              1157820438,
+              1463959922
+            ]
+          }
+        }
+      ],
+      "visibleArtifacts": []
+    },
+    {
+      "id": "V1",
+      "role": "rating",
+      "round": 1,
+      "rawSeeds": [
+        31000700,
+        31000701,
+        31000702,
+        31000703
+      ],
+      "derivedSeeds": [
+        {
+          "deriveVersion": 1,
+          "rawSeed": 31000700,
+          "seeds": {
+            "dice": 357138457,
+            "shuffle": [
+              556080895,
+              1181586807
+            ],
+            "search": 2095021534,
+            "policy": [
+              1345151950,
+              1479583199
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 31000701,
+          "seeds": {
+            "dice": 1709990862,
+            "shuffle": [
+              932612472,
+              233584776
+            ],
+            "search": 929909393,
+            "policy": [
+              1833985361,
+              1886765749
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 31000702,
+          "seeds": {
+            "dice": 1911633550,
+            "shuffle": [
+              1112488062,
+              1104976121
+            ],
+            "search": 1683219429,
+            "policy": [
+              306314453,
+              1670309172
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 31000703,
+          "seeds": {
+            "dice": 1377116984,
+            "shuffle": [
+              1509257035,
+              1355317185
+            ],
+            "search": 1777706400,
+            "policy": [
+              1867057747,
+              1263457134
+            ]
+          }
+        }
+      ],
+      "visibleArtifacts": []
+    },
+    {
+      "id": "H1",
+      "role": "heldout",
+      "round": null,
+      "rawSeeds": [
+        98000000,
+        98000001,
+        98000002,
+        98000003,
+        98000004,
+        98000005,
+        98000006
+      ],
+      "derivedSeeds": [
+        {
+          "deriveVersion": 1,
+          "rawSeed": 98000000,
+          "seeds": {
+            "dice": 217288839,
+            "shuffle": [
+              1436960652,
+              1998561522
+            ],
+            "search": 1448605967,
+            "policy": [
+              838561801,
+              755211479
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 98000001,
+          "seeds": {
+            "dice": 1658873710,
+            "shuffle": [
+              270677010,
+              699001279
+            ],
+            "search": 1878477972,
+            "policy": [
+              1981995862,
+              857181187
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 98000002,
+          "seeds": {
+            "dice": 656831254,
+            "shuffle": [
+              673965826,
+              1763177596
+            ],
+            "search": 1620605082,
+            "policy": [
+              2056394614,
+              909317575
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 98000003,
+          "seeds": {
+            "dice": 370552401,
+            "shuffle": [
+              1649111174,
+              438281206
+            ],
+            "search": 1660997961,
+            "policy": [
+              190494174,
+              2141335579
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 98000004,
+          "seeds": {
+            "dice": 600832558,
+            "shuffle": [
+              1641406144,
+              591349751
+            ],
+            "search": 1776675222,
+            "policy": [
+              771040032,
+              2025868886
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 98000005,
+          "seeds": {
+            "dice": 1759511548,
+            "shuffle": [
+              1466600212,
+              1601313475
+            ],
+            "search": 328826884,
+            "policy": [
+              174182690,
+              1391928918
+            ]
+          }
+        },
+        {
+          "deriveVersion": 1,
+          "rawSeed": 98000006,
+          "seeds": {
+            "dice": 533879908,
+            "shuffle": [
+              272572277,
+              1145137868
+            ],
+            "search": 573426908,
+            "policy": [
+              935090482,
+              830373245
+            ]
+          }
+        }
+      ],
+      "visibleArtifacts": []
+    }
+  ],
+  "rotation": [
+    {
+      "round": 1,
+      "evidencePoolId": "E1",
+      "ratingPoolId": "V0"
+    }
+  ]
+}

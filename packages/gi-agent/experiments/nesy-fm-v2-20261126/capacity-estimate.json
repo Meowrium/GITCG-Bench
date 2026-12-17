@@ -1,0 +1,114 @@
+{
+  "schema": "nesy-fm-capacity-estimate/1",
+  "commit": "59e9fe31aadac163868a2cd661f50954aa63f25a",
+  "archiveSha256": "0543a4ef1f9e41c034aa6d29e13a23a229a368d1037b5c68e2b6665bb0bbfae1",
+  "machine": {
+    "recommended": "16 vCPU / 32 GiB RAM; 60-80 GiB system ESSD + separate 200 GiB data ESSD",
+    "larger": "32 vCPU / 64 GiB RAM; 60-80 GiB system ESSD + separate 200 GiB data ESSD",
+    "battleConcurrency": {
+      "16vcpu": 14,
+      "32vcpu": 26
+    },
+    "note": "Simulation is Node CPU work. LLM authoring/reflection uses external APIs; no GPU is required without an NN opponent."
+  },
+  "main": {
+    "models": 5,
+    "decks": 4,
+    "rounds": 2,
+    "batchesByRound": {
+      "r0": 380,
+      "r1": 460,
+      "r2": 460
+    },
+    "inLoopGames": 5200,
+    "llmSessions": {
+      "r0": 120,
+      "reflect": 40
+    },
+    "heldout": {
+      "cells": 710,
+      "games": 9940,
+      "measureSeeds": 4970
+    },
+    "anchors": {
+      "batches": 120,
+      "games": 1680,
+      "seeds": 840
+    },
+    "totalGamesIncludingHeldoutAndAnchors": 16820,
+    "seedPools": [
+      {
+        "id": "V0",
+        "rawSeeds": 1520
+      },
+      {
+        "id": "E1",
+        "rawSeeds": 1520
+      },
+      {
+        "id": "V1",
+        "rawSeeds": 1840
+      },
+      {
+        "id": "E2",
+        "rawSeeds": 1840
+      },
+      {
+        "id": "V2",
+        "rawSeeds": 1840
+      },
+      {
+        "id": "H1",
+        "rawSeeds": 5810
+      }
+    ]
+  },
+  "ablation": {
+    "models": 2,
+    "decks": 4,
+    "rounds": 1,
+    "arms": 3,
+    "batchesByRoundPerArm": {
+      "r0": 56,
+      "r1": 88
+    },
+    "inLoopGamesPerArm": 576,
+    "heldoutPerArm": {
+      "cells": 72,
+      "games": 1008
+    },
+    "totalGamesPerArm": 1584,
+    "totalGamesThreeArms": 4752,
+    "sameSeedPoolsForAllArms": true
+  },
+  "smoke": {
+    "models": 1,
+    "decks": 1,
+    "rounds": 1,
+    "officialBatchesByRound": {
+      "r0": 0,
+      "r1": 1
+    },
+    "supplementalR0EvidenceGames": 4,
+    "officialR1Games": 4,
+    "heldout": {
+      "cells": 1,
+      "games": 14
+    },
+    "note": "The 1-model/1-deck schedule has no r0 official pair. A same-portfolio heuristic-opponent r0 batch supplies four V0 games before r1."
+  },
+  "storage": {
+    "assumedMiBPerGame": 0.45,
+    "projectedGiB": 9.48,
+    "recommendedSystemDiskGiB": [
+      60,
+      80
+    ],
+    "recommendedDataDiskGiB": 200,
+    "recommendedDataDiskForFullTracesGiB": [
+      300,
+      500
+    ],
+    "note": "Projection covers game artifacts only and excludes plans, evidence, logs, installation files, and reserve space."
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "schema": "nesy-fm-config-manifest/1",
+  "configurationRevision": "water-condensed-v1",
+  "dataOutputRoot": "/data/gitcg/output",
+  "commit": "59e9fe31aadac163868a2cd661f50954aa63f25a",
+  "archiveSha256": "0543a4ef1f9e41c034aa6d29e13a23a229a368d1037b5c68e2b6665bb0bbfae1",
+  "frozenAt": "2026-11-26T08:00:00.000Z",
+  "gameVersion": "v4.0.0",
+  "decks": [
+    {
+      "index": 0,
+      "sourceIndex": 0,
+      "deckName": "水债",
+      "characters": [
+        "菲谢尔",
+        "纯水精灵·洛蒂娅",
+        "愚人众·火之债务处理人"
+      ]
+    },
+    {
+      "index": 1,
+      "sourceIndex": 6,
+      "deckName": "水凝",
+      "characters": [
+        "芭芭拉",
+        "莫娜",
+        "凝光"
+      ]
+    },
+    {
+      "index": 2,
+      "sourceIndex": 3,
+      "deckName": "火刻",
+      "characters": [
+        "班尼特",
+        "可莉",
+        "刻晴"
+      ]
+    },
+    {
+      "index": 3,
+      "sourceIndex": 4,
+      "deckName": "莫皇草",
+      "characters": [
+        "莫娜",
+        "菲谢尔",
+        "纳西妲"
+      ]
+    }
+  ],
+  "apiKeyEnvNames": [
+    "DEEPSEEK_API_KEY",
+    "QWEN_API_KEY",
+    "GLM_API_KEY",
+    "MIMO_API_FEY",
+    "MINIMAX_API_KEY"
+  ],
+  "secretsWritten": false,
+  "mainCanonicalConfig": "main/tournament.json",
+  "main32Config": "main/tournament.32vcpu.json",
+  "ablationConfigs": [
+    "ablation/v1.tournament.json",
+    "ablation/v2-mesh.tournament.json",
+    "ablation/v2-mesh-script.tournament.json"
+  ],
+  "smokeConfig": "smoke/tournament.json"
+}

@@ -1,0 +1,127 @@
+{
+  "suiteId": "nesy-fm-2027-compiled-vs-live",
+  "gameVersion": "v4.0.0",
+  "traceSignatures": "lean",
+  "concurrency": 1,
+  "outDir": "output/nesy-fm-v2-turn8-main-r2-20261126/live-h2h/deepseek-flash",
+  "live": {
+    "mode": "llm-agent",
+    "model": "deepseek-v4.1-flash-1017",
+    "apiBaseEnv": "OPENAI_API_BASE",
+    "apiKeyEnv": "OPENAI_API_KEY",
+    "systemPromptP0": ".opencode/prompts/p0-start.md",
+    "systemPromptP1": ".opencode/prompts/p1-start.md",
+    "temperature": 0.2,
+    "toolExposureMode": "direct-action"
+  },
+  "matchups": [
+    {
+      "id": "d0-vs-d1",
+      "label": "水债 (compiled r2) vs 水凝 (live)",
+      "portfolio": "packages/gi-agent/output/nesy-fm-v2-turn8-main-r2-20261126/portfolios/deepseek-flash/v4.0/0/portfolio.r2.json",
+      "opponentDeckCode": "AZGxyisOAaGR4mcPCBGh43sPCiHR954QDIEx+rQQDNGx/7wRDKLBDL0RDbJxEMgRDfEB",
+      "opponentDeckLabel": "d1:水凝",
+      "games": 2,
+      "seedBase": 93006000,
+      "seeds": [93006000],
+      "seedPool": {
+        "poolId": "H1",
+        "pool": "heldout",
+        "deriveVersion": 1,
+        "frozenAt": "2026-11-26T08:00:00.000Z"
+      },
+      "alternateFirstPlayer": true,
+      "seatPairs": true
+    },
+    {
+      "id": "d0-vs-d2",
+      "label": "水债 (compiled r2) vs 火刻 (live)",
+      "portfolio": "packages/gi-agent/output/nesy-fm-v2-turn8-main-r2-20261126/portfolios/deepseek-flash/v4.0/0/portfolio.r2.json",
+      "opponentDeckCode": "ATAw4xwOAUBg5E8OBNDw7ZAPCRAA8ZcPCUBw9LwPC1DA9cgPDGCA9skQDLGQC9sRDjAA",
+      "opponentDeckLabel": "d2:火刻",
+      "games": 2,
+      "seedBase": 93006001,
+      "seeds": [93006001],
+      "seedPool": {
+        "poolId": "H1",
+        "pool": "heldout",
+        "deriveVersion": 1,
+        "frozenAt": "2026-11-26T08:00:00.000Z"
+      },
+      "alternateFirstPlayer": true,
+      "seatPairs": true
+    },
+    {
+      "id": "d0-vs-d3",
+      "label": "水债 (compiled r2) vs 莫皇草 (live)",
+      "portfolio": "packages/gi-agent/output/nesy-fm-v2-turn8-main-r2-20261126/portfolios/deepseek-flash/v4.0/0/portfolio.r2.json",
+      "opponentDeckCode": "ASCg8gsPAzAQ9JcPCUBw9acPC1DQ9r0PDICA+dIPDdEgCtsQDqHQC+0QD+EQDvERDzAA",
+      "opponentDeckLabel": "d3:莫皇草",
+      "games": 2,
+      "seedBase": 93006002,
+      "seeds": [93006002],
+      "seedPool": {
+        "poolId": "H1",
+        "pool": "heldout",
+        "deriveVersion": 1,
+        "frozenAt": "2026-11-26T08:00:00.000Z"
+      },
+      "alternateFirstPlayer": true,
+      "seatPairs": true
+    },
+    {
+      "id": "d1-vs-d2",
+      "label": "水凝 (compiled r2) vs 火刻 (live)",
+      "portfolio": "packages/gi-agent/output/nesy-fm-v2-turn8-main-r2-20261126/portfolios/deepseek-flash/v4.0/1/portfolio.r2.json",
+      "opponentDeckCode": "ATAw4xwOAUBg5E8OBNDw7ZAPCRAA8ZcPCUBw9LwPC1DA9cgPDGCA9skQDLGQC9sRDjAA",
+      "opponentDeckLabel": "d2:火刻",
+      "games": 2,
+      "seedBase": 93006003,
+      "seeds": [93006003],
+      "seedPool": {
+        "poolId": "H1",
+        "pool": "heldout",
+        "deriveVersion": 1,
+        "frozenAt": "2026-11-26T08:00:00.000Z"
+      },
+      "alternateFirstPlayer": true,
+      "seatPairs": true
+    },
+    {
+      "id": "d1-vs-d3",
+      "label": "水凝 (compiled r2) vs 莫皇草 (live)",
+      "portfolio": "packages/gi-agent/output/nesy-fm-v2-turn8-main-r2-20261126/portfolios/deepseek-flash/v4.0/1/portfolio.r2.json",
+      "opponentDeckCode": "ASCg8gsPAzAQ9JcPCUBw9acPC1DQ9r0PDICA+dIPDdEgCtsQDqHQC+0QD+EQDvERDzAA",
+      "opponentDeckLabel": "d3:莫皇草",
+      "games": 2,
+      "seedBase": 93006004,
+      "seeds": [93006004],
+      "seedPool": {
+        "poolId": "H1",
+        "pool": "heldout",
+        "deriveVersion": 1,
+        "frozenAt": "2026-11-26T08:00:00.000Z"
+      },
+      "alternateFirstPlayer": true,
+      "seatPairs": true
+    },
+    {
+      "id": "d2-vs-d3",
+      "label": "火刻 (compiled r2) vs 莫皇草 (live)",
+      "portfolio": "packages/gi-agent/output/nesy-fm-v2-turn8-main-r2-20261126/portfolios/deepseek-flash/v4.0/2/portfolio.r2.json",
+      "opponentDeckCode": "ASCg8gsPAzAQ9JcPCUBw9acPC1DQ9r0PDICA+dIPDdEgCtsQDqHQC+0QD+EQDvERDzAA",
+      "opponentDeckLabel": "d3:莫皇草",
+      "games": 2,
+      "seedBase": 93006005,
+      "seeds": [93006005],
+      "seedPool": {
+        "poolId": "H1",
+        "pool": "heldout",
+        "deriveVersion": 1,
+        "frozenAt": "2026-11-26T08:00:00.000Z"
+      },
+      "alternateFirstPlayer": true,
+      "seatPairs": true
+    }
+  ]
+}

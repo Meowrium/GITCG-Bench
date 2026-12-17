@@ -1,0 +1,67 @@
+{
+  "schema": "nesy-fm-config-validation/1",
+  "commit": "59e9fe31aadac163868a2cd661f50954aa63f25a",
+  "config": "tournament.json",
+  "gameVersion": "v4.0.0",
+  "models": 1,
+  "decks": [
+    {
+      "index": 0,
+      "deckCode": "BJFRyhsQBCFx9XQQCkFR9pYQDFEx97QQDIGB/rkQDNKhC7wRDKLBDL0RDbJxD8gRDeEB",
+      "characters": [
+        "纯水精灵·洛蒂娅",
+        "菲谢尔",
+        "愚人众·火之债务处理人"
+      ]
+    }
+  ],
+  "strategyForm": "v2",
+  "optionSequences": "on",
+  "authorCandidates": 1,
+  "turns": {
+    "single": 6,
+    "compose": 6,
+    "reflect": 10
+  },
+  "concurrency": 2,
+  "llmConcurrency": 2,
+  "perModelConcurrency": {
+    "qwen3.8-flash": 2
+  },
+  "batchesByRound": {
+    "r0": 0,
+    "r1": 1
+  },
+  "inLoopGames": 4,
+  "seedPool": {
+    "deriveVersion": 1,
+    "frozenAt": "2026-11-26T08:00:00.000Z",
+    "pools": [
+      {
+        "id": "V0",
+        "role": "rating",
+        "round": 0,
+        "rawSeeds": 4
+      },
+      {
+        "id": "E1",
+        "role": "evidence",
+        "round": 1,
+        "rawSeeds": 4
+      },
+      {
+        "id": "V1",
+        "role": "rating",
+        "round": 1,
+        "rawSeeds": 4
+      },
+      {
+        "id": "H1",
+        "role": "heldout",
+        "round": null,
+        "rawSeeds": 7
+      }
+    ],
+    "sixWayCollisions": 0
+  }
+}

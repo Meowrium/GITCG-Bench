@@ -1,0 +1,93 @@
+{
+  "models": [
+    {
+      "name": "deepseek-flash",
+      "baseUrl": "https://api.deepseek.com",
+      "model": "deepseek-flash",
+      "apiKeyEnv": "DEEPSEEK_API_KEY",
+      "maxTokens": 65536,
+      "reflectMaxTokens": 65536,
+      "thinkingEffort": "max",
+      "concurrency": 2
+    },
+    {
+      "name": "qwen3.8-flash",
+      "baseUrl": "https://llm-ybbsgxztsxp2pt8v.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "model": "qwen3.8-flash",
+      "apiKeyEnv": "QWEN_API_KEY",
+      "maxTokens": 128000,
+      "reflectMaxTokens": 65536,
+      "thinkingEffort": "max",
+      "concurrency": 2
+    },
+    {
+      "name": "glm-5.3-flash",
+      "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
+      "model": "glm-5.3-flash",
+      "apiKeyEnv": "GLM_API_KEY",
+      "maxTokens": 65536,
+      "reflectMaxTokens": 65536,
+      "thinkingEffort": "max",
+      "concurrency": 3
+    },
+    {
+      "name": "mimo-v2.6-flash",
+      "baseUrl": "https://api.xiaomimimo.com/v1",
+      "model": "mimo-v2.6-flash",
+      "apiKeyEnv": "MIMO_API_FEY",
+      "maxTokens": 65536,
+      "reflectMaxTokens": 65536,
+      "thinkingEffort": "max",
+      "concurrency": 3
+    },
+    {
+      "name": "minimax-m3.1-flash",
+      "baseUrl": "https://api.minimax.cn/v1",
+      "model": "minimax-m3.1-flash",
+      "apiKeyEnv": "MINIMAX_API_KEY",
+      "maxTokens": 65536,
+      "reflectMaxTokens": 65536,
+      "thinkingEffort": "max",
+      "concurrency": 2
+    }
+  ],
+  "environments": [
+    {
+      "label": "v4.0",
+      "gameVersion": "v4.0.0",
+      "decks": [
+        "BJFRyhsQBCFx9XQQCkFR9pYQDFEx97QQDIGB/rkQDNKhC7wRDKLBDL0RDbJxD8gRDeEB",
+        "AZGxyisOAaGR4mcPCBGh43sPCiHR954QDIEx+rQQDNGx/7wRDKLBDL0RDbJxEMgRDfEB",
+        "ATAw4xwOAUBg5E8OBNDw7ZAPCRAA8ZcPCUBw9LwPC1DA9cgPDGCA9skQDLGQC9sRDjAA",
+        "ASCg8gsPAzAQ9JcPCUBw9acPC1DQ9r0PDICA+dIPDdEgCtsQDqHQC+0QD+EQDvERDzAA"
+      ]
+    }
+  ],
+  "gamesPerCell": 2,
+  "rounds": 2,
+  "evidenceScope": "own-generations",
+  "seedBase": 20261126,
+  "outRoot": "output/nesy-fm-v2-main-r2-20261126",
+  "gameArchive": {
+    "stateLogSample": 1
+  },
+  "concurrency": 26,
+  "llmConcurrency": 4,
+  "composeTurns": 6,
+  "singleTurns": 6,
+  "reflectTurns": 10,
+  "authorCandidates": 1,
+  "strategyForm": "v2",
+  "optionSequences": "on",
+  "traceSignatures": "lean",
+  "evidenceMaxGroups": 4,
+  "evidenceMaxGamesPerGroup": 12,
+  "schedule": {
+    "crossGeneration": "none",
+    "chainGap": 1,
+    "selfCross": true
+  },
+  "seedPoolsFile": "experiments/nesy-fm-v2-20261126/main/seed-pools.json",
+  "seedClusterFile": "experiments/nesy-fm-v2-20261126/main/seed-clusters.json",
+  "measureFirstSeed": 93000000
+}

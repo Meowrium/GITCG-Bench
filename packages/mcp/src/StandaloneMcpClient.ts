@@ -39,6 +39,13 @@ export interface StandaloneStatus {
   gameOver?: boolean;
   /** Winner (0 | 1) when `gameOver` is true; null for a draw / unknown. */
   winner?: number | null;
+  /** Last resolved command result from the bridge (allows instant confirmation
+   *  even when a fast opponent finishes its turn between polls). */
+  lastCommandResult?: {
+    id?: string;
+    success?: boolean;
+    message?: string;
+  } | null;
 }
 
 export interface StandaloneGameState {
@@ -373,7 +380,20 @@ export class StandaloneMcpClient {
           await this.sleep(300);
           const after = await this.getStatus().catch(() => null);
           if (!after) break;
+          if (after.lastCommandResult?.id === result.commandId) {
+            if (after.lastCommandResult.success === true) {
+              return result;
+            }
+            if (after.lastCommandResult.success === false) {
+              return {
+                ...result,
+                success: false,
+                error: after.lastCommandResult.message ?? "Command rejected by game engine",
+              };
+            }
+          }
           if (
+            after.gameOver === true ||
             after.pendingMethod !== before.pendingMethod ||
             after.gamePhase !== before.gamePhase ||
             after.currentPlayer !== before.currentPlayer

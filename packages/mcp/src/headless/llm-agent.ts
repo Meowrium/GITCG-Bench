@@ -368,8 +368,8 @@ class LlmAgent {
       console.log(`[Agent P${this.cli.who}] No sandbox strategy, using legacy deck analysis...`);
 
       // Fetch decks
-      const myDeckTool = this.cli.who === 0 ? "get_player0_deck" : "get_player0_deck";
-      const oppDeckTool = "get_player1_deck";
+      const myDeckTool = this.cli.who === 0 ? "get_player0_deck" : "get_player1_deck";
+      const oppDeckTool = this.cli.who === 0 ? "get_player1_deck" : "get_player0_deck";
       const myDeckResult = await this.handler.executeTool(myDeckTool, {});
       const myDeck = JSON.parse(myDeckResult.content?.[0]?.text ?? "{}");
       const oppDeckResult = await this.handler.executeTool(oppDeckTool, {});
@@ -671,6 +671,7 @@ class LlmAgent {
     };
     const normalizedBase = this.cli.apiBase.replace(/\/+$/, "").replace(/\/chat\/completions$/i, "");
     const url = `${normalizedBase}/chat/completions`;
+    const startTime = Date.now();
 
     const response = await fetch(url, {
       method: "POST",
@@ -688,6 +689,16 @@ class LlmAgent {
 
     const data = await response.json() as ChatCompletionResponse;
     const choice = data.choices?.[0];
+    this.logger.log({
+      type: "llm_response",
+      request_id: `simple_${++this.requestCounter}_${Date.now()}`,
+      phase: "opening",
+      content: choice?.message?.content ?? null,
+      tool_calls: [],
+      finish_reason: choice?.finish_reason ?? null,
+      usage: data.usage,
+      elapsed_ms: Date.now() - startTime,
+    });
     return choice?.message?.content ?? "";
   }
 

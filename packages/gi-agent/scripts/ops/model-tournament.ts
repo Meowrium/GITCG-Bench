@@ -74,7 +74,7 @@ import { validateChampionConfig, type ChampionBatchRunner } from "./tournament-c
 import { reflectOptions } from "./tournament-reflect-options.js"
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
-import { mkdir, readFile, writeFile, rename, unlink } from "node:fs/promises"
+import { mkdir, readFile, writeFile, rename, rm, unlink } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Version } from "@gi-tcg/core"
@@ -93,6 +93,7 @@ import {
   type SeedPoolReservation,
 } from "../../src/runtime/plan-oneshot/seed-pools.js"
 import type { PlanTraceSeedPoolTag } from "../../src/runtime/plan-oneshot/trace.js"
+import { createFixedR1MechanicMetricSet } from "../../src/runtime/plan-oneshot/metric-presets.js"
 import { buildPlayerGraph, buildPlayerGraphsByPeriod, formatComponents } from "./results-connectivity.js"
 import {
   resolveTournamentConfig,
@@ -142,6 +143,15 @@ import {
   runBattleScheduler,
   type WakeSignal,
 } from "./tournament-scheduler.js"
+import {
+  carryForwardParentPortfolio,
+  evaluateAcceptanceGate,
+  publishStagedPortfolio,
+  resolveAcceptanceGateConfig,
+  type AcceptanceGateBatchRunner,
+  type AcceptanceGateOpponent,
+  type AcceptanceGateVerdict,
+} from "./tournament-acceptance-gate.js"
 
 // ── 常量 ─────────────────────────────────────────────────────────────────
 
@@ -910,7 +920,7 @@ export async function authorProducer(ctx: Ctx, deps: AuthorProducerDeps = {}): P
       "--game-version", env.gameVersion,
       "--out", outFile,
       "--seed", String(seed),
-      "--temperature", "0.2",
+      "--temperature", String(model.temperature ?? 0.2),
       "--model", model.model,
       ...(model.thinkingEffort !== undefined ? ["--thinking-effort", model.thinkingEffort] : []),
       // B1：candidate 模式固定 one-shot（见上方 candidateCount 注释）。
@@ -948,7 +958,7 @@ export async function authorProducer(ctx: Ctx, deps: AuthorProducerDeps = {}): P
       "--game-version", env.gameVersion,
       "--out", outFile,
       "--seed", String(seed),
-      "--temperature", "0.2",
+      "--temperature", String(model.temperature ?? 0.2),
       "--model", model.model,
       ...(model.thinkingEffort !== undefined ? ["--thinking-effort", model.thinkingEffort] : []),
       // 2026-11-06 恢复试验：Single 轮次可配置（legacy 4；恢复预算 6）。
@@ -1008,7 +1018,7 @@ export async function authorProducer(ctx: Ctx, deps: AuthorProducerDeps = {}): P
         // P3：compose 轮次可配置（缺省 4 = legacy；正式 6）。
         ...harnessTurnsArgsOf(config, "compose"),
         "--seed", String(seed),
-        "--temperature", "0.2",
+        "--temperature", String(model.temperature ?? 0.2),
         "--model", model.model,
         ...(model.thinkingEffort !== undefined ? ["--thinking-effort", model.thinkingEffort] : []),
         "--stream",
@@ -1334,7 +1344,260 @@ interface EvolveDeps {
   runBatch?: ChampionBatchRunner
   command?: (entry: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) => Promise<boolean>
   injectEnv?: typeof injectedEnvOf
+  acceptanceBatchRunner?: AcceptanceGateBatchRunner
 }
+
+function replaceCliFlagValue(args: readonly string[], flag: string, value: string): string[] {
+  const next = [...args]
+  const idx = next.indexOf(flag)
+  if (idx >= 0 && idx + 1 < next.length) next[idx + 1] = value
+  return next
+}
+
+async function runReflectWithAcceptanceGate(input: {
+  ctx: Ctx
+  model: TournamentModel
+  env: ResolvedTournament["envs"][number]
+  di: number
+  round: number
+  key: string
+  manifestPath: string
+  baseArgs: readonly string[]
+  envInjection: NodeJS.ProcessEnv
+  runBatch?: AcceptanceGateBatchRunner
+}): Promise<void> {
+  const { ctx, model, env, di, round, key, manifestPath, baseArgs, envInjection, runBatch } = input
+  const resolvedGate = resolveAcceptanceGateConfig(ctx.config.acceptanceGate)
+  const pDir = portfolioDir(ctx, model.name, env.label, di)
+  const gateDir = join(pDir, "acceptance-gate", `r${round}`)
+  await mkdir(gateDir, { recursive: true })
+
+  const opponents: AcceptanceGateOpponent[] = []
+  for (let dj = 0; dj < env.decks.length; dj++) {
+    if (dj === di) continue
+    const oppPath = versionedPortfolioManifestPath(ctx, model.name, env.label, dj, round - 1)
+    if (existsSync(oppPath)) {
+      opponents.push({ deckIndex: dj, deckCode: env.decks[dj]!, portfolioPath: oppPath })
+    }
+  }
+
+  interface GateAttemptRecord {
+    gateAttempt: number
+    stageDir: string
+    status: "accepted" | "rejected" | "error"
+    error?: string
+    verdict?: AcceptanceGateVerdict
+  }
+
+  const attemptRecords: GateAttemptRecord[] = []
+  let feedbackPath: string | null = null
+  let anyCandidateEvaluated = false
+  let latestStageDir: string | undefined
+  let lastError = ""
+
+  for (let gateAttempt = 1; gateAttempt <= 1 + resolvedGate.maxRetries; gateAttempt++) {
+    const stageDir = join(gateDir, `attempt-${gateAttempt}`)
+    const gateSeed = deriveSeed(ctx.config.seedBase, ["reflect", model.name, env.label, di, round, "gate", gateAttempt])
+    let attemptArgs = replaceCliFlagValue(baseArgs, "--out", stageDir)
+    attemptArgs = replaceCliFlagValue(attemptArgs, "--seed", String(gateSeed))
+    if (gateAttempt >= 2 && feedbackPath !== null && !attemptArgs.includes("--note-file")) {
+      attemptArgs.push("--note-file", feedbackPath)
+    }
+
+    let candidateReady = false
+    for (let llmTry = 1; llmTry <= REFLECT_ATTEMPTS; llmTry++) {
+      await rm(stageDir, { recursive: true, force: true })
+      await mkdir(stageDir, { recursive: true })
+      console.log(`[plan:reflect] ${key}（gate ${gateAttempt}/${1 + resolvedGate.maxRetries}, attempt ${llmTry}/${REFLECT_ATTEMPTS}）`)
+      const llmArgs = retryArgsForAttempt(attemptArgs, llmTry)
+      const res = await spawnPnpmAsync(["run", "plan:reflect", "--", ...llmArgs], {
+        cwd: ctx.giRoot,
+        env: envInjection,
+        timeoutMs: LLM_TIMEOUT_MS,
+      })
+      if (!res.ok) {
+        lastError = res.output || "plan:reflect failed"
+        console.error(`[plan:reflect] ${key} gate ${gateAttempt} attempt ${llmTry} 失败${res.timedOut ? "（超时）" : ""}：\n${tail(res.output)}`)
+        continue
+      }
+      try {
+        await assertReflectArtifact(stageDir, round)
+        candidateReady = true
+        break
+      } catch (e) {
+        lastError = e instanceof Error ? e.message : String(e)
+        console.error(`[plan:reflect] ${key} gate ${gateAttempt} attempt ${llmTry} 产物准入失败：${lastError}`)
+      }
+    }
+
+    if (!candidateReady) {
+      attemptRecords.push({ gateAttempt, stageDir, status: "error", error: lastError })
+      continue
+    }
+
+    anyCandidateEvaluated = true
+    latestStageDir = stageDir
+    let verdict: AcceptanceGateVerdict
+    try {
+      verdict = await evaluateAcceptanceGate(
+        {
+          candidatePortfolio: join(stageDir, portfolioManifestFileName(round)),
+          parentPortfolio: manifestPath,
+          ownDeckCode: env.decks[di]!,
+          deckIndex: di,
+          round,
+          attempt: gateAttempt,
+          envLabel: env.label,
+          gameVersion: env.gameVersion,
+          seedBase: ctx.config.seedBase,
+          giRoot: ctx.giRoot,
+          gateDir,
+          config: resolvedGate,
+          opponents,
+        },
+        ...(runBatch !== undefined ? [{ runBatch }] : []),
+      )
+    } catch (e) {
+      lastError = e instanceof Error ? e.message : String(e)
+      attemptRecords.push({ gateAttempt, stageDir, status: "error", error: lastError })
+      continue
+    }
+
+    const crossText = verdict.meanCrossDelta === null
+      ? "n/a"
+      : `${verdict.meanCrossDelta >= 0 ? "+" : ""}${(verdict.meanCrossDelta * 100).toFixed(1)}pp`
+    console.log(
+      `[accept-gate] ${key} attempt ${gateAttempt}/${1 + resolvedGate.maxRetries}: ${verdict.accepted ? "ACCEPT" : "REJECT"} `
+      + `(mirror=${(verdict.mirrorScoreRate * 100).toFixed(1)}%, crossΔ=${crossText}, combined=${(verdict.combinedScoreRate * 100).toFixed(1)}%)`,
+    )
+    attemptRecords.push({ gateAttempt, stageDir, status: verdict.accepted ? "accepted" : "rejected", verdict })
+
+    if (verdict.accepted) {
+      await publishStagedPortfolio({ stageDir, portfolioDir: pDir, round })
+      await assertReflectArtifact(pDir, round)
+      await writeJson(join(pDir, `gate-report.r${round}.json`), {
+        round,
+        decision: "accepted",
+        acceptedAttempt: gateAttempt,
+        attempts: attemptRecords,
+      })
+      clearFailure(ctx.state, key)
+      markDone(ctx.state, key)
+      await saveStateSerialized(ctx)
+      notifyStateChange(ctx)
+      return
+    }
+
+    if (gateAttempt <= resolvedGate.maxRetries) {
+      feedbackPath = join(gateDir, `feedback-attempt-${gateAttempt}.md`)
+      await writeFile(feedbackPath, verdict.feedbackText, "utf-8")
+    }
+  }
+
+  if (!anyCandidateEvaluated) {
+    recordFailure(ctx.state, key, "evolve", lastError || "acceptance gate failed without a valid candidate")
+    await saveStateSerialized(ctx)
+    notifyStateChange(ctx)
+    return
+  }
+
+  await carryForwardParentPortfolio({
+    portfolioDir: pDir,
+    parentManifestPath: manifestPath,
+    round,
+    ...(latestStageDir !== undefined ? { latestStageDir } : {}),
+  })
+  await writeJson(join(pDir, `gate-report.r${round}.json`), {
+    round,
+    decision: "keep-parent",
+    acceptedAttempt: null,
+    attempts: attemptRecords,
+  })
+  console.log(`[accept-gate] ${key}: all attempts rejected by gate → keep-parent carried forward to r${round}`)
+  clearFailure(ctx.state, key)
+  markDone(ctx.state, key)
+  await saveStateSerialized(ctx)
+  notifyStateChange(ctx)
+}
+async function prepareUnitMetricReport(input: {
+  readonly ctx: Ctx
+  readonly model: TournamentModel
+  readonly envLabel: string
+  readonly di: number
+  readonly round: number
+  readonly manifestPath: string
+  readonly groups: readonly { readonly dir: string }[]
+  readonly envInjection: NodeJS.ProcessEnv
+  readonly evidencePoolId?: string
+}): Promise<string> {
+  const { ctx, model, envLabel, di, round, manifestPath, groups, envInjection, evidencePoolId } = input
+  const mode = ctx.config.metricMode
+  if (mode !== "fixed" && mode !== "autonomous") {
+    throw new Error(`prepareUnitMetricReport requires fixed or autonomous metricMode (got ${String(mode)})`)
+  }
+  const metricDir = join(ctx.outRoot, "metrics", model.name, envLabel, String(di), `r${round}`)
+  const metricSetPath = join(metricDir, "metric-set.json")
+  const reportDir = join(metricDir, "report")
+  const reportPath = join(reportDir, "metric-report.json")
+  await mkdir(metricDir, { recursive: true })
+
+  if (mode === "fixed") {
+    const fixedSet = createFixedR1MechanicMetricSet({
+      planVersion: ctx.config.strategyForm === "v2" ? "GamePlanV2" : "GamePlanV1",
+      layer: "general",
+    })
+    await writeJson(metricSetPath, fixedSet)
+  } else if (!existsSync(metricSetPath)) {
+    const proposeSeed = deriveSeed(ctx.config.seedBase, ["metric-propose", model.name, envLabel, di, round])
+    const proposeMax = model.reflectMaxTokens ?? model.maxTokens
+    const proposeArgs = [
+      "--run-dir", groups.map((g) => g.dir).join(","),
+      "--side", "0",
+      "--portfolio", manifestPath,
+      "--layer", "general",
+      "--out", metricSetPath,
+      "--model", model.model,
+      "--seed", String(proposeSeed),
+      ...(model.temperature !== undefined ? ["--temperature", String(model.temperature)] : []),
+      "--stream",
+      ...(model.thinkingEffort !== undefined ? ["--thinking-effort", model.thinkingEffort] : []),
+      ...(proposeMax !== undefined ? ["--max-tokens", String(proposeMax)] : []),
+    ]
+    const proposeRes = await spawnPnpmAsync(["run", "plan:metric-propose", "--", ...proposeArgs], {
+      cwd: ctx.giRoot,
+      env: envInjection,
+      timeoutMs: LLM_TIMEOUT_MS,
+    })
+    if (!proposeRes.ok) {
+      throw new Error(`plan:metric-propose 失败：${proposeRes.timedOut ? "超时；" : ""}${tail(proposeRes.output, 14)}`)
+    }
+  }
+
+  const reportArgs = [
+    "--run-dir", groups.map((g) => g.dir).join(","),
+    "--metrics", metricSetPath,
+    "--out-dir", reportDir,
+    "--side", "0",
+    "--phase", "exploratory",
+    "--seed-use", "evidence",
+    "--generation", String(round),
+    "--model", model.name,
+    ...(evidencePoolId !== undefined ? ["--pool-id", evidencePoolId] : []),
+    ...(ctx.config.seedPoolsFile !== undefined ? ["--seed-pools", resolve(ctx.giRoot, ctx.config.seedPoolsFile)] : []),
+    ...(ctx.config.seedClusterFile !== undefined
+      ? ["--seed-cluster-file", resolve(ctx.giRoot, ctx.config.seedClusterFile)]
+      : ["--cluster-by-seed"]),
+  ]
+  const reportRes = await spawnPnpmAsync(["run", "plan:metric-report", "--", ...reportArgs], {
+    cwd: ctx.giRoot,
+    timeoutMs: BATTLE_TIMEOUT_MS,
+  })
+  if (!reportRes.ok) {
+    throw new Error(`plan:metric-report 失败：${reportRes.timedOut ? "超时；" : ""}${tail(reportRes.output, 14)}`)
+  }
+  return reportPath
+}
+
 async function runReflectProcess(entry: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<boolean> {
   try {
     await promisify(execFile)(process.execPath,["--import",import.meta.resolve("@gi-tcg/config/preload"),
@@ -1499,7 +1762,29 @@ export async function evolveProducer(ctx: Ctx, deps: EvolveDeps = {}): Promise<v
             + `（仅 r${String(r)} 缺失单元；RECOVERY-reflect-turns.json）`,
           )
         }
+        let metricReportPath: string | undefined
+        if (config.metricMode === "fixed" || config.metricMode === "autonomous") {
+          try {
+            metricReportPath = await prepareUnitMetricReport({
+              ctx,
+              model,
+              envLabel,
+              di,
+              round: r,
+              manifestPath,
+              groups,
+              envInjection,
+              ...(evidencePool !== undefined ? { evidencePoolId: evidencePool.id } : {}),
+            })
+          } catch (e) {
+            recordFailure(ctx.state, key, "evolve", e instanceof Error ? e.message : String(e))
+            await saveStateSerialized(ctx)
+            notifyStateChange(ctx)
+            return
+          }
+        }
         const args = [
+          ...(metricReportPath !== undefined ? ["--metric-report", metricReportPath] : []),
           ...(config.digestMode === "stratified_coherent" ? ["--digest-mode",config.digestMode,
             "--digest-k",String(config.digestK ?? 4),"--digest-scope",config.digestScope ?? "across_groups"] : []),
           ...(config.reflectTwoStage ? ["--reflect-two-stage","on"] : []),
@@ -1514,6 +1799,7 @@ export async function evolveProducer(ctx: Ctx, deps: EvolveDeps = {}): Promise<v
           "--portfolio", manifestPath,
           "--round", String(r),
           "--evidence", "engine-only",
+          "--compression-prompt", config.reflectCompressionPrompt ?? "off",
           ...(config.optionSequences !== undefined ? ["--option-sequences", config.optionSequences] : []),
           "--patch",
           // patch 修订协议只存在于 harness 多轮模式（run-plan-reflect.ts：--patch
@@ -1526,7 +1812,7 @@ export async function evolveProducer(ctx: Ctx, deps: EvolveDeps = {}): Promise<v
             : harnessTurnsArgsOf(ctx.config, "reflect")),
           "--out", portfolioDir(ctx, model.name, envLabel, di),
           "--seed", String(seed),
-          "--temperature", "0.2",
+          "--temperature", String(model.temperature ?? 0.2),
           "--model", model.model,
           ...(model.thinkingEffort !== undefined ? ["--thinking-effort", model.thinkingEffort] : []),
           "--stream",
@@ -1570,6 +1856,19 @@ export async function evolveProducer(ctx: Ctx, deps: EvolveDeps = {}): Promise<v
             markDone(ctx.state,key)
           } catch (e) { recordFailure(ctx.state,key,"evolve",e instanceof Error ? e.message : String(e)) }
           notifyStateChange(ctx)
+        } else if (config.acceptanceGate?.mode === "on") {
+          await runReflectWithAcceptanceGate({
+            ctx,
+            model,
+            env,
+            di,
+            round: r,
+            key,
+            manifestPath,
+            baseArgs: args,
+            envInjection,
+            ...(deps.acceptanceBatchRunner !== undefined ? { runBatch: deps.acceptanceBatchRunner } : {}),
+          })
         } else {
           await runLlmSubprocess(ctx, model, envInjection, key, "plan:reflect", args, REFLECT_ATTEMPTS,
             () => assertReflectArtifact(portfolioDir(ctx, model.name, envLabel, di), r))
@@ -1713,6 +2012,9 @@ async function runBattleBatch(
     // trace 签名 lean 化（impl-spec-1 件 1）：单局产物 1.87MB → ≤0.45MB（签名改
     // 短哈希指针，消费侧从 state log 反查）。tournament.json traceSignatures 可覆盖。
     traceSignatures: ctx.config.traceSignatures ?? "lean",
+    ...(ctx.config.metricMode === "fixed" || ctx.config.metricMode === "autonomous"
+      ? { captureBoundarySnapshots: true }
+      : {}),
   }
   const configPath = join(configsDir, `${sanitizeKey(key)}.json`)
   await writeJson(configPath, batchConfig)
@@ -2186,6 +2488,8 @@ export function resolvedSnapshotOf(
     ...(resolved.config.reflectTurns !== undefined ? { reflectTurns: resolved.config.reflectTurns } : {}),
     ...(resolved.config.strategyForm !== undefined ? { strategyForm: resolved.config.strategyForm } : {}),
     ...(resolved.config.optionSequences !== undefined ? { optionSequences: resolved.config.optionSequences } : {}),
+    ...(resolved.config.metricMode !== undefined ? { metricMode: resolved.config.metricMode } : {}),
+    ...(resolved.config.reflectCompressionPrompt !== undefined ? { reflectCompressionPrompt: resolved.config.reflectCompressionPrompt } : {}),
     models: resolved.config.models,
     environments: resolved.envs.map((e) => ({
       label: e.label,

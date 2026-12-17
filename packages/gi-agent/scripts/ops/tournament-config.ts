@@ -42,8 +42,11 @@ import type { DeckConfig, Version } from "@gi-tcg/core"
 import { parseGameVersion } from "../../src/runtime/plan-oneshot/version.js"
 import { reflectOptions, type ReflectOptions } from "./tournament-reflect-options.js"
 import type { TournamentSchedule } from "./tournament-schedule.js"
+import { validateAcceptanceGateConfig, type TournamentAcceptanceGateConfig } from "./tournament-acceptance-gate.js"
 
 // ── schema ───────────────────────────────────────────────────────────────
+
+export type TournamentMetricMode = "outcome" | "fixed" | "autonomous"
 
 export interface TournamentModel {
   /** 模型 id（API.txt 原名；用作产物目录名，需路径安全） */
@@ -75,6 +78,14 @@ export interface TournamentModel {
    * 慢供应商不队头阻塞其余模型（见 model-tournament.ts 的逐模型分桶）。
    */
   concurrency?: number
+  /**
+   * 可选；采样温度（透传 plan:author / plan:reflect / plan:compose /
+   * plan:metric-propose 的 `--temperature`）。未配置时保持 0.2（旧行为逐字节一致）。
+   *
+   * 存在理由：部分供应商把温度钉死为单一值——例如 SubQ Savant 只接受 `temperature: 1`
+   * （其他值返回 400 `unsupported_value`），故该模型必须显式声明 `temperature: 1`。
+   */
+  temperature?: number
 }
 
 export interface TournamentEnvironment {
@@ -188,6 +199,12 @@ export interface TournamentConfig extends ReflectOptions {
   strategyForm?: "v1" | "v2"
   /** 可选；V2 intent script 宏动作序列开关（"off" | "on"，缺省回退 "off"；"on" 要求 strategyForm="v2"） */
   optionSequences?: "off" | "on"
+  /** 可选；过程机制指标实验臂模式（"outcome" | "fixed" | "autonomous"，缺省等价 "outcome"） */
+  metricMode?: TournamentMetricMode
+  /** 可选；reflect 阶段的 --compression-prompt 开关（"on" | "off"，缺省下传 "off"） */
+  reflectCompressionPrompt?: "on" | "off"
+  /** 可选；evolve 候选-vs-上代同种子配对接受闸 */
+  acceptanceGate?: TournamentAcceptanceGateConfig
 }
 
 /** 校验后的单个环境（扁平化；label/gameVersion 已校验、deck 已试解码） */
@@ -304,6 +321,15 @@ export function resolveTournamentConfig(raw: unknown): ResolvedTournament {
           concurrency = m.concurrency as number
         }
       }
+      // 采样温度（可选）：有限数；未配置 = 不发覆盖值（沿用 0.2，旧行为逐字节不变）
+      let temperature: number | undefined
+      if (m.temperature !== undefined) {
+        if (typeof m.temperature !== "number" || !Number.isFinite(m.temperature) || m.temperature < 0) {
+          fail(`models[${i}].temperature 必须是 ≥0 的有限数（实为 ${JSON.stringify(m.temperature)}；缺省 0.2）`)
+        } else {
+          temperature = m.temperature as number
+        }
+      }
       models.push({
         name,
         baseUrl,
@@ -313,6 +339,7 @@ export function resolveTournamentConfig(raw: unknown): ResolvedTournament {
         ...(reflectMaxTokens !== undefined ? { reflectMaxTokens } : {}),
         ...(thinkingEffort !== undefined ? { thinkingEffort } : {}),
         ...(concurrency !== undefined ? { concurrency } : {}),
+        ...(temperature !== undefined ? { temperature } : {}),
       })
     })
   }
@@ -431,6 +458,28 @@ export function resolveTournamentConfig(raw: unknown): ResolvedTournament {
   if (raw.optionSequences === "on" && raw.strategyForm !== "v2") {
     fail(`optionSequences="on" 要求显式声明 strategyForm="v2"（V1 下嵌套门控会静默忽略脚本段）`)
   }
+  if (raw.metricMode !== undefined && raw.metricMode !== "outcome" && raw.metricMode !== "fixed" && raw.metricMode !== "autonomous") {
+    fail(`metricMode 非法：${JSON.stringify(raw.metricMode)}（可选 "outcome" | "fixed" | "autonomous"）`)
+  }
+  if (raw.reflectCompressionPrompt !== undefined && raw.reflectCompressionPrompt !== "on" && raw.reflectCompressionPrompt !== "off") {
+    fail(`reflectCompressionPrompt 非法：${JSON.stringify(raw.reflectCompressionPrompt)}（可选 "on" | "off"）`)
+  }
+  let acceptanceGate: TournamentAcceptanceGateConfig | undefined
+  if (raw.acceptanceGate !== undefined) {
+    try {
+      acceptanceGate = validateAcceptanceGateConfig(raw.acceptanceGate)
+    } catch (e) {
+      fail(e instanceof Error ? e.message : String(e))
+    }
+  }
+  if (raw.metricMode === "fixed" || raw.metricMode === "autonomous") {
+    if (!isPlainObject(archive) || archive.stateLogSample !== 1) {
+      fail(`metricMode="${raw.metricMode}" 要求 gameArchive.stateLogSample === 1（否则缺少过程指标所需的完整状态日志）`)
+    }
+    if (raw.replaySearch === true) {
+      fail(`metricMode="${raw.metricMode}" 与 replaySearch=true 互斥（P1 只读公开 trace 省略状态日志与边界快照）`)
+    }
+  }
   if (raw.traceSignatures !== undefined && raw.traceSignatures !== "full" && raw.traceSignatures !== "lean") {
     fail(`traceSignatures 非法：${JSON.stringify(raw.traceSignatures)}（可选 "full" | "lean"，缺省 "lean"）`)
   }
@@ -536,6 +585,9 @@ export function resolveTournamentConfig(raw: unknown): ResolvedTournament {
       ...(Number.isInteger(raw.authorCandidates) ? { authorCandidates: raw.authorCandidates as number } : {}),
       ...(raw.strategyForm !== undefined ? { strategyForm: raw.strategyForm as "v1" | "v2" } : {}),
       ...(raw.optionSequences !== undefined ? { optionSequences: raw.optionSequences as "off" | "on" } : {}),
+      ...(raw.metricMode === "fixed" || raw.metricMode === "autonomous" ? { metricMode: raw.metricMode } : {}),
+      ...(raw.reflectCompressionPrompt !== undefined ? { reflectCompressionPrompt: raw.reflectCompressionPrompt as "on" | "off" } : {}),
+      ...(acceptanceGate !== undefined ? { acceptanceGate } : {}),
       ...(raw.traceSignatures !== undefined ? { traceSignatures: raw.traceSignatures as "full" | "lean" } : {}),
       ...(Number.isInteger(raw.evidenceMaxGroups) && (raw.evidenceMaxGroups as number) > 0
         ? { evidenceMaxGroups: raw.evidenceMaxGroups as number }

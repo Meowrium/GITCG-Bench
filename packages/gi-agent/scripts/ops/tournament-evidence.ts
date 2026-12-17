@@ -497,6 +497,14 @@ export async function buildEvidenceGroups(opts: BuildEvidenceOptions): Promise<E
           }
         } catch { /* trace 读取失败由组装后自检兜住 */ }
       }
+      // Step 5：若源局目录保留了边界快照 sidecar，则按 plan 视角转发为 plan_boundary_snapshots.json（缺省无任何额外操作）
+      const srcBoundaryName = g.sourceTraceName === "plan_trace.side1.json"
+        ? "plan_boundary_snapshots.side1.json"
+        : "plan_boundary_snapshots.json"
+      const srcBoundaryPath = join(g.sourceBatchDir, g.sourceGameDir, srcBoundaryName)
+      if (await exists(srcBoundaryPath)) {
+        await linkOrCopy(srcBoundaryPath, join(dstDir, "plan_boundary_snapshots.json"))
+      }
     }
     // summary.json = X 视角合并汇总（perGame.gameDir 对齐 evidence 目录名）
     const merged = mergeXViewSummaries(sources, loaded, gameVersion, renameMap, opts.expectedSeedPool)

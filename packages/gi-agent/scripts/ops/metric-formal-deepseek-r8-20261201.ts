@@ -1,0 +1,889 @@
+// Copyright (C) 2026 Piovium Labs
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as
+// published by the Free Software Foundation, either version 3 of the
+// License, or (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+/**
+ * Step 5 正式多代实验（r0 → r8，3 套代表性卡组 × deepseek-flash × 三参照臂）
+ * 编排、并行 H 测量与饱和曲线诊断脚本（`docs/character-design-plan.md` §6.1–§6.3）。
+ *
+ * 用法（`packages/gi-agent` 目录内，`NODE_ENV` 保持未设置）：
+ *   pnpm exec gnx scripts/ops/metric-formal-deepseek-r8-20261201.ts prepare
+ *   pnpm exec gnx scripts/ops/metric-formal-deepseek-r8-20261201.ts run-arm <arm-a-outcome|arm-b-fixed|arm-c-autonomous>
+ *   pnpm exec gnx scripts/ops/metric-formal-deepseek-r8-20261201.ts measure
+ *   pnpm exec gnx scripts/ops/metric-formal-deepseek-r8-20261201.ts report
+ */
+
+import { spawn } from "node:child_process"
+import { existsSync, readFileSync } from "node:fs"
+import { appendFile, copyFile, mkdir, readFile, unlink, writeFile } from "node:fs/promises"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+import { deriveGameSeeds } from "@gi-tcg/core"
+import type { PlanMetricSetV1 } from "../../src/runtime/plan-oneshot/metric-plan.js"
+import { metricOutcomeOf } from "../../src/runtime/plan-oneshot/metric-plan.js"
+import { computeClusterBootstrapCi, type PlanMetricReportV1 } from "../../src/runtime/plan-oneshot/metric-report.js"
+import { loadPortfolioWithValidation } from "../../src/runtime/plan-oneshot/portfolio.js"
+import { parseSeedPoolsV1, validateSeedPoolsV1 } from "../../src/runtime/plan-oneshot/seed-pools.js"
+import type { PlanMetricProposeSidecar } from "../../src/runtime/plan-oneshot/cli/run-plan-metric-propose.js"
+import { seedPoolsScheduleErrors } from "./model-tournament.js"
+import { resolveTournamentConfig, type TournamentMetricMode } from "./tournament-config.js"
+import { enumerateSchedule } from "./tournament-schedule.js"
+import { loadState, markDone, saveState } from "./tournament-state.js"
+
+const GI_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..")
+const OUT_REL = "output/metric-formal-deepseek-r8-20261201"
+const OUT_DIR = resolve(GI_ROOT, OUT_REL)
+const SOURCE_R0_ROOT = resolve(GI_ROOT, "output/tournament-v40-flash-r4-20261105/portfolios/deepseek-flash/v4.0")
+
+const MODEL_NAME = "deepseek-flash"
+const ENV_LABEL = "v4.0"
+const GAME_VERSION = "v4.0.0"
+const FROZEN_AT = "2026-12-01T19:40:00.000Z"
+const ROUNDS = 8
+const GAMES_PER_CELL = 4 // 2 * 4 = 8 games per battle batch
+const REFLECT_TURNS = 10
+const SEED_BASE = 20261202
+
+const H_MAIN_SEED_START = 29_000_000
+const H_MAIN_SEED_COUNT = 32 // 6 directed cross-deck cells * 64 games = 384 games / pair (192 clusters)
+const H_TRAJ_SEED_START = 29_100_000
+const H_TRAJ_SEED_COUNT = 8 // 6 directed cross-deck cells * 16 games = 96 games / (arm, round) point
+
+const DECKS: readonly { readonly index: 0 | 1 | 2; readonly label: string; readonly code: string }[] = [
+  {
+    index: 0,
+    label: "纯水/菲谢尔/火债",
+    code: "BJFRyhsQBCFx9XQQCkFR9pYQDFEx97QQDIGB/rkQDNKhC7wRDKLBDL0RDbJxD8gRDeEB",
+  },
+  {
+    index: 1,
+    label: "荒泷一斗/芭芭拉/诺艾尔",
+    code: "AnDgyQkMApCw24gOCJCA6Z0OCaDQ6rMOC9Aw9rgPC9CA/rsQCyGwC7wQC7HAD8cQDPAA",
+  },
+  {
+    index: 2,
+    label: "重云/雷电将军/申鹤",
+    code: "APBA3yAOAABw4JcOCeBw9MIPDEAg9cgPDFCA9skPDIGQCs0QDKHQC9kQDbGQDtsQDeAA",
+  },
+]
+
+const ARMS: readonly { readonly dir: string; readonly mode: TournamentMetricMode; readonly label: string }[] = [
+  { dir: "arm-a-outcome", mode: "outcome", label: "Arm A (outcome)" },
+  { dir: "arm-b-fixed", mode: "fixed", label: "Arm B (fixed)" },
+  { dir: "arm-c-autonomous", mode: "autonomous", label: "Arm C (autonomous)" },
+]
+
+function range(first: number, count: number): number[] {
+  return Array.from({ length: count }, (_, i) => first + i)
+}
+
+async function writeJson(path: string, value: unknown): Promise<void> {
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, "utf-8")
+}
+
+function makePool(id: string, role: "rating" | "evidence" | "heldout", round: number | null, rawSeeds: number[]) {
+  return {
+    id,
+    role,
+    round,
+    rawSeeds,
+    visibleArtifacts: [],
+    derivedSeeds: rawSeeds.map((seed) => deriveGameSeeds(seed)),
+  }
+}
+
+function loadDeepSeekKeyFromDotEnv(): Record<string, string> {
+  const out: Record<string, string> = {}
+  const envPath = join(GI_ROOT, ".env")
+  if (!existsSync(envPath)) return out
+  for (const line of readFileSync(envPath, "utf-8").split(/\r?\n/)) {
+    const m = /^([A-Za-z0-9_]+)=(.*)$/.exec(line.trim())
+    if (!m) continue
+    const [, key, raw] = m
+    if (key === "DEEPSEEK_API_KEY" && raw) {
+      out[key] = raw.replace(/^["']|["']$/g, "")
+    }
+  }
+  return out
+}
+
+async function copySharedR0Portfolio(armRoot: string, di: 0 | 1 | 2): Promise<void> {
+  const srcPortDir = join(SOURCE_R0_ROOT, String(di))
+  const dstPortDir = join(armRoot, "portfolios", MODEL_NAME, ENV_LABEL, String(di))
+  const dstPlansDir = join(dstPortDir, "plans")
+  await mkdir(dstPlansDir, { recursive: true })
+
+  for (const rel of ["general.r0.json", "single.0.r0.json", "single.1.r0.json", "single.2.r0.json"]) {
+    await copyFile(join(srcPortDir, "plans", rel), join(dstPlansDir, rel))
+  }
+
+  const manifest = {
+    version: "PlanPortfolioV1" as const,
+    generalPlan: "plans/general.r0.json",
+    singles: DECKS.map((d) => ({
+      opponentDeckCode: d.code,
+      label: String(d.index),
+      planRef: `plans/single.${d.index}.r0.json`,
+    })),
+  }
+  const r0ManifestPath = join(dstPortDir, "portfolio.r0.json")
+  const activeManifestPath = join(dstPortDir, "portfolio.json")
+  await writeJson(r0ManifestPath, manifest)
+  await writeJson(activeManifestPath, manifest)
+  await loadPortfolioWithValidation(r0ManifestPath)
+}
+
+async function cmdPrepare(): Promise<void> {
+  await mkdir(OUT_DIR, { recursive: true })
+  const scheduleSpecs = enumerateSchedule({
+    models: [MODEL_NAME],
+    envs: [{ label: ENV_LABEL, deckCount: DECKS.length }],
+    rounds: ROUNDS,
+    schedule: { crossGeneration: "none", chainGap: 1, selfCross: true },
+  })
+  const batchCountByRound = new Map<number, number>()
+  for (const spec of scheduleSpecs) {
+    batchCountByRound.set(spec.round, (batchCountByRound.get(spec.round) ?? 0) + 1)
+  }
+
+  const seedsPerBatch = 2 * GAMES_PER_CELL
+  const pools: ReturnType<typeof makePool>[] = []
+  const rotation: Array<{ round: number; evidencePoolId: string; ratingPoolId: string }> = []
+  const allClusterSeeds: number[] = []
+  const vSeedsByRound = new Map<number, number[]>()
+
+  for (let r = 0; r <= ROUNDS; r++) {
+    const batches = batchCountByRound.get(r) ?? 0
+    const count = batches * seedsPerBatch
+    const vSeeds = range(20_000_000 + r * 100_000, count)
+    vSeedsByRound.set(r, vSeeds)
+    allClusterSeeds.push(...vSeeds)
+    pools.push(makePool(`V${r}`, "rating", r, vSeeds))
+    if (r >= 1) {
+      const prevSeeds = vSeedsByRound.get(r - 1)!
+      pools.push(makePool(`E${r}`, "evidence", r, prevSeeds))
+      rotation.push({ round: r, evidencePoolId: `E${r}`, ratingPoolId: `V${r - 1}` })
+    }
+  }
+
+  const hMainSeeds = range(H_MAIN_SEED_START, H_MAIN_SEED_COUNT)
+  const hTrajSeeds = range(H_TRAJ_SEED_START, H_TRAJ_SEED_COUNT)
+  const hAllSeeds = [...hMainSeeds, ...hTrajSeeds]
+  allClusterSeeds.push(...hAllSeeds)
+  pools.push(makePool("H1", "heldout", null, hAllSeeds))
+
+  const seedPoolsObj = {
+    schema: "seed-pools/1",
+    deriveVersion: 1,
+    frozenAt: FROZEN_AT,
+    pools,
+    rotation,
+  }
+  const parsedPools = parseSeedPoolsV1(seedPoolsObj)
+  if (!parsedPools.config) {
+    throw new Error(`seed-pools parse failed: ${parsedPools.errors.join("; ")}`)
+  }
+  const validatedPools = validateSeedPoolsV1(parsedPools.config)
+  if (!validatedPools.ok) {
+    throw new Error(`seed-pools validation failed: ${validatedPools.errors.join("; ")}`)
+  }
+
+  const seedPoolsRel = `${OUT_REL}/seed-pools.json`
+  await writeJson(resolve(GI_ROOT, seedPoolsRel), seedPoolsObj)
+
+  const seedClustersObj = {
+    schema: "seed-clusters/1",
+    clusters: allClusterSeeds.map((s) => ({ id: `seed:${s}`, seeds: [s] })),
+  }
+  const seedClusterRel = `${OUT_REL}/seed-clusters.json`
+  await writeJson(resolve(GI_ROOT, seedClusterRel), seedClustersObj)
+
+  for (const arm of ARMS) {
+    const outRel = `${OUT_REL}/${arm.dir}`
+    const armRoot = resolve(GI_ROOT, outRel)
+    await mkdir(armRoot, { recursive: true })
+    for (const d of DECKS) {
+      await copySharedR0Portfolio(armRoot, d.index)
+    }
+
+    const configObj = {
+      models: [
+        {
+          name: MODEL_NAME,
+          baseUrl: "https://api.deepseek.com",
+          model: MODEL_NAME,
+          apiKeyEnv: "DEEPSEEK_API_KEY",
+          maxTokens: 65536,
+          reflectMaxTokens: 65536,
+          thinkingEffort: "max",
+          concurrency: 2,
+        },
+      ],
+      environments: [{ label: ENV_LABEL, gameVersion: GAME_VERSION, decks: DECKS.map((d) => d.code) }],
+      gamesPerCell: GAMES_PER_CELL,
+      rounds: ROUNDS,
+      evidenceScope: "own-generations",
+      seedBase: SEED_BASE,
+      outRoot: outRel,
+      gameArchive: { stateLogSample: 1 },
+      concurrency: 4,
+      llmConcurrency: 2,
+      reflectTurns: REFLECT_TURNS,
+      strategyForm: "v1",
+      optionSequences: "off",
+      traceSignatures: "lean",
+      evidenceMaxGroups: 4,
+      evidenceMaxGamesPerGroup: 16,
+      metricMode: arm.mode,
+      schedule: { crossGeneration: "none", chainGap: 1, selfCross: true },
+      seedPoolsFile: seedPoolsRel,
+      seedClusterFile: seedClusterRel,
+    }
+    const resolved = resolveTournamentConfig(configObj)
+    const schedErrors = seedPoolsScheduleErrors({
+      seedPools: parsedPools.config,
+      config: resolved.config,
+      envs: resolved.envs,
+      batchCountByRound,
+    })
+    if (schedErrors.length > 0) {
+      throw new Error(`seedPoolsScheduleErrors (${arm.dir}):\n${schedErrors.join("\n")}`)
+    }
+
+    const cfgRel = `${outRel}/tournament.json`
+    await writeJson(resolve(GI_ROOT, cfgRel), configObj)
+
+    const statePath = join(armRoot, "state.json")
+    const state = await loadState(statePath, cfgRel)
+    for (const di of [0, 1, 2] as const) {
+      markDone(state, `author|${MODEL_NAME}|${ENV_LABEL}|general|${di}`)
+      for (const dj of [0, 1, 2] as const) {
+        markDone(state, `author|${MODEL_NAME}|${ENV_LABEL}|single|${di}-vs-${dj}`)
+      }
+      markDone(state, `author|${MODEL_NAME}|${ENV_LABEL}|manifest|${di}`)
+    }
+    await saveState(statePath, state)
+  }
+
+  console.log(
+    `OK: prepared 8-round 3-arm experiment at ${OUT_REL} (decks=${DECKS.length}, rounds=${ROUNDS}, batches=${[...batchCountByRound.entries()].map(([r, c]) => `r${r}:${c}`).join(",")}, H_main=${H_MAIN_SEED_COUNT}, H_traj=${H_TRAJ_SEED_COUNT})`,
+  )
+}
+
+function runTournamentSubprocess(
+  cfgRel: string,
+  subcmd: "battle" | "evolve",
+  round: number,
+  extraEnv: Record<string, string>,
+): Promise<{ code: number; outputTail: string }> {
+  return new Promise((res) => {
+    const childEnv: NodeJS.ProcessEnv = { ...process.env, ...extraEnv }
+    delete childEnv.NODE_ENV
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        import.meta.resolve("@gi-tcg/config/preload"),
+        "scripts/ops/model-tournament.ts",
+        cfgRel,
+        subcmd,
+        "--round",
+        String(round),
+      ],
+      { cwd: GI_ROOT, env: childEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+    )
+    let combined = ""
+    child.stdout.on("data", (c) => {
+      const s = String(c)
+      combined += s
+      if (combined.length > 24_000) combined = combined.slice(-16_000)
+      process.stdout.write(s)
+    })
+    child.stderr.on("data", (c) => {
+      const s = String(c)
+      combined += s
+      if (combined.length > 24_000) combined = combined.slice(-16_000)
+      process.stderr.write(s)
+    })
+    child.on("close", (code) => {
+      res({ code: code ?? 1, outputTail: combined.slice(-2000) })
+    })
+  })
+}
+
+async function snapshotRoundSidecars(armRoot: string, round: number): Promise<void> {
+  for (const d of DECKS) {
+    const portDir = join(armRoot, "portfolios", MODEL_NAME, ENV_LABEL, String(d.index))
+    for (const baseName of ["reflect.harness", "reflect.reflection"]) {
+      const src = join(portDir, `${baseName}.json`)
+      const dst = join(portDir, `${baseName}.r${round}.json`)
+      if (!existsSync(dst) && existsSync(src)) {
+        await copyFile(src, dst)
+      }
+    }
+  }
+}
+
+async function cleanupUnacceptedRoundArtifacts(armRoot: string, round: number): Promise<void> {
+  const statePath = join(armRoot, "state.json")
+  const state = existsSync(statePath)
+    ? (JSON.parse(await readFile(statePath, "utf-8")) as { done?: Record<string, boolean> })
+    : null
+  const done = state?.done ?? {}
+
+  for (const d of DECKS) {
+    const evolveKey = `evolve|${MODEL_NAME}|${ENV_LABEL}|${d.index}|r${round}`
+    if (done[evolveKey] === true) continue
+
+    const portDir = join(armRoot, "portfolios", MODEL_NAME, ENV_LABEL, String(d.index))
+    const manifestR = join(portDir, `portfolio.r${round}.json`)
+    if (existsSync(manifestR)) {
+      console.log(`[cleanup] removing unaccepted ${manifestR} and rolling portfolio.json back to r${round - 1}`)
+      await unlink(manifestR)
+    }
+    const planFiles = [
+      join(portDir, "plans", `general.r${round}.json`),
+      ...DECKS.map((s) => join(portDir, "plans", `single.${s.index}.r${round}.json`)),
+    ]
+    for (const pf of planFiles) {
+      if (existsSync(pf)) await unlink(pf)
+    }
+    const prevManifest = join(portDir, `portfolio.r${round - 1}.json`)
+    if (existsSync(prevManifest)) {
+      await copyFile(prevManifest, join(portDir, "portfolio.json"))
+    }
+  }
+}
+
+async function isRoundEvolveDone(armRoot: string, round: number): Promise<boolean> {
+  const statePath = join(armRoot, "state.json")
+  if (!existsSync(statePath)) return false
+  const state = JSON.parse(await readFile(statePath, "utf-8")) as { done?: Record<string, boolean> }
+  const done = state.done ?? {}
+  return DECKS.every((d) => done[`evolve|${MODEL_NAME}|${ENV_LABEL}|${d.index}|r${round}`] === true)
+}
+
+async function cmdRunArm(armDir: string): Promise<void> {
+  const arm = ARMS.find((a) => a.dir === armDir)
+  if (!arm) {
+    throw new Error(`unknown arm "${armDir}"; expected one of ${ARMS.map((a) => a.dir).join(", ")}`)
+  }
+  const extraEnv = loadDeepSeekKeyFromDotEnv()
+  if (!process.env.DEEPSEEK_API_KEY && !extraEnv.DEEPSEEK_API_KEY) {
+    throw new Error("DEEPSEEK_API_KEY missing in process env and .env")
+  }
+  const cfgRel = `${OUT_REL}/${arm.dir}/tournament.json`
+  const armRoot = resolve(GI_ROOT, OUT_REL, arm.dir)
+  const logPath = join(armRoot, "driver-log.jsonl")
+
+  for (let r = 0; r < ROUNDS; r++) {
+    const tBattle = Date.now()
+    console.log(`[${arm.dir}] === Round ${r} battle ===`)
+    const bRes = await runTournamentSubprocess(cfgRel, "battle", r, extraEnv)
+    await appendFile(
+      logPath,
+      `${JSON.stringify({ ts: new Date().toISOString(), arm: arm.dir, step: "battle", round: r, code: bRes.code, wallMs: Date.now() - tBattle })}\n`,
+    )
+    if (bRes.code !== 0) {
+      throw new Error(`[${arm.dir}] battle --round ${r} failed (code=${bRes.code}):\n${bRes.outputTail}`)
+    }
+
+    const evolveRound = r + 1
+    if (await isRoundEvolveDone(armRoot, evolveRound)) {
+      await snapshotRoundSidecars(armRoot, evolveRound)
+      console.log(`[${arm.dir}] === Round ${evolveRound} evolve already done, skipping ===`)
+      continue
+    }
+    let evolveOk = false
+    let attemptsUsed = 0
+    const maxDriverAttempts = 5
+    for (let attempt = 1; attempt <= maxDriverAttempts; attempt++) {
+      attemptsUsed = attempt
+      await cleanupUnacceptedRoundArtifacts(armRoot, evolveRound)
+      const tEvolve = Date.now()
+      console.log(`[${arm.dir}] === Round ${evolveRound} evolve (driver attempt ${attempt}/${maxDriverAttempts}) ===`)
+      const eRes = await runTournamentSubprocess(cfgRel, "evolve", evolveRound, extraEnv)
+      await appendFile(
+        logPath,
+        `${JSON.stringify({ ts: new Date().toISOString(), arm: arm.dir, step: "evolve", round: evolveRound, attempt, code: eRes.code, wallMs: Date.now() - tEvolve })}\n`,
+      )
+      if (eRes.code === 0) {
+        evolveOk = true
+        break
+      }
+      console.warn(`[${arm.dir}] evolve --round ${evolveRound} attempt ${attempt} exited ${eRes.code}`)
+    }
+    if (!evolveOk) {
+      throw new Error(`[${arm.dir}] evolve --round ${evolveRound} failed after ${attemptsUsed} driver attempts`)
+    }
+    await snapshotRoundSidecars(armRoot, evolveRound)
+    console.log(`[${arm.dir}] snapshotted r${evolveRound} reflect sidecars cleanly`)
+  }
+  console.log(`OK: [${arm.dir}] completed r0..r${ROUNDS} cleanly`)
+}
+
+function manifestOf(armDir: string, di: 0 | 1 | 2, round: number): string {
+  return resolve(OUT_DIR, armDir, "portfolios", MODEL_NAME, ENV_LABEL, String(di), `portfolio.r${round}.json`)
+}
+
+interface MeasureTask {
+  readonly pairId: string
+  readonly aLabel: string
+  readonly bLabel: string
+  readonly poolTag: "H_main" | "H_traj"
+  readonly roundTag: number | null
+  readonly di: 0 | 1 | 2
+  readonly dj: 0 | 1 | 2
+  readonly seeds: readonly number[]
+  readonly portfolioA: string
+  readonly portfolioB: string
+  readonly oppDeckCode: string
+  readonly cellDir: string
+}
+
+const CROSS_CELLS: readonly { readonly di: 0 | 1 | 2; readonly dj: 0 | 1 | 2; readonly id: string; readonly oppDeckCode: string }[] = [
+  { di: 0, dj: 1, id: "0-vs-1", oppDeckCode: DECKS[1]!.code },
+  { di: 1, dj: 0, id: "1-vs-0", oppDeckCode: DECKS[0]!.code },
+  { di: 0, dj: 2, id: "0-vs-2", oppDeckCode: DECKS[2]!.code },
+  { di: 2, dj: 0, id: "2-vs-0", oppDeckCode: DECKS[0]!.code },
+  { di: 1, dj: 2, id: "1-vs-2", oppDeckCode: DECKS[2]!.code },
+  { di: 2, dj: 1, id: "2-vs-1", oppDeckCode: DECKS[1]!.code },
+]
+
+function runBatchProcess(configPath: string): Promise<void> {
+  return new Promise((res, rej) => {
+    const childEnv: NodeJS.ProcessEnv = { ...process.env }
+    delete childEnv.NODE_ENV
+    const child = spawn(
+      process.execPath,
+      ["--import", import.meta.resolve("@gi-tcg/config/preload"), "src/runtime/plan-oneshot/cli/run-plan-batch.ts", configPath],
+      { cwd: GI_ROOT, env: childEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+    )
+    let stderr = ""
+    child.stderr.on("data", (chunk) => {
+      stderr += String(chunk)
+    })
+    child.on("close", (code) => {
+      if (code === 0) res()
+      else rej(new Error(`run-plan-batch failed (code=${code}) for ${configPath}:\n${stderr.slice(-1500)}`))
+    })
+  })
+}
+
+async function runPoolConcurrent<T>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<void>): Promise<void> {
+  let cursor = 0
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++
+      await fn(items[idx]!)
+    }
+  })
+  await Promise.all(workers)
+}
+
+async function cmdMeasure(): Promise<void> {
+  for (const arm of ARMS) {
+    for (const d of DECKS) {
+      const p = manifestOf(arm.dir, d.index, ROUNDS)
+      if (!existsSync(p)) {
+        throw new Error(`missing frozen r${ROUNDS} manifest: ${p}`)
+      }
+    }
+  }
+
+  const seedPools = JSON.parse(await readFile(join(OUT_DIR, "seed-pools.json"), "utf-8")) as {
+    deriveVersion: number
+    frozenAt: string
+  }
+  const hMainSeeds = range(H_MAIN_SEED_START, H_MAIN_SEED_COUNT)
+  const hTrajSeeds = range(H_TRAJ_SEED_START, H_TRAJ_SEED_COUNT)
+
+  const tasks: MeasureTask[] = []
+  const primarySpecs: readonly {
+    readonly pairId: string
+    readonly aLabel: string
+    readonly bLabel: string
+    readonly armA: string
+    readonly roundA: number
+    readonly armB: string
+    readonly roundB: number
+  }[] = [
+    { pairId: "C_r8__vs__A_r8", aLabel: "Arm C r8", bLabel: "Arm A r8", armA: "arm-c-autonomous", roundA: ROUNDS, armB: "arm-a-outcome", roundB: ROUNDS },
+    { pairId: "C_r8__vs__B_r8", aLabel: "Arm C r8", bLabel: "Arm B r8", armA: "arm-c-autonomous", roundA: ROUNDS, armB: "arm-b-fixed", roundB: ROUNDS },
+    { pairId: "B_r8__vs__A_r8", aLabel: "Arm B r8", bLabel: "Arm A r8", armA: "arm-b-fixed", roundA: ROUNDS, armB: "arm-a-outcome", roundB: ROUNDS },
+    { pairId: "A_r8__vs__r0", aLabel: "Arm A r8", bLabel: "Shared r0", armA: "arm-a-outcome", roundA: ROUNDS, armB: "arm-a-outcome", roundB: 0 },
+    { pairId: "B_r8__vs__r0", aLabel: "Arm B r8", bLabel: "Shared r0", armA: "arm-b-fixed", roundA: ROUNDS, armB: "arm-b-fixed", roundB: 0 },
+    { pairId: "C_r8__vs__r0", aLabel: "Arm C r8", bLabel: "Shared r0", armA: "arm-c-autonomous", roundA: ROUNDS, armB: "arm-c-autonomous", roundB: 0 },
+  ]
+
+  for (const spec of primarySpecs) {
+    for (const c of CROSS_CELLS) {
+      tasks.push({
+        pairId: spec.pairId,
+        aLabel: spec.aLabel,
+        bLabel: spec.bLabel,
+        poolTag: "H_main",
+        roundTag: ROUNDS,
+        di: c.di,
+        dj: c.dj,
+        seeds: hMainSeeds,
+        portfolioA: manifestOf(spec.armA, c.di, spec.roundA),
+        portfolioB: manifestOf(spec.armB, c.dj, spec.roundB),
+        oppDeckCode: c.oppDeckCode,
+        cellDir: join(OUT_DIR, "heldout-measure", "H_main", spec.pairId, c.id),
+      })
+    }
+  }
+
+  for (const arm of ARMS) {
+    for (let r = 1; r <= ROUNDS; r++) {
+      const pairId = `${arm.dir}__r${r}__vs__r0`
+      for (const c of CROSS_CELLS) {
+        tasks.push({
+          pairId,
+          aLabel: `${arm.label} r${r}`,
+          bLabel: "Shared r0",
+          poolTag: "H_traj",
+          roundTag: r,
+          di: c.di,
+          dj: c.dj,
+          seeds: hTrajSeeds,
+          portfolioA: manifestOf(arm.dir, c.di, r),
+          portfolioB: manifestOf(arm.dir, c.dj, 0),
+          oppDeckCode: c.oppDeckCode,
+          cellDir: join(OUT_DIR, "heldout-measure", "H_traj", pairId, c.id),
+        })
+      }
+    }
+  }
+
+  let completed = 0
+  await runPoolConcurrent(tasks, 4, async (task) => {
+    const summaryPath = join(task.cellDir, "summary.json")
+    const expectedGames = task.seeds.length * 2
+    if (existsSync(summaryPath)) {
+      const existing = JSON.parse(await readFile(summaryPath, "utf-8")) as { games?: number }
+      if (existing.games === expectedGames) {
+        completed++
+        return
+      }
+    }
+    await mkdir(task.cellDir, { recursive: true })
+    const cfgPath = join(task.cellDir, "batch.json")
+    await writeJson(cfgPath, {
+      portfolio: task.portfolioA,
+      opponent: { type: "plan", portfolio: task.portfolioB },
+      opponentDeckCode: task.oppDeckCode,
+      games: expectedGames,
+      seedBase: task.seeds[0]!,
+      seeds: task.seeds,
+      seedPool: {
+        poolId: "H1",
+        pool: "heldout",
+        deriveVersion: seedPools.deriveVersion,
+        frozenAt: seedPools.frozenAt,
+      },
+      alternateFirstPlayer: true,
+      seatPairs: true,
+      concurrency: 1,
+      outDir: task.cellDir,
+      gameVersion: GAME_VERSION,
+      traceSignatures: "lean",
+    })
+    await runBatchProcess(cfgPath)
+    completed++
+    if (completed % 12 === 0 || completed === tasks.length) {
+      console.log(`[measure] progress ${completed}/${tasks.length} batches`)
+    }
+  })
+
+  console.log(`OK: heldout measurement complete (${tasks.length} batches)`)
+}
+
+interface SummaryPerGame {
+  seed: number
+  planSide: 0 | 1
+  winner: 0 | 1 | null
+}
+
+async function evalHeldoutPair(pairDir: string, seedKey: string) {
+  const items: Array<{ clusterKey: string; scoreA: number; diff: number }> = []
+  for (const cell of CROSS_CELLS) {
+    const sPath = join(pairDir, cell.id, "summary.json")
+    if (!existsSync(sPath)) continue
+    const summary = JSON.parse(await readFile(sPath, "utf-8")) as { perGame: SummaryPerGame[] }
+    for (const g of summary.perGame) {
+      const sA = metricOutcomeOf(g.winner, g.planSide)
+      const sB = 1 - sA
+      items.push({
+        clusterKey: `${cell.id}:seed:${g.seed}`,
+        scoreA: sA,
+        diff: sA - sB,
+      })
+    }
+  }
+  const meanScoreA = items.length > 0 ? items.reduce((s, x) => s + x.scoreA, 0) / items.length : null
+  const meanDiff = items.length > 0 ? items.reduce((s, x) => s + x.diff, 0) / items.length : null
+  const boot = items.length > 0
+    ? computeClusterBootstrapCi({
+        items,
+        clusterKeyOf: (x) => x.clusterKey,
+        computeEstimate: (sampled) =>
+          sampled.length > 0 ? sampled.reduce((s, x) => s + x.diff, 0) / sampled.length : null,
+        nullValue: 0,
+        alpha: 0.05,
+        replicates: 1000,
+        seed: SEED_BASE,
+        key: seedKey,
+      })
+    : { ci: null, pValue: null }
+  return {
+    games: items.length,
+    clusters: new Set(items.map((x) => x.clusterKey)).size,
+    scoreRateA: meanScoreA,
+    meanDiff,
+    ci95: boot.ci,
+    halfWidth: boot.ci !== null ? (boot.ci.upper - boot.ci.lower) / 2 : null,
+    pValue: boot.pValue,
+  }
+}
+
+interface HarnessRootLike {
+  tokens?: { prompt?: number | null; completion?: number | null; reasoning?: number | null; cached?: number | null }
+  turns?: number
+  terminatedBy?: string
+  counters?: { totalAttempts?: number }
+  responseEvents?: { requests?: number }
+  stats?: HarnessRootLike
+}
+
+async function cmdReport(): Promise<void> {
+  // 1. r0 parity check
+  const r0Parity: Record<string, Record<string, { games: number; wins: number; losses: number; draws: number; winRate: number }>> = {}
+  for (const arm of ARMS) {
+    r0Parity[arm.dir] = {}
+    for (const c of CROSS_CELLS) {
+      const p = join(OUT_DIR, arm.dir, "battles", `${MODEL_NAME}@r0__vs__${MODEL_NAME}@r0`, ENV_LABEL, c.id, "summary.json")
+      if (existsSync(p)) {
+        const s = JSON.parse(await readFile(p, "utf-8")) as { games: number; wins: number; losses: number; draws: number; winRate: number }
+        r0Parity[arm.dir]![c.id] = { games: s.games, wins: s.wins, losses: s.losses, draws: s.draws, winRate: s.winRate }
+      }
+    }
+  }
+
+  // 2. Per-arm per-round budgets & metrics
+  const armBudgets: Array<{
+    armDir: string
+    mode: TournamentMetricMode
+    proposeTokens: number
+    proposeReasoning: number
+    proposeCalls: number
+    reflectTokens: number
+    reflectReasoning: number
+    reflectCalls: number
+    roundMetrics: Array<{
+      round: number
+      measuredTotal: number
+      totalRecords: number
+      avgERank: number | null
+      metricSetIds: string[]
+    }>
+  }> = []
+
+  for (const arm of ARMS) {
+    let proposeTokens = 0
+    let proposeReasoning = 0
+    let proposeCalls = 0
+    let reflectTokens = 0
+    let reflectReasoning = 0
+    let reflectCalls = 0
+    const roundMetrics: Array<{ round: number; measuredTotal: number; totalRecords: number; avgERank: number | null; metricSetIds: string[] }> = []
+
+    for (let r = 1; r <= ROUNDS; r++) {
+      let rMeasured = 0
+      let rTotal = 0
+      const eRanks: number[] = []
+      const setIds: string[] = []
+      for (const d of DECKS) {
+        const portDir = join(OUT_DIR, arm.dir, "portfolios", MODEL_NAME, ENV_LABEL, String(d.index))
+        const hSnap = join(portDir, `reflect.harness.r${r}.json`)
+        const hFallback = r === ROUNDS ? join(portDir, "reflect.harness.json") : hSnap
+        const hPath = existsSync(hSnap) ? hSnap : hFallback
+        if (existsSync(hPath)) {
+          const raw = JSON.parse(await readFile(hPath, "utf-8")) as HarnessRootLike
+          const h = raw.stats ?? raw
+          reflectTokens += (h.tokens?.prompt ?? 0) + (h.tokens?.completion ?? 0)
+          reflectReasoning += h.tokens?.reasoning ?? 0
+          reflectCalls += h.counters?.totalAttempts ?? h.responseEvents?.requests ?? h.turns ?? 0
+        }
+
+        const mDir = join(OUT_DIR, arm.dir, "metrics", MODEL_NAME, ENV_LABEL, String(d.index), `r${r}`)
+        const pPath = join(mDir, "metric-set.json.propose.json")
+        if (existsSync(pPath)) {
+          const ps = JSON.parse(await readFile(pPath, "utf-8")) as PlanMetricProposeSidecar
+          proposeTokens += ps.usage.totalTokens
+          proposeReasoning += ps.usage.reasoningTokens
+          proposeCalls += ps.calls
+        }
+        const repPath = join(mDir, "report", "metric-report.json")
+        if (existsSync(repPath)) {
+          const rep = JSON.parse(await readFile(repPath, "utf-8")) as PlanMetricReportV1
+          rMeasured += rep.coverage.measured
+          rTotal += rep.coverage.measured + rep.coverage.unavailable
+          if (rep.effectiveRank.value !== null) eRanks.push(rep.effectiveRank.value)
+          setIds.push(rep.metricSetId)
+        }
+      }
+      roundMetrics.push({
+        round: r,
+        measuredTotal: rMeasured,
+        totalRecords: rTotal,
+        avgERank: eRanks.length > 0 ? eRanks.reduce((a, b) => a + b, 0) / eRanks.length : null,
+        metricSetIds: setIds,
+      })
+    }
+    armBudgets.push({
+      armDir: arm.dir,
+      mode: arm.mode,
+      proposeTokens,
+      proposeReasoning,
+      proposeCalls,
+      reflectTokens,
+      reflectReasoning,
+      reflectCalls,
+      roundMetrics,
+    })
+  }
+
+  // 3. H_main primary r8 comparisons
+  const hMainSpecs = [
+    { id: "C_r8__vs__A_r8", label: "Arm C r8 vs Arm A r8" },
+    { id: "C_r8__vs__B_r8", label: "Arm C r8 vs Arm B r8" },
+    { id: "B_r8__vs__A_r8", label: "Arm B r8 vs Arm A r8" },
+    { id: "A_r8__vs__r0", label: "Arm A r8 vs Shared r0" },
+    { id: "B_r8__vs__r0", label: "Arm B r8 vs Shared r0" },
+    { id: "C_r8__vs__r0", label: "Arm C r8 vs Shared r0" },
+  ]
+  const hMainResults = []
+  for (const sp of hMainSpecs) {
+    const res = await evalHeldoutPair(join(OUT_DIR, "heldout-measure", "H_main", sp.id), `H_main:${sp.id}`)
+    hMainResults.push({ ...sp, ...res })
+  }
+
+  // 4. H_traj convergence curves (r1..r8 vs r0)
+  const trajRows: Array<{
+    round: number
+    byArm: Record<string, Awaited<ReturnType<typeof evalHeldoutPair>>>
+  }> = []
+  for (let r = 1; r <= ROUNDS; r++) {
+    const byArm: Record<string, Awaited<ReturnType<typeof evalHeldoutPair>>> = {}
+    for (const arm of ARMS) {
+      const pairId = `${arm.dir}__r${r}__vs__r0`
+      byArm[arm.dir] = await evalHeldoutPair(join(OUT_DIR, "heldout-measure", "H_traj", pairId), `H_traj:${pairId}`)
+    }
+    trajRows.push({ round: r, byArm })
+  }
+
+  // 5. Inspect Arm C r1 vs r8 metric sets for evolution
+  const armCSets: Record<string, Array<{ round: number; metricSetId: string; ids: string[] }>> = {}
+  for (const d of DECKS) {
+    armCSets[`d${d.index}`] = []
+    for (let r = 1; r <= ROUNDS; r++) {
+      const p = join(OUT_DIR, "arm-c-autonomous", "metrics", MODEL_NAME, ENV_LABEL, String(d.index), `r${r}`, "metric-set.json")
+      if (existsSync(p)) {
+        const ms = JSON.parse(await readFile(p, "utf-8")) as PlanMetricSetV1
+        const propP = `${p}.propose.json`
+        const prop = existsSync(propP) ? (JSON.parse(await readFile(propP, "utf-8")) as PlanMetricProposeSidecar) : null
+        armCSets[`d${d.index}`]!.push({
+          round: r,
+          metricSetId: prop?.metricSetId ?? "-",
+          ids: ms.metrics.map((m) => m.id),
+        })
+      }
+    }
+  }
+
+  const summaryJson = {
+    outRel: OUT_REL,
+    model: MODEL_NAME,
+    gameVersion: GAME_VERSION,
+    rounds: ROUNDS,
+    decks: DECKS,
+    r0Parity,
+    armBudgets,
+    hMainResults,
+    trajRows,
+    armCSets,
+  }
+  await writeJson(join(OUT_DIR, "formal-r8-summary.json"), summaryJson)
+
+  const fmtPct = (v: number | null) => (v === null ? "n/a" : `${(v * 100).toFixed(1)}%`)
+  const fmtDiff = (v: number | null) => (v === null ? "n/a" : `${v >= 0 ? "+" : ""}${v.toFixed(3)}`)
+  const fmtCi = (ci: { lower: number; upper: number } | null) => (ci === null ? "n/a" : `[${ci.lower.toFixed(3)}, ${ci.upper.toFixed(3)}]`)
+
+  const md: string[] = [
+    `# 8 轮自主中间指标三参照臂对比实验报告（\`${MODEL_NAME}\`, \`${GAME_VERSION}\`, ${DECKS.length} 卡组）`,
+    "",
+    "## 1. H_main 末代（r8）主要对照结果（同 seed 双座位对称配对，每对 384 局 / 192 clusters）",
+    "",
+    "| 对位 (A vs B) | 局数 / 簇数 | A 得分率 | 平均分差 Δ(A-B) | 95% `seedCluster` CI | 半宽 ± | 双侧 p |",
+    "| --- | :---: | :---: | :---: | --- | :---: | :---: |",
+    ...hMainResults.map(
+      (r) =>
+        `| **${r.label}** | ${r.games} / ${r.clusters} | ${fmtPct(r.scoreRateA)} | ${fmtDiff(r.meanDiff)} | ${fmtCi(r.ci95)} | ${r.halfWidth === null ? "n/a" : `±${r.halfWidth.toFixed(3)}`} | ${r.pValue === null ? "n/a" : r.pValue.toFixed(3)} |`,
+    ),
+    "",
+    "## 2. H_traj 代际饱和曲线（r1..r8 对共享 r0，每点 96 局 / 48 clusters）",
+    "",
+    "| 代次 | Arm A (`outcome`) 胜率 / Δ | Arm B (`fixed`) 胜率 / Δ | Arm C (`autonomous`) 胜率 / Δ |",
+    "| :---: | --- | --- | --- |",
+    ...trajRows.map((row) => {
+      const cell = (dir: string) => {
+        const x = row.byArm[dir]!
+        return `${fmtPct(x.scoreRateA)} (${fmtDiff(x.meanDiff)}, p=${x.pValue === null ? "n/a" : x.pValue.toFixed(2)})`
+      }
+      return `| r${row.round} | ${cell("arm-a-outcome")} | ${cell("arm-b-fixed")} | ${cell("arm-c-autonomous")} |`
+    }),
+    "",
+    "## 3. 过程指标覆盖率与总 LLM Token 预算（r1..r8 累计）",
+    "",
+    "| 臂 | `metric-propose` calls / tokens (reasoning) | `reflect` calls / tokens (reasoning) | 合计 tokens | 指标覆盖 (measured/total) | 平均 eRank |",
+    "| --- | --- | --- | ---: | :---: | :---: |",
+    ...armBudgets.map((b) => {
+      const mSum = b.roundMetrics.reduce((s, x) => s + x.measuredTotal, 0)
+      const tSum = b.roundMetrics.reduce((s, x) => s + x.totalRecords, 0)
+      const eVals = b.roundMetrics.map((x) => x.avgERank).filter((v): v is number => v !== null)
+      const eAvg = eVals.length > 0 ? (eVals.reduce((x, y) => x + y, 0) / eVals.length).toFixed(2) : "n/a"
+      const cov = tSum > 0 ? `${mSum}/${tSum} (${((mSum / tSum) * 100).toFixed(1)}%)` : "0/0"
+      return `| ${b.armDir} | ${b.proposeCalls}c / ${b.proposeTokens} (r=${b.proposeReasoning}) | ${b.reflectCalls}c / ${b.reflectTokens} (r=${b.reflectReasoning}) | ${b.proposeTokens + b.reflectTokens} | ${cov} | ${eAvg} |`
+    }),
+  ]
+
+  await writeFile(join(OUT_DIR, "formal-r8-summary.md"), `${md.join("\n")}\n`, "utf-8")
+  console.log(`OK: wrote ${join(OUT_REL, "formal-r8-summary.md")} and formal-r8-summary.json`)
+}
+
+const cmd = process.argv[2]
+if (cmd === "prepare") await cmdPrepare()
+else if (cmd === "run-arm") {
+  const armArg = process.argv[3]
+  if (!armArg) throw new Error("usage: run-arm <arm-a-outcome|arm-b-fixed|arm-c-autonomous>")
+  await cmdRunArm(armArg)
+} else if (cmd === "measure") await cmdMeasure()
+else if (cmd === "report") await cmdReport()
+else {
+  console.error("usage: metric-formal-deepseek-r8-20261201.ts <prepare|run-arm|measure|report>")
+  process.exit(1)
+}

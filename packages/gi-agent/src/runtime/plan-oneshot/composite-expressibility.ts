@@ -115,6 +115,7 @@ const HANDLED_TOP_LEVEL = new Set([
   "budget",
   "values",
   "roles",
+  "intents",
 ])
 
 /** rule 对象上可以由 patch 协议读写的键（when/then/reason 可写；priority 不可改但允许相同） */
@@ -122,6 +123,30 @@ const RULE_WRITABLE_KEYS = new Set(["when", "then", "reason"])
 
 /** rule 对象上允许出现的键（sets/setsTurn 单列为阻塞项） */
 const RULE_KNOWN_KEYS = new Set(["priority", "when", "then", "reason", "sets", "setsTurn"])
+
+/** GamePlanV2 intent 对象上可由 revise_intent 读写的元信息键 */
+const INTENT_META_KEYS = [
+  "kind",
+  "label",
+  "entry_when",
+  "entry_priority",
+  "horizon",
+  "success_when",
+  "fail_when",
+  "interrupt_when",
+] as const
+
+/** intent 对象上允许出现的全部键 */
+const INTENT_KNOWN_KEYS = new Set<string>([
+  "id",
+  ...INTENT_META_KEYS,
+  "rules",
+  "next",
+  "script",
+])
+
+/** revise_edge 可写键与不可删除/改写键 */
+const EDGE_KNOWN_KEYS = new Set(["to", "priority", "condition", "reason"])
 
 /** opening 的三节（与 plan-patch 的封闭集合同源） */
 const OPENING_SECTIONS = ["chooseActive", "mulligan", "reroll"] as const
@@ -156,6 +181,7 @@ function blockerOf(
 function insertedPriorityOf(
   chain: readonly number[],
   target: number,
+  beforePrefix: string,
 ): { ok: true; derived: number; position: "start" | "end" | { before: string } } | { ok: false; derived: number | null } {
   const sorted = [...chain].sort((a, b) => a - b)
   if (sorted.length === 0) {
@@ -179,7 +205,7 @@ function insertedPriorityOf(
   if (next === undefined || prev === undefined) return { ok: false, derived: null }
   const derived = (prev + next) / 2
   return derived === target
-    ? { ok: true, derived, position: { before: `global:${next}` } }
+    ? { ok: true, derived, position: { before: `${beforePrefix}${next}` } }
     : { ok: false, derived }
 }
 
@@ -187,16 +213,18 @@ function insertedPriorityOf(
 function scheduleAddsOf(
   initialChain: readonly number[],
   added: readonly Record<string, unknown>[],
+  opts: { refPrefix: string; intentRef?: string },
 ): { ok: true; ops: PlanPatchOp[] } | { ok: false; failedAt: number | null; derived: number | null } {
   const chain = [...initialChain]
   const ops: PlanPatchOp[] = []
   for (const rule of added) {
     const priority = rule.priority as number
-    const inserted = insertedPriorityOf(chain, priority)
+    const inserted = insertedPriorityOf(chain, priority, opts.refPrefix)
     if (!inserted.ok) return { ok: false, failedAt: priority, derived: inserted.derived }
     ops.push({
       op: "add",
       scope: "global",
+      ...(opts.intentRef !== undefined ? { intentRef: opts.intentRef } : {}),
       position: inserted.position,
       ...(rule.when !== undefined ? { when: rule.when as never } : {}),
       then: rule.then as never,
@@ -205,6 +233,351 @@ function scheduleAddsOf(
     chain.push(priority)
   }
   return { ok: true, ops }
+}
+
+/** 对一条规则链（顶层 `rules` 或意图局部 `intents[i].rules`）做差分并派生 patch ops。 */
+function diffRuleChain(
+  baseRulesRaw: unknown,
+  candRulesRaw: unknown,
+  opts: { refPrefix: string; pathPrefix: string; intentRef?: string },
+  ops: PlanPatchOp[],
+  blockers: CompositeExpressibilityBlocker[],
+): void {
+  const baseRules = Array.isArray(baseRulesRaw) ? (baseRulesRaw as unknown[]) : null
+  const candRules = Array.isArray(candRulesRaw) ? (candRulesRaw as unknown[]) : null
+  if (baseRules === null || candRules === null) {
+    blockers.push(blockerOf("rules-malformed", opts.pathPrefix, `both base and candidate must carry a ${opts.pathPrefix} array`))
+    return
+  }
+  const reviseOps: PlanPatchOp[] = []
+  const baseByPriority = new Map<number, Record<string, unknown>>()
+  const candByPriority = new Map<number, Record<string, unknown>>()
+  let malformed = false
+  for (const [index, rule] of baseRules.entries()) {
+    if (!isRecord(rule) || typeof rule.priority !== "number" || !Number.isFinite(rule.priority)) {
+      blockers.push(blockerOf("rules-malformed", `${opts.pathPrefix}[${index}]`, "base rule is malformed or has no numeric priority"))
+      malformed = true
+      continue
+    }
+    if (baseByPriority.has(rule.priority)) {
+      blockers.push(blockerOf("rules-malformed", `${opts.pathPrefix}[${index}]`, `duplicate base rule priority ${rule.priority}`))
+      malformed = true
+      continue
+    }
+    baseByPriority.set(rule.priority, rule)
+  }
+  for (const [index, rule] of candRules.entries()) {
+    if (!isRecord(rule) || typeof rule.priority !== "number" || !Number.isFinite(rule.priority)) {
+      blockers.push(blockerOf("rules-malformed", `${opts.pathPrefix}[${index}]`, "candidate rule is malformed or has no numeric priority"))
+      malformed = true
+      continue
+    }
+    if (candByPriority.has(rule.priority)) {
+      blockers.push(blockerOf("rules-malformed", `${opts.pathPrefix}[${index}]`, `duplicate candidate rule priority ${rule.priority}`))
+      malformed = true
+      continue
+    }
+    candByPriority.set(rule.priority, rule)
+  }
+  if (malformed) return
+
+  const keptBase = baseRules.filter((rule): rule is Record<string, unknown> =>
+    isRecord(rule) && typeof rule.priority === "number" && candByPriority.has(rule.priority))
+  const added = candRules.filter((rule): rule is Record<string, unknown> =>
+    isRecord(rule) && typeof rule.priority === "number" && !baseByPriority.has(rule.priority))
+
+  const expectedOrder = [...keptBase, ...added].map((rule) => rule.priority as number)
+  const actualOrder = candRules.map((rule) => (isRecord(rule) ? rule.priority : undefined))
+  if (!sameJson(expectedOrder, actualOrder)) {
+    blockers.push(blockerOf(
+      "rule-array-order",
+      opts.pathPrefix,
+      `candidate rule-array order (${actualOrder.join(",")}) cannot be produced by patch ops: kept rules keep the base order and added rules are appended (expected ${expectedOrder.join(",")}); a plan whose new rules are interleaved needs a full draft (not allowed under composite_rewrite)`,
+    ))
+  }
+
+  for (const rule of keptBase) {
+    const priority = rule.priority as number
+    const cand = candByPriority.get(priority)!
+    const baseKeys = Object.keys(rule)
+    const candKeys = Object.keys(cand)
+    const addedKeys = candKeys.filter((key) => !baseKeys.includes(key))
+    const removedKeys = baseKeys.filter((key) => !candKeys.includes(key))
+    for (const key of addedKeys) {
+      if (key === "sets" || key === "setsTurn") {
+        blockers.push(blockerOf("sets-writer", `${opts.pathPrefix}[${priority}].${key}`, `flag writer "${key}" cannot be expressed by a patch op (only when / then / reason are writable); the committed package can never reach the candidate planId`))
+      } else if (!RULE_WRITABLE_KEYS.has(key)) {
+        blockers.push(blockerOf("rule-key-added", `${opts.pathPrefix}[${priority}].${key}`, `rule key "${key}" is not writable by revise/add`))
+      }
+    }
+    for (const key of removedKeys) {
+      if (key === "sets" || key === "setsTurn") {
+        blockers.push(blockerOf("sets-writer", `${opts.pathPrefix}[${priority}].${key}`, `flag writer "${key}" cannot be removed by a patch op (no key deletion)`))
+      } else if (key !== "priority") {
+        blockers.push(blockerOf("rule-key-removed", `${opts.pathPrefix}[${priority}].${key}`, `rule key "${key}" exists in base but not in the candidate; patch ops cannot delete keys`))
+      }
+    }
+    for (const key of candKeys) {
+      if (!RULE_KNOWN_KEYS.has(key)) {
+        blockers.push(blockerOf("rule-key-added", `${opts.pathPrefix}[${priority}].${key}`, `unknown rule key "${key}" (not writable by patch ops)`))
+      }
+    }
+    if (rule.sets !== undefined && cand.sets !== undefined && !sameJson(rule.sets, cand.sets)) {
+      blockers.push(blockerOf("sets-writer", `${opts.pathPrefix}[${priority}].sets`, "sets differs and cannot be written or deleted by a patch op"))
+    }
+    if (rule.setsTurn !== undefined && cand.setsTurn !== undefined && !sameJson(rule.setsTurn, cand.setsTurn)) {
+      blockers.push(blockerOf("sets-writer", `${opts.pathPrefix}[${priority}].setsTurn`, "setsTurn differs and cannot be written or deleted by a patch op"))
+    }
+    if (!("then" in cand)) {
+      blockers.push(blockerOf("rule-key-removed", `${opts.pathPrefix}[${priority}].then`, "a rule without then is not expressible"))
+    }
+    if (typeof cand.reason !== "string" || cand.reason.length === 0) {
+      blockers.push(blockerOf("rule-key-removed", `${opts.pathPrefix}[${priority}].reason`, "the candidate rule has no non-empty reason; revise always writes the op reason into rule.reason"))
+    }
+    if (cand.when === undefined && rule.when !== undefined) {
+      blockers.push(blockerOf("rule-key-removed", `${opts.pathPrefix}[${priority}].when`, "the candidate drops when; patch ops cannot delete it (setting [] is a different value)"))
+    }
+    if (!sameJson(rule.when, cand.when) || !sameJson(rule.then, cand.then) || rule.reason !== cand.reason) {
+      reviseOps.push({
+        op: "revise",
+        ruleRef: `${opts.refPrefix}${priority}`,
+        ...(cand.when !== undefined ? { when: cand.when as never } : {}),
+        then: cand.then as never,
+        reason: cand.reason as string,
+      })
+    }
+  }
+
+  for (const rule of added) {
+    const priority = rule.priority as number
+    for (const key of Object.keys(rule)) {
+      if (key === "sets" || key === "setsTurn") {
+        blockers.push(blockerOf("sets-writer", `${opts.pathPrefix}[${priority}].${key}`, `flag writer "${key}" cannot be written by an add op`))
+      } else if (key !== "priority" && !RULE_WRITABLE_KEYS.has(key)) {
+        blockers.push(blockerOf("rule-key-added", `${opts.pathPrefix}[${priority}].${key}`, `rule key "${key}" is not writable by add`))
+      }
+    }
+    if (!("then" in rule)) {
+      blockers.push(blockerOf("rule-key-removed", `${opts.pathPrefix}[${priority}].then`, "an added rule without then is not expressible"))
+    }
+    if (typeof rule.reason !== "string" || rule.reason.length === 0) {
+      blockers.push(blockerOf("rule-key-removed", `${opts.pathPrefix}[${priority}].reason`, "an added rule must carry a non-empty reason (the op reason becomes rule.reason)"))
+    }
+  }
+
+  const removedPriorities = [...baseByPriority.keys()].filter((priority) => !candByPriority.has(priority))
+  const removeOps: PlanPatchOp[] = removedPriorities.map((priority) => ({
+    op: "remove",
+    ruleRef: `${opts.refPrefix}${priority}`,
+    reason: `remove ${opts.refPrefix}${priority} to reproduce the tested package`,
+  }))
+  const keptChain = keptBase.map((rule) => rule.priority as number)
+  const allBaseChain = [...baseByPriority.keys()]
+
+  const addOpts = { refPrefix: opts.refPrefix, ...(opts.intentRef !== undefined ? { intentRef: opts.intentRef } : {}) }
+  const removeFirst = scheduleAddsOf(keptChain, added, addOpts)
+  const addFirst = scheduleAddsOf(allBaseChain, added, addOpts)
+  if (removeFirst.ok) {
+    ops.push(...reviseOps, ...removeOps, ...removeFirst.ops)
+  } else if (addFirst.ok) {
+    ops.push(...reviseOps, ...addFirst.ops, ...removeOps)
+  } else {
+    const failed = removeFirst.failedAt ?? addFirst.failedAt
+    const derived = removeFirst.derived ?? addFirst.derived
+    blockers.push(blockerOf(
+      "priority-not-derivable",
+      `${opts.pathPrefix}[${failed ?? "?"}].priority`,
+      `add cannot derive priority ${String(failed)} under either execution order (remove-first chain ${keptChain.join(",")}; add-first chain ${allBaseChain.join(",")}; derived ${derived === null || derived === undefined ? "no midpoint" : String(derived)}); a candidate with custom priority numbering is not atomic-expressible`,
+    ))
+  }
+}
+
+/** 对 GamePlanV2 的 `intents` 数组做差分并派生意图层 patch ops。 */
+function diffIntents(
+  b: Record<string, unknown>,
+  c: Record<string, unknown>,
+  ops: PlanPatchOp[],
+  blockers: CompositeExpressibilityBlocker[],
+): void {
+  if (sameJson(b.intents, c.intents)) return
+  if (b.version !== "GamePlanV2" || c.version !== "GamePlanV2") {
+    blockers.push(blockerOf("field-not-expressible", "intents", "intent ops require both base and candidate to be GamePlanV2"))
+    return
+  }
+  const baseIntentsRaw = Array.isArray(b.intents) ? (b.intents as unknown[]) : null
+  const candIntentsRaw = Array.isArray(c.intents) ? (c.intents as unknown[]) : null
+  if (baseIntentsRaw === null || candIntentsRaw === null) {
+    blockers.push(blockerOf("field-not-expressible", "intents", "both base and candidate GamePlanV2 plans must carry an intents array"))
+    return
+  }
+  const baseById = new Map<string, Record<string, unknown>>()
+  const candById = new Map<string, Record<string, unknown>>()
+  let malformed = false
+  for (const [index, entry] of baseIntentsRaw.entries()) {
+    if (!isRecord(entry) || typeof entry.id !== "string" || entry.id.length === 0) {
+      blockers.push(blockerOf("field-not-expressible", `intents[${index}]`, "base intent is malformed or lacks a non-empty string id"))
+      malformed = true
+      continue
+    }
+    if (baseById.has(entry.id)) {
+      blockers.push(blockerOf("field-not-expressible", `intents[${index}]`, `duplicate base intent id "${entry.id}"`))
+      malformed = true
+      continue
+    }
+    baseById.set(entry.id, entry)
+  }
+  for (const [index, entry] of candIntentsRaw.entries()) {
+    if (!isRecord(entry) || typeof entry.id !== "string" || entry.id.length === 0) {
+      blockers.push(blockerOf("field-not-expressible", `intents[${index}]`, "candidate intent is malformed or lacks a non-empty string id"))
+      malformed = true
+      continue
+    }
+    if (candById.has(entry.id)) {
+      blockers.push(blockerOf("field-not-expressible", `intents[${index}]`, `duplicate candidate intent id "${entry.id}"`))
+      malformed = true
+      continue
+    }
+    candById.set(entry.id, entry)
+  }
+  if (malformed) return
+
+  const keptBase = baseIntentsRaw.filter((entry): entry is Record<string, unknown> =>
+    isRecord(entry) && typeof entry.id === "string" && candById.has(entry.id))
+  const removedIds = [...baseById.keys()].filter((id) => !candById.has(id))
+  const removedIdSet = new Set(removedIds)
+  const addedIntents = candIntentsRaw.filter((entry): entry is Record<string, unknown> =>
+    isRecord(entry) && typeof entry.id === "string" && !baseById.has(entry.id))
+
+  const expectedOrder = [...keptBase.map((i) => i.id as string), ...addedIntents.map((i) => i.id as string)]
+  const actualOrder = candIntentsRaw.map((i) => (isRecord(i) ? i.id : undefined))
+  if (!sameJson(expectedOrder, actualOrder)) {
+    blockers.push(blockerOf(
+      "field-not-expressible",
+      "intents",
+      `candidate intent array order (${actualOrder.join(",")}) cannot be produced by remove_intent + add_intent(end) (expected ${expectedOrder.join(",")})`,
+    ))
+  }
+
+  const keptOps: PlanPatchOp[] = []
+  for (const baseIntent of keptBase) {
+    const id = baseIntent.id as string
+    const candIntent = candById.get(id)!
+    if (sameJson(baseIntent, candIntent)) continue
+
+    for (const key of new Set([...Object.keys(baseIntent), ...Object.keys(candIntent)])) {
+      if (!INTENT_KNOWN_KEYS.has(key) && !sameJson(baseIntent[key], candIntent[key])) {
+        blockers.push(blockerOf("field-not-expressible", `intents[${id}].${key}`, `intent key "${key}" is not supported by intent patch ops`))
+      }
+    }
+
+    // 1. Metadata diff via revise_intent
+    const metaPatch: Record<string, unknown> = {}
+    let metaChanged = false
+    for (const key of INTENT_META_KEYS) {
+      if (sameJson(baseIntent[key], candIntent[key])) continue
+      if (key === "entry_priority" && candIntent[key] === undefined) {
+        blockers.push(blockerOf("field-not-expressible", `intents[${id}].entry_priority`, "entry_priority is required and cannot be deleted"))
+        continue
+      }
+      metaPatch[key] = candIntent[key] === undefined ? null : candIntent[key]
+      metaChanged = true
+    }
+    if (metaChanged) {
+      keptOps.push({
+        op: "revise_intent",
+        intentRef: id,
+        ...(metaPatch as Record<string, never>),
+        reason: `revise intent ${id} metadata for the tested package`,
+      })
+    }
+
+    // 2. Script diff via revise_script
+    if (!sameJson(baseIntent.script, candIntent.script)) {
+      keptOps.push({
+        op: "revise_script",
+        intentRef: id,
+        script: (candIntent.script === undefined ? null : candIntent.script) as never,
+        reason: `revise intent ${id} script for the tested package`,
+      })
+    }
+
+    // 3. Intent-local rules diff
+    if (!sameJson(baseIntent.rules, candIntent.rules)) {
+      diffRuleChain(
+        baseIntent.rules,
+        candIntent.rules,
+        { refPrefix: `intent:${id}:global:`, pathPrefix: `intents[${id}].rules`, intentRef: id },
+        keptOps,
+        blockers,
+      )
+    }
+
+    // 4. Outgoing next edges diff (accounting for edges dropped by remove_intent(inEdges:"remove"))
+    const baseNextEffective = Array.isArray(baseIntent.next)
+      ? baseIntent.next.filter((e) => !isRecord(e) || typeof e.to !== "string" || !removedIdSet.has(e.to))
+      : baseIntent.next
+    if (!sameJson(baseNextEffective, candIntent.next)) {
+      if (!Array.isArray(baseNextEffective) || !Array.isArray(candIntent.next) || baseNextEffective.length !== candIntent.next.length) {
+        blockers.push(blockerOf(
+          "field-not-expressible",
+          `intents[${id}].next`,
+          "adding or removing edges on a kept intent is not expressible via patch ops; replace the intent with a new id instead",
+        ))
+      } else {
+        for (let idx = 0; idx < baseNextEffective.length; idx++) {
+          const be = baseNextEffective[idx]
+          const ce = candIntent.next[idx]
+          if (sameJson(be, ce)) continue
+          if (!isRecord(be) || !isRecord(ce) || typeof be.to !== "string" || typeof be.priority !== "number"
+            || typeof ce.to !== "string" || typeof ce.priority !== "number") {
+            blockers.push(blockerOf("field-not-expressible", `intents[${id}].next[${idx}]`, "malformed edge entry is not expressible"))
+            continue
+          }
+          let edgeOk = true
+          for (const key of new Set([...Object.keys(be), ...Object.keys(ce)])) {
+            if (!EDGE_KNOWN_KEYS.has(key) && !sameJson(be[key], ce[key])) {
+              blockers.push(blockerOf("field-not-expressible", `intents[${id}].next[${idx}].${key}`, `edge key "${key}" is not writable by revise_edge`))
+              edgeOk = false
+            }
+          }
+          if (!sameJson(be.reason, ce.reason)) {
+            blockers.push(blockerOf("field-not-expressible", `intents[${id}].next[${idx}].reason`, "revise_edge cannot modify edge.reason; replace the intent with a new id instead"))
+            edgeOk = false
+          }
+          if (be.condition !== undefined && ce.condition === undefined) {
+            blockers.push(blockerOf("field-not-expressible", `intents[${id}].next[${idx}].condition`, "revise_edge cannot delete edge.condition; replace the intent with a new id instead"))
+            edgeOk = false
+          }
+          if (!edgeOk) continue
+          if (be.to === ce.to && be.priority === ce.priority && sameJson(be.condition, ce.condition)) continue
+          keptOps.push({
+            op: "revise_edge",
+            from: id,
+            edge: { to: be.to, priority: be.priority },
+            ...(ce.to !== be.to ? { to: ce.to } : {}),
+            ...(ce.priority !== be.priority ? { priority: ce.priority } : {}),
+            ...(!sameJson(be.condition, ce.condition) && ce.condition !== undefined ? { condition: ce.condition as never } : {}),
+            reason: `revise edge ${id} -> ${ce.to} for the tested package`,
+          })
+        }
+      }
+    }
+  }
+
+  const removeIntentOps: PlanPatchOp[] = removedIds.map((id) => ({
+    op: "remove_intent",
+    intentRef: id,
+    inEdges: "remove",
+    reason: `remove intent ${id} to reproduce the tested package`,
+  }))
+  const addIntentOps: PlanPatchOp[] = addedIntents.map((intent) => ({
+    op: "add_intent",
+    position: "end",
+    intent: structuredClone(intent) as never,
+    reason: `add intent ${String(intent.id)} to reproduce the tested package`,
+  }))
+
+  ops.push(...keptOps, ...removeIntentOps, ...addIntentOps)
 }
 
 /**
@@ -220,18 +593,14 @@ export function compositeExpressibilityOf(
 ): CompositeExpressibility {
   const blockers: CompositeExpressibilityBlocker[] = []
   const ops: PlanPatchOp[] = []
-  const reviseOps: PlanPatchOp[] = []
   let predictions: GamePlanV1["predictions"] | undefined
 
   const b = base as unknown as Record<string, unknown>
   const c = candidate as unknown as Record<string, unknown>
 
-  // ── 版本判别键：V1/V2 不能互转（patch 的意图层只对 V2 成立，本函数只派生 V1 内容 op）──
+  // ── 版本判别键：V1/V2 不能互转 ──
   if (!sameJson(b.version, c.version)) {
     blockers.push(blockerOf("field-not-expressible", "version", `version ${String(b.version)} → ${String(c.version)} cannot be expressed by patch ops; keep the same plan version`))
-  }
-  if (c.intents !== undefined || b.intents !== undefined) {
-    blockers.push(blockerOf("field-not-expressible", "intents", "intent-layer trees (GamePlanV2) are not covered by this composite derivation; keep a V1 tree or derive the intent ops separately"))
   }
 
   // ── 其余顶层键：只允许本模块显式处理的键有差异 ──
@@ -239,161 +608,15 @@ export function compositeExpressibilityOf(
     if (CONTENT_ADDRESSING_EXCLUDED.has(key)) continue
     if (HANDLED_TOP_LEVEL.has(key)) continue
     if (!sameJson(b[key], c[key])) {
-      blockers.push(blockerOf("field-not-expressible", key, `top-level field "${key}" differs and has no patch op in this derivation (supported: rules / opening / predictions / fallback / budget / values / roles)`))
+      blockers.push(blockerOf("field-not-expressible", key, `top-level field "${key}" differs and has no patch op in this derivation (supported: rules / opening / predictions / fallback / budget / values / roles / intents)`))
     }
   }
 
   // ── rules ──
-  const baseRules = Array.isArray(b.rules) ? (b.rules as unknown[]) : null
-  const candRules = Array.isArray(c.rules) ? (c.rules as unknown[]) : null
-  if (baseRules === null || candRules === null) {
-    blockers.push(blockerOf("rules-malformed", "rules", "both base and candidate must carry a rules array"))
-  } else {
-    const baseByPriority = new Map<number, Record<string, unknown>>()
-    const candByPriority = new Map<number, Record<string, unknown>>()
-    for (const [index, rule] of baseRules.entries()) {
-      if (!isRecord(rule) || typeof rule.priority !== "number" || !Number.isFinite(rule.priority)) {
-        blockers.push(blockerOf("rules-malformed", `rules[${index}]`, "base rule is malformed or has no numeric priority"))
-        continue
-      }
-      if (baseByPriority.has(rule.priority)) {
-        blockers.push(blockerOf("rules-malformed", `rules[${index}]`, `duplicate base rule priority ${rule.priority}`))
-        continue
-      }
-      baseByPriority.set(rule.priority, rule)
-    }
-    for (const [index, rule] of candRules.entries()) {
-      if (!isRecord(rule) || typeof rule.priority !== "number" || !Number.isFinite(rule.priority)) {
-        blockers.push(blockerOf("rules-malformed", `rules[${index}]`, "candidate rule is malformed or has no numeric priority"))
-        continue
-      }
-      if (candByPriority.has(rule.priority)) {
-        blockers.push(blockerOf("rules-malformed", `rules[${index}]`, `duplicate candidate rule priority ${rule.priority}`))
-        continue
-      }
-      candByPriority.set(rule.priority, rule)
-    }
+  diffRuleChain(b.rules, c.rules, { refPrefix: "global:", pathPrefix: "rules" }, ops, blockers)
 
-    if (blockers.every((x) => x.code !== "rules-malformed")) {
-      const keptBase = baseRules.filter((rule): rule is Record<string, unknown> =>
-        isRecord(rule) && typeof rule.priority === "number" && candByPriority.has(rule.priority))
-      const added = candRules.filter((rule): rule is Record<string, unknown> =>
-        isRecord(rule) && typeof rule.priority === "number" && !baseByPriority.has(rule.priority))
-
-      // 数组顺序：kept（按 base 序）+ added（按 candidate 序）必须等于候选数组序
-      const expectedOrder = [...keptBase, ...added].map((rule) => rule.priority as number)
-      const actualOrder = candRules.map((rule) => (isRecord(rule) ? rule.priority : undefined))
-      if (!sameJson(expectedOrder, actualOrder)) {
-        blockers.push(blockerOf(
-          "rule-array-order",
-          "rules",
-          `candidate rule-array order (${actualOrder.join(",")}) cannot be produced by patch ops: kept rules keep the base order and added rules are appended (expected ${expectedOrder.join(",")}); a plan whose new rules are interleaved needs a full draft (not allowed under composite_rewrite)`,
-        ))
-      }
-
-      for (const rule of keptBase) {
-        const priority = rule.priority as number
-        const cand = candByPriority.get(priority)!
-        const baseKeys = Object.keys(rule)
-        const candKeys = Object.keys(cand)
-        const addedKeys = candKeys.filter((key) => !baseKeys.includes(key))
-        const removedKeys = baseKeys.filter((key) => !candKeys.includes(key))
-        for (const key of addedKeys) {
-          if (key === "sets" || key === "setsTurn") {
-            blockers.push(blockerOf("sets-writer", `rules[${priority}].${key}`, `flag writer "${key}" cannot be expressed by a patch op (only when / then / reason are writable); the committed package can never reach the candidate planId`))
-          } else if (!RULE_WRITABLE_KEYS.has(key)) {
-            blockers.push(blockerOf("rule-key-added", `rules[${priority}].${key}`, `rule key "${key}" is not writable by revise/add`))
-          }
-        }
-        for (const key of removedKeys) {
-          if (key === "sets" || key === "setsTurn") {
-            blockers.push(blockerOf("sets-writer", `rules[${priority}].${key}`, `flag writer "${key}" cannot be removed by a patch op (no key deletion)`))
-          } else if (key !== "priority") {
-            blockers.push(blockerOf("rule-key-removed", `rules[${priority}].${key}`, `rule key "${key}" exists in base but not in the candidate; patch ops cannot delete keys`))
-          }
-        }
-        for (const key of candKeys) {
-          if (!RULE_KNOWN_KEYS.has(key)) {
-            blockers.push(blockerOf("rule-key-added", `rules[${priority}].${key}`, `unknown rule key "${key}" (not writable by patch ops)`))
-          }
-        }
-        if (rule.sets !== undefined && cand.sets !== undefined && !sameJson(rule.sets, cand.sets)) {
-          blockers.push(blockerOf("sets-writer", `rules[${priority}].sets`, "sets differs and cannot be written or deleted by a patch op"))
-        }
-        if (rule.setsTurn !== undefined && cand.setsTurn !== undefined && !sameJson(rule.setsTurn, cand.setsTurn)) {
-          blockers.push(blockerOf("sets-writer", `rules[${priority}].setsTurn`, "setsTurn differs and cannot be written or deleted by a patch op"))
-        }
-        if (!("then" in cand)) {
-          blockers.push(blockerOf("rule-key-removed", `rules[${priority}].then`, "a rule without then is not expressible"))
-        }
-        if (typeof cand.reason !== "string" || cand.reason.length === 0) {
-          blockers.push(blockerOf("rule-key-removed", `rules[${priority}].reason`, "the candidate rule has no non-empty reason; revise always writes the op reason into rule.reason"))
-        }
-        if (cand.when === undefined && rule.when !== undefined) {
-          blockers.push(blockerOf("rule-key-removed", `rules[${priority}].when`, "the candidate drops when; patch ops cannot delete it (setting [] is a different value)"))
-        }
-        if (!sameJson(rule.when, cand.when) || !sameJson(rule.then, cand.then) || rule.reason !== cand.reason) {
-          reviseOps.push({
-            op: "revise",
-            ruleRef: `global:${priority}`,
-            ...(cand.when !== undefined ? { when: cand.when as never } : {}),
-            then: cand.then as never,
-            reason: cand.reason as string,
-          })
-        }
-      }
-
-      // 新增规则：先做键集合检查，再排定 add/remove 的执行顺序。
-      // 关键：add 的 priority 只能由**执行时**的链派生（start=min-1 / end=max+1 / before-中点）。
-      // remove 会改变链，所以「先 remove 再 add」与「先 add 再 remove」能表达的 priority 不同；
-      // 两种顺序都试，取第一个每个 add 都精确可派生的顺序（顺序必须与派生链一致，否则会假阻断）。
-      for (const rule of added) {
-        const priority = rule.priority as number
-        for (const key of Object.keys(rule)) {
-          if (key === "sets" || key === "setsTurn") {
-            blockers.push(blockerOf("sets-writer", `rules[${priority}].${key}`, `flag writer "${key}" cannot be written by an add op`))
-          } else if (key !== "priority" && !RULE_WRITABLE_KEYS.has(key)) {
-            blockers.push(blockerOf("rule-key-added", `rules[${priority}].${key}`, `rule key "${key}" is not writable by add`))
-          }
-        }
-        if (!("then" in rule)) {
-          blockers.push(blockerOf("rule-key-removed", `rules[${priority}].then`, "an added rule without then is not expressible"))
-        }
-        if (typeof rule.reason !== "string" || rule.reason.length === 0) {
-          blockers.push(blockerOf("rule-key-removed", `rules[${priority}].reason`, "an added rule must carry a non-empty reason (the op reason becomes rule.reason)"))
-        }
-      }
-
-      const removedPriorities = [...baseByPriority.keys()].filter((priority) => !candByPriority.has(priority))
-      const removeOps: PlanPatchOp[] = removedPriorities.map((priority) => ({
-        op: "remove",
-        ruleRef: `global:${priority}`,
-        reason: `remove global:${priority} to reproduce the tested package`,
-      }))
-      const keptChain = keptBase.map((rule) => rule.priority as number)
-      const allBaseChain = [...baseByPriority.keys()]
-
-      // 顺序 A：先 remove（链 = keptBase），再 add；
-      // 顺序 B：先 add（链 = 全部 base），再 remove（覆盖「删除 min 后再 add start」等情形）。
-      // 即便其它键检查已阻断，仍派生出 op 组（只用于报告/诊断；ok=false 时不会被提交）。
-      const removeFirst = scheduleAddsOf(keptChain, added)
-      const addFirst = scheduleAddsOf(allBaseChain, added)
-      if (removeFirst.ok) {
-        ops.push(...reviseOps, ...removeOps, ...removeFirst.ops)
-      } else if (addFirst.ok) {
-        ops.push(...reviseOps, ...addFirst.ops, ...removeOps)
-      } else {
-        const failed = removeFirst.failedAt ?? addFirst.failedAt
-        const derived = removeFirst.derived ?? addFirst.derived
-        blockers.push(blockerOf(
-          "priority-not-derivable",
-          `rules[${failed ?? "?"}].priority`,
-          `add cannot derive priority ${String(failed)} under either execution order (remove-first chain ${keptChain.join(",")}; add-first chain ${allBaseChain.join(",")}; derived ${derived === null || derived === undefined ? "no midpoint" : String(derived)}); a candidate with custom priority numbering is not atomic-expressible`,
-        ))
-      }
-
-    }
-  }
+  // ── intents (GamePlanV2) ──
+  diffIntents(b, c, ops, blockers)
 
   // ── opening（三节整节替换）──
   const baseOpening = b.opening

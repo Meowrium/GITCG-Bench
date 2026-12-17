@@ -14,7 +14,8 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import { describe, expect, it } from "vitest"
-import { SCOPED_VERDICT_DEBT_SHOWN, formatOfficialCombinedStats, formatScopedVerdictDebtEntries, formatScopedVerdictDebtNote, officialCombinedStats, pendingScopedReviewEntries, pendingScopedReviewRefs, ruleVerdictCoverageIssues, scopedReviewCoverage } from "./reflect-integrity.js"
+import { SCOPED_VERDICT_DEBT_SHOWN, formatOfficialCombinedStats, formatScopedVerdictDebtEntries, formatScopedVerdictDebtNote, officialCombinedStats, pendingScopedReviewEntries, pendingScopedReviewRefs, ruleVerdictCoverageIssues, scopedReviewCoverage, v3EvidenceRuleRefsOf } from "./reflect-integrity.js"
+import { splitThenMiss } from "./thenmiss-split.js"
 
 describe("officialCombinedStats", () => {
   it("胜率与回合数按局数合并，declareEnd 直接合计 digest 分子分母", () => {
@@ -55,6 +56,39 @@ describe("scoped ruleVerdictCoverageIssues", () => {
     expect(coverage.scopeRuleRefs).toEqual([...changedRefs, ...zeroHitRefs, ...evidenceRefs].sort())
     expect(coverage.notReviewedRuleRefs).toEqual(["general:global:99", "intent:i:global:3"])
     expect(coverage.reviewedRuleRefs).not.toContain("general:global:99")
+  })
+
+  it("V3 证据域排除常规命中与良性落空，只保留异常和预算证据", () => {
+    const refs = v3EvidenceRuleRefsOf({
+      constraintByRule: { "general:global:17": 2 },
+      perRuleThenMissDisabled: { "general:global:18": 1 },
+      thenMissBudget: { "single:train:global:3": 4 },
+      evalPerRule: { "general:global:19": 1 },
+    })
+    expect([...refs].sort()).toEqual(["general:global:17", "general:global:18", "general:global:19", "single:train:global:3"])
+    const declared = new Set([...refs, "general:global:99", ...Array.from({ length: 20 }, (_, i) => `general:global:${i + 100}`)])
+    const coverage = { declaredRefs: declared, changedRefs: new Set<string>(), zeroHitRefs: new Set<string>(), evidenceRefs: refs }
+    expect(ruleVerdictCoverageIssues([], coverage)).toHaveLength(1)
+    expect(ruleVerdictCoverageIssues([], coverage)[0]).toContain("missing 4 required")
+    expect(ruleVerdictCoverageIssues([], coverage)[0]).not.toContain("general:global:99")
+  })
+
+  it("V3 只收 constraint：纯 availability / previewFiltered 良性落空不进入 evidenceRuleRefs", () => {
+    const split = splitThenMiss(
+      {
+        "general:availability-only": 3,
+        "general:preview-only": 4,
+        "general:constraint": 5,
+        "general:mixed": 4,
+      },
+      { "general:availability-only": 3, "general:mixed": 1 },
+      { "general:preview-only": 4, "general:mixed": 1 },
+    )
+    expect(split.constraintByRule).toEqual({ "general:constraint": 5, "general:mixed": 2 })
+    const refs = v3EvidenceRuleRefsOf({ constraintByRule: split.constraintByRule })
+    expect([...refs].sort()).toEqual(["general:constraint", "general:mixed"])
+    expect(refs.has("general:availability-only")).toBe(false)
+    expect(refs.has("general:preview-only")).toBe(false)
   })
 
   it("模型显式复核项进入范围，缺证据项才报缺失", () => {

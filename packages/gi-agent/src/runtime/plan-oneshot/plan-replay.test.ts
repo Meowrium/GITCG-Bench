@@ -48,6 +48,8 @@ import {
   oppEstimateGatedRuleKeysOf,
   unionOppEstimateGatedRules,
   whenFieldPathsOf,
+  ruleKeyOf,
+  portfolioChainInputOf,
   STATIC_LINT_LINE_CAP,
   sideFileNames,
   type ReplayCorpus,
@@ -1592,5 +1594,100 @@ describe("insertBefore 与 diagnoseZeroHitConjuncts", () => {
     } finally {
       rmSync(runDir, { recursive: true, force: true })
     }
+  })
+})
+
+// ── WP1：V3 显式 opt-in 的回放接线（分层意图键 + 跨层防截胡）─────────────────
+describe("WP1 evolutionV3：回放侧接线（ReplayChainInput / PortfolioReplayGroupInput）", () => {
+  const intentPlan = (planId: string, withIntentRule: boolean) => ({
+    version: "GamePlanV2",
+    planId,
+    parentPlanId: null,
+    createdAt: "2026-12-04T00:00:00.000Z",
+    author: "manual",
+    context: { deckCode: "ABC", opponent: { kind: "unknown_deck" } },
+    predictions: { winRateEstimate: 0.5, expectedRounds: 7, confidence: 0.5, keyThreats: [] },
+    opening: { chooseActive: [], mulligan: [], reroll: [] },
+    phases: [],
+    rules: [{ priority: 50, then: { action_case: "declareEnd" }, reason: "floor" }],
+    ...(withIntentRule
+      ? {
+        intents: [{
+          id: "setup",
+          entry_priority: 1,
+          entry_when: [],
+          rules: [{ priority: 3, when: [{ field: "opp.estimate.holdP.322012", op: ">=", value: 0.5 }], then: { action_case: "playCard", card_def_id: 322012 }, reason: "estimate-gated intent rule" }],
+          next: [],
+        }],
+      }
+      : {}),
+    fallback: { policy: "conservative" },
+  })
+
+  it("oppEstimateGatedRuleKeysOf：缺省给 canonical 无前缀意图键；V3 给分层键", () => {
+    const general = intentPlan("ge0000000001", true) as never
+    const legacy = oppEstimateGatedRuleKeysOf({ general, layered: true })
+    expect(legacy).toEqual(["intent:setup:global:3"])
+    const v3 = oppEstimateGatedRuleKeysOf({ general, layered: true, evolutionV3: true })
+    expect(v3).toEqual(["general:intent:setup:global:3"])
+    // single 层 ⇒ single:<label>:intent:...
+    const single = intentPlan("si0000000001", true) as never
+    const v3Single = oppEstimateGatedRuleKeysOf({ general: intentPlan("ge0000000001", false) as never, single: { plan: single, label: "hongniu" }, layered: true, evolutionV3: true })
+    expect(v3Single).toEqual(["single:hongniu:intent:setup:global:3"])
+  })
+
+  it("ruleKeyOf：layerOverride 拼出分层意图键；缺省拼旧键（与执行期同源）", () => {
+    const intentRule = { scope: "global" as const, priority: 3, then: { action_case: "declareEnd" as const }, reason: "r", layer: "intent" as const, intentId: "setup" }
+    expect(ruleKeyOf(intentRule)).toBe("intent:setup:global:3")
+    expect(ruleKeyOf(intentRule, { layer: "general" })).toBe("general:intent:setup:global:3")
+    expect(ruleKeyOf(intentRule, { layer: "single", layerLabel: "hongniu" })).toBe("single:hongniu:intent:setup:global:3")
+  })
+
+  it("portfolioChainInputOf：group 的 evolutionV3 透传进链输入（缺省不带该键）", () => {
+    const target = {
+      general: intentPlan("ge0000000001", true),
+      singles: [{ label: "hongniu", plan: intentPlan("si0000000001", true) }],
+    } as never
+    const corpus = { routing: undefined } as unknown as ReplayCorpus
+    const off = portfolioChainInputOf(target, { label: "g1", corpus, singleLabel: "hongniu" })
+    expect(off.evolutionV3).toBeUndefined()
+    expect(off.single?.label).toBe("hongniu")
+    const on = portfolioChainInputOf(target, { label: "g1", corpus, singleLabel: "hongniu", evolutionV3: true })
+    expect(on.evolutionV3).toBe(true)
+    // general-only 路由同样透传
+    const generalOnly = portfolioChainInputOf(target, { label: "g2", corpus, evolutionV3: true })
+    expect(generalOnly).toMatchObject({ layered: true, evolutionV3: true })
+    expect(generalOnly.single).toBeUndefined()
+  })
+
+  it("mode='independent'：replayChainPlan 只执行独立 Single，不回落到 General", () => {
+    const general = {
+      ...intentPlan("ge0000000001", false),
+      rules: [{ priority: 1, when: [], then: { action_case: "elementalTuning" }, reason: "general" }],
+    } as never
+    const indep = {
+      ...intentPlan("si0000000001", false),
+      rules: [{ priority: 50, when: [], then: { action_case: "declareEnd" }, reason: "indep" }],
+    } as never
+    const corpus: ReplayCorpus = {
+      side: 0,
+      gameCount: 1,
+      points: [{
+        game: "game-0001",
+        seq: 1,
+        round: 1,
+        turn: 1,
+        state: state({}) as never,
+      }],
+      hasEval: false,
+    }
+    const res = replayChainPlan({ general, single: { label: "indep", plan: indep, mode: "independent" }, layered: true, evolutionV3: true }, corpus, gameData)
+    expect(res.perRule["single:indep:global:50"]?.hits).toBe(1)
+    expect(res.perRule["general:global:1"]).toBeUndefined()
+    const chainInput = portfolioChainInputOf({
+      general,
+      singles: [{ label: "indep", plan: indep, mode: "independent" }],
+    } as never, { label: "g1", corpus, singleLabel: "indep", evolutionV3: true })
+    expect(chainInput.single?.mode).toBe("independent")
   })
 })

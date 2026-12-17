@@ -27,6 +27,8 @@ import {
   collectReplayDeclaredRuleKeys,
   intentLocalRulesOf,
   intentScriptStepsOf,
+  parsedIntentIdOf,
+  parsedLayerOf,
 } from "./rule-key.js"
 import type { DecisionRuleV1, GamePlanV1 } from "./game-plan-v1.js"
 
@@ -381,5 +383,144 @@ describe("script 步键：format / parse / collect / 回放排除集", () => {
       ],
     } as unknown as GamePlanV1
     expect(intentScriptStepsOf(dirty).map((s) => s.ref)).toEqual(["intent:d:script:2"])
+  })
+})
+
+// ── WP1：分层意图键（`general:intent:<id>:…` / `single:<label>:intent:<id>:…`）────────
+//
+// V3 显式 opt-in：**缺省（不传 evolutionV3）必须与旧实现逐字节相同**——旧无前缀形态
+// 始终可读，新增的分层形态只有在显式开关下才拼/解析。
+describe("WP1 分层意图键：format / parse / collect（evolutionV3 opt-in）", () => {
+  const layeredPlan = {
+    version: "GamePlanV2",
+    planId: "layered00001",
+    parentPlanId: null,
+    createdAt: "2026-12-04T00:00:00.000Z",
+    author: "manual",
+    context: { deckCode: "D", opponent: { kind: "unknown_deck" } },
+    predictions: { winRateEstimate: 0.5, expectedRounds: 7, confidence: 0.5, keyThreats: [] },
+    opening: { chooseActive: [], mulligan: [], reroll: [] },
+    phases: [],
+    rules: [{ priority: 40, then: { action_case: "declareEnd" }, reason: "floor" }],
+    intents: [{
+      id: "setup",
+      entry_priority: 1,
+      entry_when: [],
+      rules: [{ priority: 3, then: { action_case: "declareEnd" }, reason: "intent local" }],
+      script: { steps: [{ then: { action_case: "declareEnd" }, reason: "step 0" }] },
+    }],
+    fallback: { policy: "conservative" },
+  } as unknown as GamePlanV1
+
+  it("formatRuleKey：层 + intentId 叠加成两段前缀；不传 intentId 时逐字节等于旧格式", () => {
+    // 旧形态（layer = "intent"，无层）：不受影响
+    expect(formatRuleKey({ scope: "global", priority: 3, layer: "intent", intentId: "setup" })).toBe("intent:setup:global:3")
+    expect(formatRuleKey({ scope: "script", priority: 0, layer: "intent", intentId: "setup" })).toBe("intent:setup:script:0")
+    // 分层形态
+    expect(formatRuleKey({ scope: "global", priority: 3, layer: "general", intentId: "setup" })).toBe("general:intent:setup:global:3")
+    expect(formatRuleKey({ scope: "global", priority: 3, layer: "single", layerLabel: "hongniu", intentId: "setup" }))
+      .toBe("single:hongniu:intent:setup:global:3")
+    expect(formatRuleKey({ scope: "script", priority: 1, layer: "general", intentId: "setup" })).toBe("general:intent:setup:script:1")
+    // 只有层、无 intentId ⇒ 仍是 floor 键（旧格式）
+    expect(formatRuleKey({ scope: "global", priority: 3, layer: "general" })).toBe("general:global:3")
+    // add: 前缀仍整体前置
+    expect(formatRuleKey({ scope: "global", priority: 3, layer: "single", layerLabel: "a", intentId: "s", added: true }))
+      .toBe("add:single:a:intent:s:global:3")
+  })
+
+  it("parseRuleKey：缺省开关下分层形态仍判 null（旧行为逐字节不变）", () => {
+    expect(parseRuleKey("general:intent:setup:global:3")).toBeNull()
+    expect(parseRuleKey("single:hongniu:intent:setup:global:3")).toBeNull()
+    expect(parseRuleKey("general:intent:setup:script:0")).toBeNull()
+  })
+
+  it("parseRuleKey：evolutionV3 下解析出 layer + intentId，且 format→parse 往返稳定", () => {
+    const general = parseRuleKey("general:intent:setup:global:3", { evolutionV3: true })
+    expect(general).toEqual({ layer: { kind: "general" }, intentId: "setup", scope: "global", priority: 3 })
+    expect(parsedIntentIdOf(general!)).toBe("setup")
+    expect(parsedLayerOf(general!)).toEqual({ kind: "general" })
+
+    const single = parseRuleKey("single:hongniu:intent:setup:script:0", { evolutionV3: true })
+    expect(single).toEqual({ layer: { kind: "single", label: "hongniu" }, intentId: "setup", scope: "script", priority: 0 })
+    expect(parsedLayerOf(single!)).toEqual({ kind: "single", label: "hongniu" })
+
+    // 往返
+    for (const key of ["general:intent:setup:global:3", "single:hongniu:intent:setup:global:3", "general:intent:setup:script:1"]) {
+      const parsed = parseRuleKey(key, { evolutionV3: true })!
+      expect(formatRuleKey({
+        scope: parsed.scope,
+        priority: parsed.priority,
+        ...(parsed.layer?.kind === "single" ? { layer: "single" as const, layerLabel: parsed.layer.label } : { layer: "general" as const }),
+        intentId: parsed.intentId,
+      })).toBe(key)
+    }
+  })
+
+  it("parseRuleKey：旧无前缀意图键两种开关下解析结果相同（向后兼容）", () => {
+    const off = parseRuleKey("intent:setup:global:3")
+    const on = parseRuleKey("intent:setup:global:3", { evolutionV3: true })
+    expect(off).toEqual(on)
+    expect(off).toEqual({ layer: { kind: "intent", id: "setup" }, scope: "global", priority: 3 })
+    expect(parsedIntentIdOf(off!)).toBe("setup")
+    // 旧形态无层归属（由计划承载）
+    expect(parsedLayerOf(off!)).toBeUndefined()
+  })
+
+  it("parseRuleKey：分层形态的垃圾输入 fail closed", () => {
+    const opts = { evolutionV3: true }
+    expect(parseRuleKey("general:intent::global:3", opts)).toBeNull()
+    expect(parseRuleKey("general:intent:setup", opts)).toBeNull()
+    expect(parseRuleKey("single:intent:setup:global:3", opts)).toBeNull() // single 缺 label
+    expect(parseRuleKey("general:intent:setup:opening:0", opts)?.scope).toBe("opening")
+    // 无意图前缀的裸 script 仍非法
+    expect(parseRuleKey("general:script:0", opts)).toBeNull()
+  })
+
+  it("collectRuleKeys：V3 + 层 ⇒ 意图键与脚本步键带归属层前缀；缺省逐字节等于旧键", () => {
+    const generalLayer = { kind: "general" as const }
+    const singleLayer = { kind: "single" as const, label: "hongniu" }
+    // 缺省
+    expect([...collectRuleKeys(layeredPlan, generalLayer)].sort()).toEqual([
+      "general:global:40",
+      "intent:setup:global:3",
+      "intent:setup:script:0",
+    ])
+    // V3
+    expect([...collectRuleKeys(layeredPlan, generalLayer, { evolutionV3: true })].sort()).toEqual([
+      "general:global:40",
+      "general:intent:setup:global:3",
+      "general:intent:setup:script:0",
+    ])
+    expect([...collectRuleKeys(layeredPlan, singleLayer, { evolutionV3: true })].sort()).toEqual([
+      "single:hongniu:global:40",
+      "single:hongniu:intent:setup:global:3",
+      "single:hongniu:intent:setup:script:0",
+    ])
+    // 不给层（单树）⇒ 恒 canonical 无前缀，即使开关打开
+    expect([...collectRuleKeys(layeredPlan, undefined, { evolutionV3: true })].sort()).toEqual([
+      "global:40",
+      "intent:setup:global:3",
+      "intent:setup:script:0",
+    ])
+  })
+
+  it("collectRuleKeys / collectReplayDeclaredRuleKeys：V3 下仍只差脚本步键", () => {
+    const layer = { kind: "general" as const }
+    const all = collectRuleKeys(layeredPlan, layer, { evolutionV3: true })
+    const replay = collectReplayDeclaredRuleKeys(layeredPlan, layer, { evolutionV3: true })
+    expect([...replay].sort()).toEqual([...all].filter((k) => !k.endsWith(":script:0")).sort())
+    // 与执行期 trace 键同域：分层键可被 parseRuleKey（同开关）解析回来
+    for (const key of replay) expect(parseRuleKey(key, { evolutionV3: true })).not.toBeNull()
+  })
+
+  it("intentLocalRulesOf / intentScriptStepsOf：V3 + 层 ⇒ 分层 ref；缺省旧 ref", () => {
+    expect(intentLocalRulesOf(layeredPlan).map((x) => x.ref)).toEqual(["intent:setup:global:3"])
+    expect(intentLocalRulesOf(layeredPlan, { kind: "single", label: "a" }, { evolutionV3: true }).map((x) => x.ref))
+      .toEqual(["single:a:intent:setup:global:3"])
+    expect(intentScriptStepsOf(layeredPlan, { kind: "general" }, { evolutionV3: true }).map((x) => x.ref))
+      .toEqual(["general:intent:setup:script:0"])
+    // 只给开关不给层 ⇒ 无层前缀
+    expect(intentLocalRulesOf(layeredPlan, undefined, { evolutionV3: true }).map((x) => x.ref))
+      .toEqual(["intent:setup:global:3"])
   })
 })

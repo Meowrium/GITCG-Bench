@@ -22,10 +22,20 @@
  *    与执行期 rule-chain.ts 的 combinedChain 同一稳定排序口径）——validate 不要求
  *    rules 数组有序，按数组序配对会把遮蔽方向完全报反（priority 1 才是先执行者）；
  *    finding 的 path 仍取**原数组下标**（模型按 JSON 数组定位）；
+ *    **preview 优先级阶梯豁免（2026-12-05）**：早位 `then` 带 `kills: true` / `damage_min`
+ *    且晚位是**另一个动作**时，不报条件包含（含 identical-when、含跨 scope ①c）——
+ *    预演过滤不成立的那一拍早位不产候选、晚位照常命中，这是「能斩杀先斩杀，否则走正常线」
+ *    的优先级阶梯，不是死规则信号；两侧 `then` 完全相同时**仍报**（能证明的必然遮蔽），
+ *    判据见 `previewFilteredPriorityLadder`；
  * ①b 恒真闸（**判据 A**，2026-09-20）：when 为空、或 when 的**全部**原子条件都是
  *    构造性恒真谓词（白名单见 `isTautologicalPredicate`：`round >= 1` /
  *    `(self|opponent).aliveCount >= 1`，从严、宁漏不误判；含 anyOf 组即不算）的规则
- *    逐条报 finding——恒真闸会吞掉链上其后的一切规则（含真正的 fallback）；
+ *    逐条报 finding——恒真闸会吞掉链上其后的一切规则（含真正的 fallback）。
+ *    **preview 硬过滤豁免（2026-12-05）**：`then` 带 `kills: true` / `damage_min` 的规则
+ *    **不是**恒真闸——这两个条件在候选预演上求值，不满足时该拍**不产候选**（`thenMiss`
+ *    记 `preview-filtered`，见 action-match.ts 的四分），后续规则照常可达。旧实现把它报成
+ *    「first-matches everywhere … shadows all later rules」是假阳性（伪遮蔽），现在整条
+ *    不报；判据见 `isPreviewFilteredThen`。
  * ①c 跨 scope 遮蔽（**F4**，2026-09-20）：执行期同一 layer 的链 = 「命中的该 phase
  *    规则 + 该 layer 的 global 规则」按 priority 稳定混排（rule-chain.ts），故分链
  *    独立配对看不到 global ↔ phase 的遮蔽。这里对每个 phase 构造该组合链再配对，
@@ -192,6 +202,52 @@
  *       （技能侧能量上界 + 前置攒能动作）；`roles.switchTriggers` 同样要求有 switchActive
  *       规则兑现，防止 roles 沦为旁路描述。
  *    无 `roles` 键（旧计划）⇒ 整类零 finding；判据与边界见 `rolesFindings` 的类注释。
+ * ⑰ **回注分层**（`PlanLintOptions.evolutionV3`，2026-12-04 V3 提案「基础契约与提示词调整」
+ *    第 2 条；出证 = `docs/records/proposed/architecture/2026-12-04-plan-evolution-v3-pipeline.md`
+ *    的「静态检查回注误伤状态机写法」段 + 人工样例
+ *    `packages/gi-agent/output/leihe-viewer-compatible/position/plans/ours/liusu/general.r0.json`）：
+ *
+ *    `--evolution-v3` 打开时，把**风格观测**类 finding 标成 `advisory`（`advisoryReason` 记
+ *    原因）：仍产出、仍进 `lintFindings`/counters/落盘留痕，但 `lintIssueLines` 缺省**不渲染**、
+ *    `shouldFeedBackLint` **不认**（⇒ 不打回 `plan:author` / `plan:reflect`，也不消耗
+ *    `--repair` 预算）。七类：
+ *    ① `flag-latch`——⑥f 判据 B 的「`sets` 只写不复位」。V3 里这是**路线分叉锁**：
+ *       v1 schema 的旗标写侧只有「置 true」，对局作用域无复位点 ⇒ 该形态本身是结构事实，
+ *       不是作者的错（样例 `open`/`locked`/`liu`/`rai`/`switched`/`castE`/`burst` 七锁）。
+ *    ② `double-dice-gate`——P4b 的「同规则 ≥2 个 dice 闸」。V3 明确鼓励**联合预留骰闸**
+ *       （`dice.total >= 5` ∧ `dice.electro+omni >= 3`）⇒ 处方不唯一（样例 p6 仙跳墙、
+ *       p11 调和）。
+ *    ③ `cost-over`——④ 的 **over** 分支（闸值高于卡面费）。`under` 不受影响：闸低于卡面费
+ *       ⇒ then 在闸恰好满足时必然 miss（真实死规则），仍回注（样例 p6 的 total>=5 vs 2 费）。
+ *    ④ `paid-skill-empty-when`——① 链级配对与 ①b 恒真闸里「**空 `when` + 付费动作** +
+ *       执行序后续有 `declareEnd`」那一支：付费动作骰子不足时引擎不产候选 ⇒ 规则自动
+ *       穿透到 `declareEnd`，不构成遮蔽（样例 p14 `[] => normal_attack` 在 p90 `declareEnd`
+ *       之前）。付费判据 = `isPaidActionOf`（`useSkill` 结构性付费；`playCard` 查卡面费 > 0，
+ *       查不到即不判——0 费事件牌真恒真，仍回注）。
+ *    ⑤ `clone-family`——P2 克隆家族（一角色/一卡一条；状态机显式锚定角色是设计意图）。
+ *       **打开时克隆键额外纳入 `sets`/`setsTurn`**（`pattern-stats.cloneKeyOf` 的
+ *       `flagWrites`）：旗标写侧差异 = 实质差异（样例 p7/p8 带 `sets:["burst"]`、p9 不带，
+ *       旧键会把三条并成一个 4 员家族）。
+ *    ⑥ `id-redundancy`——P3 id 自冗余（`self.active.defId` 已由 `skill_def_id` 钉死仍重写）。
+ *       状态机以 defId 显式锚定角色/手牌是**可读性选择**，"safe to delete" 只是简化建议。
+ *    ⑦ `switch-hp-floor`——`reachability` 的「主动换人只查 alive、缺 HP 下限」（交棒血线）。
+ *       V3 的交棒是有计划的一次性换人，血线下限属风格（样例 p10 爆发后固定交棒重云）。
+ *    ⑧ `skill-priority-pair`——① 的链级配对里「**同 `when`（非空、完全相同）+ 同角色
+ *       **两个不同显式 `skill_def_id`**」那一支：`thenMiss` 的主因是候选不可用（能量/
+ *       骰子不足），两条规则付的是不同技能 ⇒ 先位技能不合法时后位确实会命中，是**技能
+ *       优先级阶梯**而非死规则（样例重云 `1104` 的 Q `11043` priority 9 与 E `11042`
+ *       priority 13 共用 `when: [self.active.defId == 1104]`）。判据见
+ *       `skillPriorityLadderOf`；**同 `when` + 同 `then`（真重复）、跨角色技能、只写
+ *       `skill_type`、真子集/空 when、`playCard` 不同卡**一律**不**降级（仍回注）。
+ *
+ *    **真实错误仍回注**（不带标记）：③ 同字段矛盾 / ③b D1 / ④ under（`suspected cost
+ *    mistake`）· HP 上限 · damage_min · skill 存在性 · 非 dynamic 卡面缺失 / ① 同 when
+ *    **同 then** 的真重复与真子集遮蔽 / ①c 跨 scope 遮蔽 / ⑤ P1·P1b·P4a·P5 / ⑥ 前 5 子类 /
+ *    ⑦ mesh / ⑧–⑯ 全部。
+ *
+ *    关闭（缺省）⇒ **一切逐字节不变**：finding 不写 `advisory`/`advisoryReason`，
+ *    `collectPlanPatternStats` 不带 `pattern`、克隆键不含 `sets`/`setsTurn`，
+ *    `lintIssueLines` / `shouldFeedBackLint` 的判据等价于改动前。
  * 全部为 finding 级提示，不影响 validateGamePlan 的 ok 判定；不重复 validate 的
  * 存在性检查（lint 只做数值一致性）。message 进 LLM 回注/提示，统一英文。
  *
@@ -212,7 +268,7 @@ import { DEFAULT_ASSETS_MANAGER } from "@gi-tcg/assets-manager"
 // ⑬ 的桶/类别口径与 opp-estimate.ts **同一来源**（推导器与 lint 不得各判一套）
 import { buildKeyResponseCardDefinitionIds, classifyCardCategoryFromStaticPriors } from "../../learning/rl/static-priors.js"
 import { ESTIMATE_CATEGORIES, RESPONSE_BUCKETS, type ResponseBucketName } from "./opp-estimate.js"
-import { collectPlanPatternStats, probeFlagLatches, probeSequenceChains } from "./pattern-stats.js"
+import { collectPlanPatternStats, probeFlagLatches, probeSequenceChains, type PlanPatternCode } from "./pattern-stats.js"
 import { collectMeshStatics, sequenceRefsOf, summarizeMeshStatics } from "./mesh-stats.js"
 // ⑩(e)/(f) 的稀缺判据与 `script-skeleton.ts` **同一来源**（推导器与 lint 不得各判一套）
 import { scarceFieldKeysOfConditions, scarceFieldKeysOfSteps } from "./script-skeleton.js"
@@ -222,10 +278,53 @@ import type { ScriptStepV2 } from "./game-plan-v2.js"
 
 export type PlanLintKind = "chain" | "contradiction" | "card-face" | "repetition" | "sequence" | "mesh" | "reason-immediacy" | "tuning" | "script" | "reason-defid" | "estimate-blindspot" | "estimate-leg-true-zero" | "play-timing" | "energy-feasibility" | "roles" | "reachability"
 
+/**
+ * V3 回注分层的降级原因（**仅** `PlanLintOptions.evolutionV3 === true` 时写入
+ * `PlanLintFinding.advisoryReason`；见文件头 ⑰）。七个取值与 ⑰ 的七类一一对应，
+ * 用于统计分桶（`lintAdvisoryCounts`）与回注分层判定（`isAdvisoryLintFinding`）。
+ */
+export type PlanLintAdvisoryReason =
+  /** ⑥f 判据 B：`sets` 旗标只写不复位（一次性路线分叉锁是设计意图） */
+  | "flag-latch"
+  /** P4b：同规则 ≥2 个 dice 闸（联合预留骰闸，如 total>=5 ∧ electro+omni>=3） */
+  | "double-dice-gate"
+  /** ④ over 分支：闸值高于卡面费（骰子留给后续动作，语义成立） */
+  | "cost-over"
+  /** ① / ①b：空 `when` + 付费动作（useSkill / 付费 playCard）+ 同链后续有 `declareEnd` */
+  | "paid-skill-empty-when"
+  /** P2：克隆家族（一角色/一卡一条，状态机显式锚定的合法形态） */
+  | "clone-family"
+  /** P3：id 自冗余（`self.active.defId` 显式锚定角色/手牌） */
+  | "id-redundancy"
+  /** reachability：主动换人缺 HP 下限（交棒血线） */
+  | "switch-hp-floor"
+  /** ①：同 `when`（非空、完全相同）而 `then` 指同角色两个**不同**显式 `skill_def_id`（技能优先级阶梯） */
+  | "skill-priority-pair"
+
+/** ⑰ 的全部降级原因（升序固定；统计与测试共用同一枚举） */
+export const PLAN_LINT_ADVISORY_REASONS: readonly PlanLintAdvisoryReason[] = [
+  "flag-latch",
+  "double-dice-gate",
+  "cost-over",
+  "paid-skill-empty-when",
+  "clone-family",
+  "id-redundancy",
+  "switch-hp-floor",
+  "skill-priority-pair",
+]
+
 export interface PlanLintFinding {
   kind: PlanLintKind
   path: string
   message: string
+  /**
+   * V3 回注分层标记（**仅** `evolutionV3` 打开时出现）：`true` = 风格观测，只进统计
+   * （`lintFindings` / counters / 落盘留痕），**不进回注行、不消耗 `--repair`**。
+   * 关闭时该键**不写入** ⇒ finding 对象与改动前逐字节一致（见文件头 ⑰）。
+   */
+  advisory?: true
+  /** 降级原因（与 `advisory === true` 同时出现；统计分桶用） */
+  advisoryReason?: PlanLintAdvisoryReason
 }
 
 /** 卡面校核上下文；缺省（undefined）时只跑 ①②③⑤ 类检查（⑤ 重复模式不需要 ctx） */
@@ -391,6 +490,9 @@ function shadowFindingOf(a: ShadowRuleRef, b: ShadowRuleRef, ca: Set<string>, cb
   const bothEmpty = ca.size === 0 && cb.size === 0
   const identical = ca.size > 0 && ca.size === cb.size && [...ca].every((k) => cb.has(k))
   const nonEmptySubset = ca.size > 0 && [...ca].every((k) => cb.has(k))
+  // ① preview 优先级阶梯豁免（2026-12-05）：同 scope 与跨 scope 两条口径共用同一判据——
+  // 早位是「斩杀优先」且晚位是另一个动作 ⇒ 晚位在预演不成立时照常可达，不是死规则信号。
+  if (previewFilteredPriorityLadder(a, b)) return null
   if (crossScope) {
     // 保守口径：早位必须是 global、晚位必须是 phase（反向由调用方过滤）
     if (a.scope !== "global" || b.scope !== "phase") return null
@@ -503,10 +605,166 @@ function tautologicalGateOf(when: readonly WhenConditionV1[] | undefined): strin
   return parts.join(" and ")
 }
 
+// ── ⑰ V3 回注分层的机械判据（2026-12-04；只在 evolutionV3 打开时被调用）────────
+
+/** ⑰ 的降级标签（拼接进 finding；`advisory` + 原因成对出现，见 PlanLintFinding） */
+function advisoryTagOf(reason: PlanLintAdvisoryReason): { advisory: true; advisoryReason: PlanLintAdvisoryReason } {
+  return { advisory: true, advisoryReason: reason }
+}
+
+/** when 是否为空/缺省（v1 语义 = 恒真；非数组形态不算，交给 `lintShapeFinding`） */
+function isEmptyWhen(when: readonly WhenConditionV1[] | undefined): boolean {
+  return when === undefined || (Array.isArray(when) && when.length === 0)
+}
+
+/**
+ * ⑰④ 的事实腿：该 `then` 是否为**付费动作**——即骰子不足时引擎不产候选，规则自动穿透到
+ * 后续规则（`declareEnd` 是免费动作，恒有候选）。
+ *
+ * - `useSkill`：**结构性付费**。任何技能都要付骰（`@gi-tcg/data` v6.3.0/v6.6.0 的全量技能表
+ *   实测零 0 费技能；普攻 2–3、战技 3、爆发 3+能量），故不必查表即可判定——这也覆盖
+ *   「空 when + 只写 `skill_type`」时持有者推不出、`useSkillFaceOf` 返回 null 的形态
+ *   （人工样例 p14 正是此形态）。
+ * - `playCard`：牌面 0 费事件牌存在（真恒真 ⇒ 必须保留回注），故一律查 `cardFace` 事实表；
+ *   表缺失/查不到 ⇒ **不判**（宁漏不误判，与 ④⑧ 的降级态同纪律）。
+ * - 其余 `action_case`（`declareEnd` / `elementalTuning` / `switchActive`）不在本判据内。
+ */
+function isPaidActionOf(then: ActionSpecV1 | undefined, ctx?: PlanLintContext): boolean {
+  if (then === undefined || then === null) return false
+  if (then.action_case === "useSkill") return true
+  if (then.action_case === "playCard" && typeof then.card_def_id === "number") {
+    if (ctx === undefined) return false
+    const costs = cardCostsOf(then.card_def_id, ctx)
+    return costs !== null && costs.diceTotal > 0
+  }
+  return false
+}
+
+/**
+ * preview 硬过滤（`kills: true` / `damage_min`）的 `then`：该规则只在**那一拍存在满足
+ * 预演条件的候选**时命中（判据与 `action-match.ts` 的 `candidateMatchesSpec` 同源）。
+ *
+ * 对 lint 的意义：`when` 恒真 ≠ 规则恒真——过滤失败时引擎不产候选，规则自动穿透到
+ * 后续规则（`thenMiss` 分类记 `preview-filtered`，属良性/预期）。因此这类规则**不能**
+ * 报成「恒真闸吞掉其后一切规则」（①b 的伪遮蔽），也不是链级的无条件遮蔽。
+ */
+function isPreviewFilteredThen(then: ActionSpecV1 | undefined): boolean {
+  return then !== undefined && then !== null && (then.kills === true || typeof then.damage_min === "number")
+}
+
+/** 结构稳定序列化（键排序）——仅供遮蔽判据比较「是不是同一个 then」，不进产物、不做哈希 */
+function stableJsonOf(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null"
+  if (Array.isArray(value)) return `[${value.map(stableJsonOf).join(",")}]`
+  const obj = value as Record<string, unknown>
+  return `{${Object.keys(obj).sort().map((k) => `${JSON.stringify(k)}:${stableJsonOf(obj[k])}`).join(",")}}`
+}
+
+/**
+ * ① 的 **preview 优先级阶梯豁免**（2026-12-05；证据 = `v3-me-mental-live-20261205041557-29f25e`
+ * 的 attempt-1 T4/T7 公开 feedback：两条 `condition inclusion: when of rules[1] (priority 100) ⊆ …`）。
+ *
+ * 形态：早位规则 `then` 带 preview 硬过滤（`kills: true` / `damage_min`），晚位规则是
+ * **另一个动作**（不同 `action_case` / 技能 / 卡）。这正是「能斩杀先斩杀，否则走正常线」的
+ * 优先级阶梯：预演过滤只在「这一拍存在达标候选」时成立，不满足时早位不产候选、晚位照常
+ * 命中（`thenMiss` 记 `preview-filtered`，见 action-match.ts 的四分）——「晚位只在早位
+ * thenMiss 后可达」字面成立，但**不是死规则信号**；按遮蔽回注只会把作者推回「加冗余
+ * HP/伤害闸」或「删掉斩杀规则」的改写，白耗 `--repair` / COR 预算。
+ *
+ * 保留（返回 false ⇒ 继续按原判据报）：
+ * - 两侧 `then` **完全相同**（同过滤 + 同动作）：重叠区恒被早位吃掉、且两侧同过滤同时落空，
+ *   属**能证明的必然遮蔽**（真重复）；
+ * - 早位不带宽过滤（普通付费技能等）：既有判据不动（⑰④ 另行处理空 when + declareEnd）。
+ */
+function previewFilteredPriorityLadder(a: ShadowRuleRef, b: ShadowRuleRef): boolean {
+  if (!isPreviewFilteredThen(a.rule.then)) return false
+  return stableJsonOf(a.rule.then) !== stableJsonOf(b.rule.then)
+}
+
+/**
+ * ⑰④ 的配对判据（① 的链级配对）：执行序早位「空 when + 付费动作」、晚位 `declareEnd`。
+ * 命中 ⇒ ① 的"早位遮蔽晚位"措辞对该对**不成立**（付费动作骰不足时不产候选，晚位仍可达）。
+ */
+function paidEmptyWhenBeforeDeclareEnd(early: ShadowRuleRef, late: ShadowRuleRef, ctx?: PlanLintContext): boolean {
+  return isEmptyWhen(early.rule.when)
+    && isPaidActionOf(early.rule.then, ctx)
+    && late.rule.then?.action_case === "declareEnd"
+}
+
+/**
+ * ⑰④ 的单规则判据（①b 的恒真闸）：该规则是「空 when + 付费动作」，且**执行序**里它之后
+ * 还有 `declareEnd` 规则（人工样例 p14 在 p90 之前）。
+ *
+ * `refs` = 该链的执行序配对单元（与 ① 同一份 `executionOrder(shadowRefsOf(chain))`），
+ * 保证"之后"按真实执行序而不是数组序判定。
+ */
+function paidEmptyWhenBeforeLaterDeclareEnd(refs: readonly ShadowRuleRef[], ref: string, ctx?: PlanLintContext): boolean {
+  const at = refs.findIndex((x) => x.ref === ref)
+  if (at < 0) return false
+  const self = refs[at]
+  if (!isEmptyWhen(self.rule.when) || !isPaidActionOf(self.rule.then, ctx)) return false
+  return refs.slice(at + 1).some((x) => x.rule.then?.action_case === "declareEnd")
+}
+
+/**
+ * ⑰⑧ 的配对判据（① 的链级配对）：**可解释的技能优先级阶梯**。
+ *
+ * 形态 = 同链两条规则的 `when` **完全相同**（非空），但 `then` 指向**同一角色**的两个
+ * **不同**显式 `skill_def_id`（人工样例 = 重云 `1104` 的爆发 `11043`（priority 9）与
+ * 元素战技 `11042`（priority 13）共用 `when: [self.active.defId == 1104]`）。
+ *
+ * 为什么不是死规则：`thenMiss` 的主因是**候选不可用**（能量不足开不出爆发、骰不够、
+ * 本回合该技能已用尽），而两条规则付的是**不同技能**——先位技能不合法时后位技能确实
+ * 会命中。这与「同 when + **同 then**」的真重复有本质差别：后者后位规则即便在先位
+ * `thenMiss` 后可达，打的还是**同一个动作**，永远产不出新行为 ⇒ 必须继续回注。
+ *
+ * 收窄判据（任一不满足即**不**降级，宁漏不误判，避免一刀切）：
+ * - 两侧 `when` 都非空且**完全相等**（真子集 / 空 when 属"条件不同"，各走 ① 与 ⑰④）；
+ * - 两侧 `then.action_case` 都是 `useSkill`；
+ * - 两侧都**显式写出数字** `skill_def_id`（只写 `skill_type` 的形态分辨不出具体技能，
+ *   不判）；
+ * - 两个 `skill_def_id` **不同**（相同 ⇒ 真重复，仍回注）；
+ * - 两个技能**同持有者**（`floor(skill_def_id / 10)` 相等，与 P3 的 `self.active.defId`
+ *   口径同源）：跨角色的技能在 `useSkill` 下根本不会成为候选，"不同"是错误而不是阶梯。
+ * - `playCard` 的不同 `card_def_id` 对**不在**本判据内（卡的可支付性/持有性差异需另判）。
+ */
+function skillPriorityLadderOf(
+  early: ShadowRuleRef,
+  late: ShadowRuleRef,
+  ca: ReadonlySet<string>,
+  cb: ReadonlySet<string>,
+): boolean {
+  const a = early.rule.then
+  const b = late.rule.then
+  if (a === undefined || a === null || b === undefined || b === null) return false
+  if (a.action_case !== "useSkill" || b.action_case !== "useSkill") return false
+  if (typeof a.skill_def_id !== "number" || typeof b.skill_def_id !== "number") return false
+  if (a.skill_def_id === b.skill_def_id) return false
+  if (Math.floor(a.skill_def_id / 10) !== Math.floor(b.skill_def_id / 10)) return false
+  // when 完全相同（非空）——与 shadowFindingOf 的 identical 分支同口径
+  return ca.size > 0 && ca.size === cb.size && [...ca].every((k) => cb.has(k))
+}
+
 /**
  * lint 选项（2026-09-13，压缩提示词 A/B 控制臂；2026-09-15 增 sequence）。
  */
 export interface PlanLintOptions {
+  /**
+   * **V3 回注分层**（2026-12-04，`--evolution-v3`；出证见文件头 ⑰）。
+   *
+   * `true` ⇒ 把「风格观测」类 finding 标记为 `advisory`（`advisoryReason` 记原因）：
+   * 仍然产出、仍然进 `lintFindings`/counters/落盘留痕，但 **`lintIssueLines` 缺省不
+   * 回注**、**`shouldFeedBackLint` 不认**（⇒ 不触发 `plan:author` / `plan:reflect`
+   * 的打回重试，也不消耗 `--repair` 预算）；真实错误（矛盾 / under 费用 / 无效目标 /
+   * 非恒真遮蔽 / 存在性）一律不带该标记，回注行为不变。
+   *
+   * **缺省 false ⇒ 全部读数与本次改动前逐字节一致**：finding 不写 `advisory` /
+   * `advisoryReason`，`collectPlanPatternStats` 也不带 `pattern`、克隆键不含
+   * `sets`/`setsTurn`（见 `pattern-stats.ts` 的 `PatternStatsOptions`）。
+   *
+   * 该键由 CLI 的 `--evolution-v3` 注入（author / reflect 已接线；rewrite 尚未）。
+   */
+  evolutionV3?: boolean
   /**
    * 是否产出 ⑤ 重复模式 finding（默认 true）。
    * false = 压缩提示词控制臂（`--compression-prompt off`）：`collectPlanPatternStats`
@@ -641,30 +899,88 @@ export interface PlanLintOptions {
   roles?: boolean
   /** Static reachability guardrails (>=7 conjuncts, point-equality HP gates); default true. */
   reachability?: boolean
+  /**
+   * Whether to emit ⑨b non-empty-selector discard-burn advisory findings (default true).
+   * False keeps ⑨a (empty/missing selector) and ⑨c (per-turn tuning quota) active while
+   * suppressing repetitive "add all referenced cards to forbid_def_ids / duplicates_only" nudges.
+   */
+  discardBurnAdvisory?: boolean
 }
 
 /** 回注 issue 行数上限（与 agent-loop 的 feedback 截断一致：≤20 条） */
 export const LINT_ISSUE_MAX = 20
 
+/** 该 finding 是否为 ⑰ 的统计类（`advisory`；缺省键 ⇒ false） */
+export function isAdvisoryLintFinding(finding: PlanLintFinding): boolean {
+  return finding.advisory === true
+}
+
+/**
+ * 按回注级别切分（纯函数、可测）：`blocking` = 真实错误（仍回注 / 仍消耗 `--repair`），
+ * `advisory` = ⑰ 的风格观测（只进统计）。**保持各自的原数组次序**（findings 的顺序
+ * 本身是稳定读数，切分不得重排）。
+ */
+export function splitLintFindings(findings: readonly PlanLintFinding[]): {
+  blocking: PlanLintFinding[]
+  advisory: PlanLintFinding[]
+} {
+  const blocking: PlanLintFinding[] = []
+  const advisory: PlanLintFinding[] = []
+  for (const f of findings) (f.advisory === true ? advisory : blocking).push(f)
+  return { blocking, advisory }
+}
+
+/**
+ * ⑰ 统计分桶（纯函数）：按 `advisoryReason` 计数，**固定按 `PLAN_LINT_ADVISORY_REASONS`
+ * 的枚举次序输出、零计数的原因也保留**（消费侧可直接进 counters / 报告，不必补齐缺失键；
+ * 关闭 `evolutionV3` 时全部为 0）。
+ */
+export function lintAdvisoryCounts(findings: readonly PlanLintFinding[]): Array<{ reason: PlanLintAdvisoryReason; count: number }> {
+  const counts = new Map<PlanLintAdvisoryReason, number>()
+  for (const f of findings) {
+    if (f.advisory !== true) continue
+    const reason = f.advisoryReason ?? "clone-family"
+    counts.set(reason, (counts.get(reason) ?? 0) + 1)
+  }
+  return PLAN_LINT_ADVISORY_REASONS.map((reason) => ({ reason, count: counts.get(reason) ?? 0 }))
+}
+
+/** `lintIssueLines` 的开关（缺省 = 只回注 blocking，见 `PlanLintOptions.evolutionV3`） */
+export interface LintIssueLineOptions {
+  /**
+   * 是否把 ⑰ 的统计类 finding 也渲染成回注行（默认 **false**）。
+   * 统计/落盘留痕需要完整明细时显式传 `true`。
+   */
+  includeAdvisory?: boolean
+}
+
 /**
  * lint findings → 回注给 LLM 的 issue 行（纯函数、可测）。
  * 形态与 reflect 的校验/核验文本同风格：`"<path> <message>"`（path 在前，便于模型定位）。
  * message 本身已是英文（本文件约定），故整行可安全进 prompt（prompt 英文纪律）。
+ *
+ * ⑰（2026-12-04）：**缺省过滤 `advisory`**——风格观测不进回注；关闭 `evolutionV3` 时
+ * 不存在该标记，输出与改动前逐字节一致。需要完整明细（统计/留痕）传
+ * `{ includeAdvisory: true }`。
  * **不在这里算 dropped/计数**——调用方按各自口径决定进 HarnessStats 还是日志。
  */
-export function lintIssueLines(findings: readonly PlanLintFinding[], max: number = LINT_ISSUE_MAX): string[] {
-  return findings.slice(0, max).map((f) => `${f.path} ${f.message}`)
+export function lintIssueLines(findings: readonly PlanLintFinding[], max: number = LINT_ISSUE_MAX, opts?: LintIssueLineOptions): string[] {
+  const source = opts?.includeAdvisory === true ? findings : findings.filter((f) => f.advisory !== true)
+  return source.slice(0, max).map((f) => `${f.path} ${f.message}`)
 }
 
 /**
- * lint 回注闸（纯函数，2026-09-13）：findings 非空**且**还有回注预算才回注重试。
+ * lint 回注闸（纯函数，2026-09-13）：存在**blocking** finding **且**还有回注预算才回注重试。
  * `attempt` = 0 起的当前尝试序号，`budget` = 允许的重试次数（CLI 的 `--repair`）；
  * 最后一次尝试 `attempt === budget` 必放行 —— lint 是 **warning 不是 error**，
  * 预算耗尽后一律按现状落盘/定稿（author 三条路径共用本判据：one-shot / candidates /
  * harness 的 lint 回注预算）。
+ *
+ * ⑰（2026-12-04）：**只有 `blocking` 计数**——`evolutionV3` 的统计类 finding（`advisory`）
+ * 既不触发重试也不消耗预算；关闭时无该标记，判据等价于改动前的 `findings.length > 0`。
  */
 export function shouldFeedBackLint(findings: readonly PlanLintFinding[], attempt: number, budget: number): boolean {
-  return findings.length > 0 && attempt < Math.max(0, budget)
+  return findings.some((f) => f.advisory !== true) && attempt < Math.max(0, budget)
 }
 
 /**
@@ -763,6 +1079,9 @@ function lintShapeFinding(plan: GamePlanV1): PlanLintFinding | null {
 export function lintPlan(plan: GamePlanV1, ctx?: PlanLintContext, opts?: PlanLintOptions): PlanLintFinding[] {
   const shapeFinding = lintShapeFinding(plan)
   if (shapeFinding) return [shapeFinding]
+  // ⑰ V3 回注分层：只在显式打开时给「风格观测」类 finding 打 advisory 标记
+  // （关闭 ⇒ 全流程不写该键，输出与改动前逐字节一致）。
+  const v3 = opts?.evolutionV3 === true
   const findings: PlanLintFinding[] = []
   for (const chain of chainsOf(plan)) {
     // ① 条件包含（早位遮蔽晚位）与 ② 完全重复。
@@ -772,7 +1091,17 @@ export function lintPlan(plan: GamePlanV1, ctx?: PlanLintContext, opts?: PlanLin
     for (let i = 0; i < refs.length; i++) {
       for (let j = i + 1; j < refs.length; j++) {
         const f = shadowFindingOf(refs[i], refs[j], condSets[i], condSets[j], false)
-        if (f) findings.push(f)
+        if (!f) continue
+        // ⑰ 的两条配对降级（只在 evolutionV3 打开时）：④ 早位「空 when + 付费动作」→ 晚位
+        // declareEnd；⑧ 同 when 的同角色不同技能优先级阶梯。其余（真重复 / 真遮蔽）不动。
+        const pairTag = !v3
+          ? undefined
+          : paidEmptyWhenBeforeDeclareEnd(refs[i], refs[j], ctx)
+            ? advisoryTagOf("paid-skill-empty-when")
+            : skillPriorityLadderOf(refs[i], refs[j], condSets[i], condSets[j])
+              ? advisoryTagOf("skill-priority-pair")
+              : undefined
+        findings.push(pairTag === undefined ? f : { ...f, ...pairTag })
       }
     }
     // ①b 判据 A：恒真闸（when 为空 / 全部原子条件命中恒真白名单）逐条报。
@@ -781,13 +1110,18 @@ export function lintPlan(plan: GamePlanV1, ctx?: PlanLintContext, opts?: PlanLin
     chain.rules.forEach((r, i) => {
       const gate = tautologicalGateOf(r.when)
       if (gate === null) return
+      // preview 硬过滤（kills / damage_min）使「恒真 when」≠「恒真闸」：预演条件不满足时
+      // 该拍不产候选、后续规则照常可达 ⇒ 不构成遮蔽（伪遮蔽假阳性，见 isPreviewFilteredThen）。
+      if (isPreviewFilteredThen(r.then)) return
       const emptyWhen = r.when === undefined || (Array.isArray(r.when) && r.when.length === 0)
       if (emptyWhen && i === chain.rules.length - 1) return
-      findings.push({
+      const f: PlanLintFinding = {
         kind: "chain",
         path: `${chain.path}[${i}]`,
         message: `tautological gate — this rule first-matches everywhere it is evaluated and shadows all later rules in the chain (when is always-true: ${gate}); give it an observable condition, or use an omitted/empty when only on the final rule of this chain`,
-      })
+      }
+      // ⑰④：空 when 的**付费动作**在骰不足时不产候选 ⇒ 不吞掉其后的 declareEnd
+      findings.push(v3 && paidEmptyWhenBeforeLaterDeclareEnd(refs, f.path, ctx) ? { ...f, ...advisoryTagOf("paid-skill-empty-when") } : f)
     })
     // ③ 单规则 when 内矛盾（F4：anyOf 组整组跳过——无法逐字段判定，见文件头）
     chain.rules.forEach((r, i) => {
@@ -807,22 +1141,22 @@ export function lintPlan(plan: GamePlanV1, ctx?: PlanLintContext, opts?: PlanLin
       if (canActFinding) findings.push(canActFinding)
     })
     // ④ 卡面数值校核（需 ctx；无 ctx 时整体跳过——对照臂最小干预）
-    if (ctx) findings.push(...cardFaceFindings(chain, ctx))
+    if (ctx) findings.push(...cardFaceFindings(chain, ctx, v3))
   }
   // ①c F4：跨 scope（global ↔ phase）遮蔽（组合链口径，见 crossScopeShadowFindings）
   findings.push(...crossScopeShadowFindings(plan))
   // ⑤ 重复模式（2026-09-11；纯结构、不需要 ctx——P1/P2/P3/P4/P5 逐条转译）。
   // 压缩提示词控制臂（opts.repetition === false）不产出该批 finding（见 PlanLintOptions）。
-  if (opts?.repetition !== false) findings.push(...repetitionFindings(plan))
+  if (opts?.repetition !== false) findings.push(...repetitionFindings(plan, v3))
   // ⑥ 旗标链（2026-09-15；纯结构、不需要 ctx——5 个子类逐条转译）。
   // 与 ⑤ 门控独立（`--compression-prompt off` 不动本类，见 PlanLintOptions.sequence）。
-  if (opts?.sequence !== false) findings.push(...sequenceFindings(plan))
+  if (opts?.sequence !== false) findings.push(...sequenceFindings(plan, v3))
   // ⑦ 意图网（2026-09-15 P3；纯结构、不需要 ctx——6 个子类逐条转译，判据同 mesh-stats）。
   if (opts?.mesh !== false) findings.push(...meshFindings(plan))
   // ⑧ 理由层即时性（2026-09-21；需 ctx.cardFace 的 triggerDerived 派生位——advisory，见文件头）。
   if (opts?.reasonImmediacy !== false) findings.push(...reasonImmediacyFindings(plan, ctx))
   // ⑨ 调和弃牌（2026-09-29；纯结构 + 可选 ctx.cardFace 的名称/标签，advisory，见 tuningFindings）。
-  if (opts?.tuning !== false) findings.push(...tuningFindings(plan, ctx))
+  if (opts?.tuning !== false) findings.push(...tuningFindings(plan, ctx, opts))
   // ⑩ 意图脚本（2026-09-30 方案 B P2；纯结构，advisory，见 scriptFindings）。
   // 排在最后：static lint 回注行 ≤20 条，脚本类是新类，不应挤掉既有类别的可见性。
   if (opts?.script !== false) findings.push(...scriptFindings(plan))
@@ -844,8 +1178,13 @@ export function lintPlan(plan: GamePlanV1, ctx?: PlanLintContext, opts?: PlanLin
   // ⑯ 角色职责（2026-11-03 P1-4；无 roles 键 ⇒ 整类零 finding）。与 ⑩⑪⑫⑬⑭⑮ 同处置：
   // 新类排最后，不挤掉既有类别的回注位次。
   if (opts?.roles !== false) findings.push(...rolesFindings(plan, ctx))
-  if (opts?.reachability !== false) findings.push(...reachabilityFindings(plan, ctx))
-  return findings
+  if (opts?.reachability !== false) findings.push(...reachabilityFindings(plan, ctx, v3))
+  // 文案已明确声明“advisory lint, it never blocks the plan”的规则必须进入 advisory 桶。
+  // 统一在出口补齐可防漏标；非 V3 原样返回，保持 finding 对象与键集合不变。
+  if (!v3) return findings
+  return findings.map((finding) => finding.advisory === true || !finding.message.includes("advisory lint, it never blocks the plan")
+    ? finding
+    : { ...finding, advisory: true })
 }
 
 /**
@@ -996,7 +1335,7 @@ function reasonImmediacyFindings(plan: GamePlanV1, ctx?: PlanLintContext): PlanL
  * - defId 在 `allow_*` 之外 ⇒ 跳过（它不可能被弃）。
  * 全部为 warning 级，**绝不阻断**落盘（lint 全家同纪律）。
  */
-function tuningFindings(plan: GamePlanV1, ctx?: PlanLintContext): PlanLintFinding[] {
+function tuningFindings(plan: GamePlanV1, ctx?: PlanLintContext, opts?: PlanLintOptions): PlanLintFinding[] {
   const face = ctx?.cardFace
   if (!hasTuningRule(plan)) return []
   const out: PlanLintFinding[] = []
@@ -1044,6 +1383,7 @@ function tuningFindings(plan: GamePlanV1, ctx?: PlanLintContext): PlanLintFindin
       })
       continue
     }
+    if (opts?.discardBurnAdvisory === false) continue
     if (risky.length === 0) continue
     out.push({
       kind: "tuning",
@@ -1239,7 +1579,7 @@ export const DISCARD_BURN_ISSUE_PREFIX = "discard-burn:"
  * （console 中文警告行 + `sampling.discardBurnRisk`，见 `cli/plan-landing.ts`），
  * 绝不因为本类校验而让产物整体缺席（lint 全家"绝不阻断落盘"的纪律不变）。
  */
-export const DISCARD_BURN_RETRY_BUDGET = 1
+export const DISCARD_BURN_RETRY_BUDGET = 0
 
 /** 落盘前「弃牌自相残杀」校验结果（③，`checkDiscardBurn`；纯函数、无副作用） */
 export interface DiscardBurnCheck {
@@ -1295,8 +1635,12 @@ export function checkDiscardBurn(plan: GamePlanV1, ctx?: PlanLintContext): Disca
  * （author one-shot = `attempt < repair`、harness = `remaining > 0`）——本闸不替调用方
  * 判断轮次；只在"有机会"时才回注，否则一律放行落盘 + 留痕（不阻断产物）。
  */
-export function shouldFeedBackDiscardBurn(check: DiscardBurnCheck, used: number): boolean {
-  return check.defIds.length > 0 && used < DISCARD_BURN_RETRY_BUDGET
+export function shouldFeedBackDiscardBurn(
+  check: DiscardBurnCheck,
+  used: number,
+  budget: number = DISCARD_BURN_RETRY_BUDGET,
+): boolean {
+  return check.defIds.length > 0 && used < budget
 }
 
 /**
@@ -1954,13 +2298,40 @@ function estimateLegTrueZeroFindings(plan: GamePlanV1): PlanLintFinding[] {
 /**
  * ⑤ 重复模式转译：pattern-stats 的 PatternIssue → PlanLintFinding。
  * path 取该 issue 的首个 ruleRef（与 ruleVerdicts/patch 的寻址键同域）。
+ *
+ * ⑰（V3，`v3 = true`）：
+ * - 统计口径本身也换（`cloneKeyFlagWrites`: P2 克隆键纳入 `sets`/`setsTurn`；`issuePatterns`:
+ *   issue 带模式编号）——两处同源，保证"lint 报的家族"与"报告里的家族"一致；
+ * - P2 克隆家族 / P3 id 自冗余 / P4b 双 dice 闸 ⇒ advisory（只记统计）；
+ *   P1 / P1b / P4a / P5 保持 blocking（真冗余：删除或 hoist 都是净收益）。
  */
-function repetitionFindings(plan: GamePlanV1): PlanLintFinding[] {
-  return collectPlanPatternStats(plan).issues.map((issue) => ({
-    kind: "repetition" as const,
-    path: issue.ruleRefs[0] ?? "",
-    message: issue.message,
-  }))
+function repetitionFindings(plan: GamePlanV1, v3: boolean): PlanLintFinding[] {
+  const stats = v3
+    ? collectPlanPatternStats(plan, undefined, { cloneKeyFlagWrites: true, issuePatterns: true })
+    : collectPlanPatternStats(plan)
+  return stats.issues.map((issue) => {
+    const tag = v3 ? advisoryTagOfPattern(issue.pattern) : undefined
+    return {
+      kind: "repetition" as const,
+      path: issue.ruleRefs[0] ?? "",
+      message: issue.message,
+      ...(tag ?? {}),
+    }
+  })
+}
+
+/**
+ * ⑰ 的模式编号 → 降级原因（编号来自 `pattern-stats` 的 `PlanPatternCode`）。P1/P1b/P4a/P5
+ * 返回 undefined：它们是**真**冗余（逐字复制 / 真子集对 / 零选择性的 `dice.total >= 1` /
+ * mulligan 空键样板），删除或 hoist 都是净收益，不回注才是损失。
+ */
+function advisoryTagOfPattern(pattern: PlanPatternCode | undefined): ReturnType<typeof advisoryTagOf> | undefined {
+  switch (pattern) {
+    case "P2": return advisoryTagOf("clone-family")
+    case "P3": return advisoryTagOf("id-redundancy")
+    case "P4b": return advisoryTagOf("double-dice-gate")
+    default: return undefined
+  }
 }
 
 /**
@@ -1975,7 +2346,7 @@ function repetitionFindings(plan: GamePlanV1): PlanLintFinding[] {
  * 顺序放在既有 5 子类**之后**（保持既有 finding 在数组中的相对次序稳定；latch 是
  * 增量读数，不得挤掉既有 findings 的回注位次）。
  */
-function sequenceFindings(plan: GamePlanV1): PlanLintFinding[] {
+function sequenceFindings(plan: GamePlanV1, v3: boolean): PlanLintFinding[] {
   const probe = probeSequenceChains(plan)
   const out: PlanLintFinding[] = []
   for (const d of probe.deadEnds) {
@@ -2022,11 +2393,14 @@ function sequenceFindings(plan: GamePlanV1): PlanLintFinding[] {
   // pattern-stats.probeFlagLatches 的 JSDoc）。措辞 review 级：latch 有时是设计意图
   // （"组合已启动"类一次性进度标记），故只提示「保持 true 到对局结束」这一事实。
   for (const l of probeFlagLatches(plan)) {
-    out.push({
+    const f: PlanLintFinding = {
       kind: "sequence",
       path: l.ruleRef,
       message: `flag '${l.flag}' is latched true but never reset (write-true-without-false) — game-scope flags have no reset path (only turn-scope flags are cleared each round), so once set it stays true for the rest of the game; keep it only if the latch is intended`,
-    })
+    }
+    // ⑰①：latch 在 V3 规划里是**路线分叉锁**（一次性置位、后续规则据此互斥），
+    // 只记统计、不回注（v1 schema 无复位入口是该形态本身的结构，不是作者的错）。
+    out.push(v3 ? { ...f, ...advisoryTagOf("flag-latch") } : f)
   }
   return out
 }
@@ -2322,7 +2696,20 @@ function skillOwnerOf(when: readonly WhenConditionV1[] | undefined): number | nu
   return null
 }
 
-function checkActionCosts(spec: ActionSpecV1, when: readonly WhenConditionV1[] | undefined, path: string, ctx: PlanLintContext): PlanLintFinding[] {
+/**
+ * ⑰③：④ 的 **over** 分支在 `evolutionV3` 下只记统计（`under` 分支不受影响）。
+ *
+ * `over` = 闸值高于卡面费 ⇒ 两种合法解释：费用记错，或**骰子被预留给后续动作**（联合
+ * 预留骰闸，V3 明确鼓励的写法：`dice.total >= 5` ∧ `dice.electro+omni >= 3` 才能在
+ * 2 费仙跳墙之后确认还留有爆发预算）。处方不唯一 ⇒ 风格观测。
+ * `under` 相反：闸值低于卡面费 ⇒ then 在闸恰好满足时**必然 miss**，是真实死规则，
+ * 仍按 blocking 回注（含未降级时的 `suspected cost mistake` 文案）。
+ */
+function overTagOf(direction: GateComparison["direction"], v3: boolean): Partial<PlanLintFinding> {
+  return v3 && direction === "over" ? advisoryTagOf("cost-over") : {}
+}
+
+function checkActionCosts(spec: ActionSpecV1, when: readonly WhenConditionV1[] | undefined, path: string, ctx: PlanLintContext, v3 = false): PlanLintFinding[] {
   const out: PlanLintFinding[] = []
   // c2（2026-09-19 P3）：先取 when 的费用修正来源证据，**赋能跳腿必须先于 under/over
   // 比较**（方案 §2.4 风险 7：`changeCardCostType(Void)` 使元素闸与卡面费用**类型**的
@@ -2338,7 +2725,7 @@ function checkActionCosts(spec: ActionSpecV1, when: readonly WhenConditionV1[] |
     if (!costs) return out
     for (const gate of gates) {
       const cmp = compareGateVariants(gate, [costs])
-      if (cmp) out.push({ kind: "card-face", path, message: gateFinding(`action card ${spec.card_def_id}`, gate, cmp, cmp.costs, sources.deducts) })
+      if (cmp) out.push({ kind: "card-face", path, message: gateFinding(`action card ${spec.card_def_id}`, gate, cmp, cmp.costs, sources.deducts), ...overTagOf(cmp.direction, v3) })
     }
     return out
   }
@@ -2350,7 +2737,7 @@ function checkActionCosts(spec: ActionSpecV1, when: readonly WhenConditionV1[] |
     if (variants.length === 0) return out
     for (const gate of gates) {
       const cmp = compareGateVariants(gate, variants)
-      if (cmp) out.push({ kind: "card-face", path, message: gateFinding(face.subject, gate, cmp, cmp.costs, sources.deducts) })
+      if (cmp) out.push({ kind: "card-face", path, message: gateFinding(face.subject, gate, cmp, cmp.costs, sources.deducts), ...overTagOf(cmp.direction, v3) })
     }
   }
   return out
@@ -2536,7 +2923,7 @@ function checkSkillDefId(spec: ActionSpecV1 | undefined, path: string, ctx: Plan
   }]
 }
 
-function cardFaceFindings(chain: ChainRef, ctx: PlanLintContext): PlanLintFinding[] {
+function cardFaceFindings(chain: ChainRef, ctx: PlanLintContext, v3 = false): PlanLintFinding[] {
   const out: PlanLintFinding[] = []
   chain.rules.forEach((rule, i) => {
     const path = `${chain.path}[${i}]`
@@ -2545,7 +2932,7 @@ function cardFaceFindings(chain: ChainRef, ctx: PlanLintContext): PlanLintFindin
       return
     }
     out.push(...checkSkillDefId(rule.then, path, ctx))
-    out.push(...checkActionCosts(rule.then, rule.when, path, ctx))
+    out.push(...checkActionCosts(rule.then, rule.when, path, ctx, v3))
     out.push(...checkHpGates(rule.when, path, ctx))
     out.push(...checkDamageMin(rule.then, rule.when, path, ctx))
   })
@@ -3247,7 +3634,7 @@ function hasExecutableThreatGate(atoms: readonly SimpleWhenConditionV1[]): boole
   )
 }
 
-function reachabilityFindings(plan: GamePlanV1, ctx?: PlanLintContext): PlanLintFinding[] {
+function reachabilityFindings(plan: GamePlanV1, ctx?: PlanLintContext, v3 = false): PlanLintFinding[] {
   const out: PlanLintFinding[] = []
   const isKnownDeck = plan.context?.opponent?.kind === "known_deck"
   const checkWhenGate = (when: readonly WhenConditionV1[] | undefined, path: string, allowInsertBeforeHint: boolean, insertBeforeSet: boolean): void => {
@@ -3293,11 +3680,14 @@ function reachabilityFindings(plan: GamePlanV1, ctx?: PlanLintContext): PlanLint
       const hasHpGate = atoms.some((a) => a.field === `self.characters.${targetId}.hp`)
       const isLethalDefense = atoms.some((a) => a.field === "opp.threat.lethal" && a.op === "==" && a.value === true)
       if (hasAliveGate && !hasHpGate && !isLethalDefense) {
-        out.push({
+        const f: PlanLintFinding = {
           kind: "reachability",
           path: `${path}.when`,
           message: `proactive switchActive to ${targetId} checks self.characters.${targetId}.alive without an HP floor (self.characters.${targetId}.hp >= N) — this can rotate in a near-dead character to be one-shot on the next turn; prefer gating on self.characters.${targetId}.hp >= N. advisory lint, it never blocks the plan`,
-        })
+        }
+        // ⑰⑦：交棒血线——V3 的"爆发后交棒"是有计划的一次性换人（`opp.threat` 侧已可兜底），
+        // 血线下限属风格观测，只记统计。
+        out.push(v3 ? { ...f, ...advisoryTagOf("switch-hp-floor") } : f)
       }
     }
   }

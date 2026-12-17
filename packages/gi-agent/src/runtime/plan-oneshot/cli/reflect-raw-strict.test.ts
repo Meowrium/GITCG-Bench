@@ -100,4 +100,25 @@ describe("reflect-improvement P0 strict raw portfolio reflection", () => {
       if (expected === "failed") expect(outcome.result).toBeUndefined()
     }, 30_000)
   }
+
+  it("strict 候选优先给结构错位诊断（plan 形状键在 depth 0），准入不放宽", async () => {
+    // 回归：strict 路径原先先报 `unexpected final command keys: intents`，模型拿不到
+    // 「把计划挪进 .result」这条可执行提示；两处都是拒收（salvageAllowed=false），
+    // 因此只调换提示优先级、不改变准入。
+    dir = await mkdtemp(join(tmpdir(), "raw-placement-"))
+    const gate = new ReflectRawStrict(dir, { deckCode, gameVersion })
+    const outcome = await runAgentLoop({
+      label: "reflect", system: "s", initialUser: "u", maxTurns: 1, moduleBudget: 0, perTurnModuleLimit: 0,
+      llm: { temperature: 0, maxTokens: 50, thinking: false, stream: false },
+      strictCandidate: { repairOnce: false, claimRepair: () => gate.claimRepair() },
+      resolveModules: async () => [],
+      responder: async () => ({ content: JSON.stringify({ action: "final", intents: [{ id: "setup", entry_priority: 1, rules: [] }], rules: [] }) }),
+      applyPatch: async () => ({ ok: true, issues: [] }),
+      check: async (_action, data) => ({ ok: true, issues: [], result: data }),
+    })
+    expect(outcome.status).toBe("failed")
+    expect(String(outcome.stats.error)).toContain("structure mismatch")
+    expect(String(outcome.stats.error)).toContain("plan-placement error, not a zero-rule plan")
+    expect(String(outcome.stats.error)).not.toContain("unexpected final command keys")
+  }, 30_000)
 })

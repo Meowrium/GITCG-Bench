@@ -27,6 +27,9 @@ import type { IntentTransitionReasonV2, IntentVerdictV2, ScriptEventV2, ScriptPo
 import type { SpendReason } from "./spend-planner.js"
 // L1-3/L1-5 K1b：`chosen.scoreBreakdown` 的载荷类型单一来源（纯类型导入，无运行时环）
 import type { TieBreakBreakdown } from "./action-match.js"
+// WP2 / V3 opt-in：`intent.layer` / `script.layer` 的层槽位键类型（纯类型导入：
+// expression/types.ts 不反向依赖本模块，无运行时环）
+import type { PlanExprLayerKey } from "./expression/types.js"
 
 /**
  * lean 模式（traceSignatures="lean"）的签名指针算法：整份 stateSignature 的
@@ -244,7 +247,33 @@ export interface MulliganEvidence {
   matchesRequested: boolean | null
 }
 
+export interface TacticalGuardTrace {
+  candidateIndex?: number
+  proposedBy?: Pick<NonNullable<PlanTraceEntry["matchedRule"]>, "scope" | "priority" | "layer" | "layerLabel" | "intentId">
+  cardDefId: number
+  decision: "block" | "allow" | "abstain"
+  reason: string
+  outcomes: number
+  /** Distinct public certificate gates that prevented an outcome from being verified. */
+  probeRefusals?: readonly string[]
+}
+
+export interface TacticalSolverTrace {
+  version: number
+  decision: "rule_chain" | "lethal" | "initiative"
+  guards?: TacticalGuardTrace[]
+  nodesSpent?: number
+  proof?: import("./turn-solver.js").TacticalSolverTrace
+  forcedLoss?: import("./turn-solver.js").TacticalSolverTrace
+  proofStatus?: "uncertified-view" | "no-eligible-action" | "rpc-mismatch" | "engine-error"
+  /** Public certificate exclusions, never private hands, dice faces, seeds, or a raw exception. */
+  proofBlockers?: readonly string[]
+  revalidation?: "confirmed" | "released"
+  initiative?: { intentId: string; layer: string }
+}
+
 export interface PlanTraceEntry {
+  endPhaseSnapshot?: import("./end-phase-engine.js").EndPhaseEngineSnapshot
   seq: number
   round: number
   turn: number
@@ -257,6 +286,10 @@ export interface PlanTraceEntry {
    * 口径见 docs/chance-branching.md「执行层」一节。
    */
   chance?: import("./chance-executor.js").ChanceTraceRecord
+  /** Opt-in relaxed public-view immediate dice-producer guard readings (`relaxedDiceGuard`). */
+  diceGuard?: TacticalGuardTrace[]
+  /** Bounded zero-omniscience local search reading (`GamePlanV1.localSearch`). */
+  localSearch?: import("./local-search.js").LocalSearchTrace
   method: "action" | "chooseActive" | "switchHands" | "rerollDice" | "selectCard"
   /** 预留：与 game_state_log 暂停点下标的对齐位，执行期恒为 null */
   stateLogIndex: number | null
@@ -300,6 +333,9 @@ export interface PlanTraceEntry {
     scriptStep?: number
   } | null
   fallbackUsed: boolean
+  /** Only emitted when a plan opts into the separate defeat replacement section. */
+  tacticalSolver?: TacticalSolverTrace
+  defeatReplacement?: { source: "onDefeatChooseActive" | "legacy_opening" | "first_candidate"; ruleIndex?: number; layer?: RuleLayer; layerLabel?: string }
   fallbackPolicy?: string
   /**
    * 增量可选键（B5，2026-11-09）：`chooseActive` 兜底分支的**候选角色完整顺序**
@@ -661,6 +697,21 @@ export interface PlanTraceEntry {
     from: string | null
     actions: number
     entryPriority?: number
+    /**
+     * **V3 opt-in 的层归属**（`evolutionV3 === true` 才落键；缺省 ⇒ 旧 trace 形状逐字节不变）。
+     *
+     * 值 = 产出本意图视图的**层槽位键**（`PlanExprLayerKey`：`"general"` /
+     * `single:<label>` / `""` = 旧单树）。为什么必须有它：一个 portfolio 对局里
+     * **每层各有一个意图槽位**（`intentSlots` 按 `layerDefs[].slotKey` 分开存），
+     * 而旧 trace 的 `intent` 键**不带层**⇒ 事后无法判断这条转移属于 general 还是
+     * single。V3 的 `joinV3Slices` 因此只能把「该局最后一条意图」贴到**每一层**的
+     * 读数上——那是错的（层间串扰），等价于把每局所有转移分配给每一层。
+     *
+     * 带上本键后，消费侧可以按 `(gameDir, planSide, layer)` 精确 join：
+     * 只有 `intent.layer === 该行 layer` 的条目才配到该层；没有层标记的旧条目
+     * 一律 `unknown`，**不**跨层借用、也不退化成"全部层共用"。
+     */
+    layer?: PlanExprLayerKey
   }
   /**
    * GamePlanV2 判定触发记录（§4.4）：同一决策点至多一条；仅 A) 判定退出时落该键。
@@ -803,6 +854,18 @@ export interface PlanTraceEntry {
      * 单数三键仍是"终局事件"的便捷读法。
      */
     events?: Array<{ step: number; event: ScriptEventV2; policy?: ScriptPolicyV2 }>
+    /**
+     * **V3 opt-in 的层归属**（`evolutionV3 === true` 才落键；缺省 ⇒ 旧 trace 形状逐字节不变）。
+     *
+     * 口径与 `intent.layer` **逐字同源**：值 = 产出本脚本事件的层槽位键
+     * （`PlanExprLayerKey`）。同一决策点上，general 层与 single 层可以各自推进自己的
+     * 脚本游标（`intentSlots` 按 `slotKey` 分开存）⇒ 不带层的 `script` 键事后无法
+     * 归属到层，V3 的层 join 也就无从做对。
+     *
+     * 落键纪律：与 `intent.layer` 同时落（同一 `evolutionV3` 开关）；`script.events`
+     * 的逐项事件**不**重复带层——它们与单数三键同属本层，层的单一来源是本键。
+     */
+    layer?: PlanExprLayerKey
   }
 }
 

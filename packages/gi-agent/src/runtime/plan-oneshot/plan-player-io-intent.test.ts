@@ -43,6 +43,7 @@ import { SandboxRunner } from "../../sandbox/runner.js"
 import { PolicyPlayerIO } from "../io/policy-player-io.js"
 import { BaselinePolicy } from "../policy/baseline-policy.js"
 import { PlanPlayerIO } from "./plan-player-io.js"
+import { TURN_SOLVER_VERSION } from "./evolution/turn-solver-config.js"
 import { formatRuleKey } from "./rule-key.js"
 import { loadPlanWithValidation } from "./batch-runner.js"
 import { loadReplayCorpus, replayChainPointKeys } from "./plan-replay.js"
@@ -164,6 +165,99 @@ const act = async (
 }
 
 const actionEntries = (trace: PlanTraceFile) => trace.entries.filter((e) => e.method === "action")
+
+describe("V4 roll and defeat RPCs", () => {
+  it("previews the General entry without consuming it; independent Single rule is only a fallback", async () => {
+    const general = v2([intent({ id: "r1", entry_when: [cond("round", "==", 1)], rules: [rule(1, { action_case: "declareEnd" })] })])
+    general.opening.reroll = [{ intentIds: ["r1"], buckets: [{ kind: "anySame", count: 3, priority: 1 }, { kind: "element", element: "hydro", count: 3, priority: 2 }], keepOmni: false, reason: "two buckets" }]
+    const single = v2([])
+    single.opening.reroll = [{ keepElements: ["omni"], reason: "independent" }]
+    const io = ioOf(general, { single: { plan: single, label: "train" } })
+    const roll = async (round: number) => {
+      const state = fakeState(round)
+      state.player[0].dice = [2, 2, 8, 3, 3, 3, 4, 8]
+      io.notify({ state } as never)
+      const reply = await io.rpc(createRpcRequest("rerollDice", {}))
+      if (reply.response?.$case !== "rerollDice") throw new Error("expected reroll")
+      return reply.response.value.diceToReroll
+    }
+    expect(await roll(2)).toEqual([2, 2, 3, 3, 3, 4])
+    expect(await roll(1)).toEqual([4, 8])
+    expect(await roll(1)).toEqual([4, 8])
+    const decision = await act(io, ["useSkill", "declareEnd"])
+    expect(actionEntries(decision.trace)[0].intent).toMatchObject({ id: "r1", transition: "entry", actions: 0 })
+  })
+
+  it("combines intent and global protection before discard preferences, with actual card entity ids", async () => {
+    const general = v2([intent({ id: "combo", handPolicy: { protect: [{ cardDefId: 1001 }], preferDiscard: [{ cardDefId: 1003, priority: 2 }, { cardDefId: 1004, priority: 20 }] } })])
+    general.handPolicy = { protect: [{ cardDefId: 1002 }], preferDiscard: [{ cardDefId: 1001, priority: 100 }] }
+    general.rules = [rule(1, { action_case: "elementalTuning" }), rule(2, { action_case: "declareEnd" })]
+    const io = ioOf(general)
+    const state = fakeState(2)
+    const handCard = [1001, 1002, 1003, 1004].map((definitionId, i) => ({ definitionId, id: 40 + i }))
+    io.notify({ state: { ...state, player: [{ ...state.player[0], handCard }, state.player[1]] } } as never)
+    const tune = (removedCardId: number): RpcAction => ({ ...candidateOf("elementalTuning"), action: { $case: "elementalTuning", value: { removedCardId, targetDice: PbDiceType.PYRO } } })
+    for (const [ids, expected] of [[[40, 41, 42, 43], 3], [[40, 41], 2]] as const) {
+      const reply = await io.rpc(createRpcRequest("action", { action: [...ids.map(tune), candidateOf("declareEnd")] }))
+      if (reply.response?.$case !== "action") throw new Error("expected action")
+      expect(reply.response.value.chosenActionIndex).toBe(expected)
+    }
+  })
+
+  it("applies the declared last playable round inclusively, without treating low active HP as a deadline", async () => {
+    const plan = v2([])
+    plan.handPolicy = { latePlayMaxRound: [{ cardDefId: 331802, round: 4 }] }
+    plan.rules = [rule(1, { action_case: "playCard", card_def_id: 331802 }), rule(2, { action_case: "declareEnd" })]
+    const io = ioOf(plan)
+    for (const [round, expected] of [[4, 0], [5, 1]]) {
+      const state = fakeState(round)
+      state.player[0].character[0].health = 2
+      io.notify({ state } as never)
+      const play = { ...candidateOf("declareEnd"), action: { $case: "playCard", value: { cardId: 40, cardDefinitionId: 331802, targetIds: [], willBeEffectless: false } } } as RpcAction
+      const reply = await io.rpc(createRpcRequest("action", { action: [play, candidateOf("declareEnd")] }))
+      if (reply.response?.$case !== "action") throw new Error("expected action")
+      expect(reply.response.value.chosenActionIndex).toBe(expected)
+    }
+  })
+
+  it("ends for initiative only on the successful intent's opt-in, even after entering a different intent", async () => {
+    for (const flagOnA of [true, false]) {
+      const plan = v2([
+        intent({ id: "A", entry_priority: 100, entry_when: [cond("round", "==", 1)], success_when: [cond("round", "==", 2)], allowEarlyEndForInitiative: flagOnA }),
+        intent({ id: "B", entry_when: [cond("round", ">=", 2)], allowEarlyEndForInitiative: !flagOnA, rules: [rule(80, { action_case: "elementalTuning" })] }),
+      ])
+      const io = new PlanPlayerIO({ side: 0, plan, gameData: data, layered: true,
+        turnSolver: { enabled: true, version: TURN_SOLVER_VERSION, maxNodes: 64, maxDepth: 3, maxBranches: 4 },
+        trace: { side: 0, planId: plan.planId, parentPlanId: null, opponentPolicy: "baseline" } })
+      await act(io, ["declareEnd"], { round: 1 })
+      const result = await act(io, ["elementalTuning", "declareEnd"], { round: 2 })
+      expect(result.chosen).toBe(flagOnA ? 1 : 0)
+      const entries = actionEntries(result.trace)
+      expect(entries).toHaveLength(2)
+      expect(entries[1].intent?.id).toBe("B")
+      if (flagOnA) {
+        expect(entries[1].tacticalSolver?.initiative).toEqual({ intentId: "A", layer: "general" })
+        expect(entries[1].matchedRule).toBeNull()
+      } else expect(entries[1].tacticalSolver?.initiative).toBeUndefined()
+    }
+  })
+
+  it("uses separate replacement rules only after setup, falling back to the actual opening rule", async () => {
+    const plan = v2([])
+    plan.opening.chooseActive = [{ characterDefId: deck0.characters[1], reason: "opening" }]
+    plan.onDefeatChooseActive = [{ targetDefId: deck0.characters[2], when: [cond("round", "==", 2)], reason: "replacement" }]
+    const io = ioOf(plan)
+    for (const [round, expectedId, source] of [[0, 12, undefined], [2, 13, "onDefeatChooseActive"], [3, 12, "legacy_opening"]] as const) {
+      const state = fakeState(round)
+      state.player[0].character[0].defeated = round !== 0
+      io.notify({ state } as never)
+      const reply = await io.rpc(createRpcRequest("chooseActive", { candidateIds: [12, 13] }))
+      if (reply.response?.$case !== "chooseActive") throw new Error("expected replacement")
+      expect(reply.response.value.activeCharacterId).toBe(expectedId)
+      expect(io.getTraceFile().entries.at(-1)?.defeatReplacement?.source).toBe(source)
+    }
+  })
+})
 
 // ── ② 合成 mesh：entry → edge → verdict ─────────────────────────────────
 

@@ -24,7 +24,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
-import { artifactMeshCounters, countZeroChainPlans, recountArtifactCounters, runAgentLoop, artifactPlansOf, chainFlagKeyOfRuleRef, classifyIssueText, verdictRuleRefWarnings } from "./agent-loop.js"
+import { artifactMeshCounters, countZeroChainPlans, formatJsonParseFailureHint, recountArtifactCounters, runAgentLoop, artifactPlansOf, chainFlagKeyOfRuleRef, classifyIssueText, verdictRuleRefWarnings } from "./agent-loop.js"
 import { createModuleResolver } from "./modules.js"
 import { writeHarnessSidecars } from "./plan-landing.js"
 import type { AgentLoopLlmOptions, HarnessChatMessage, ModuleRequest, PayloadCheck, ServedModule } from "./agent-loop.js"
@@ -1855,6 +1855,57 @@ describe("D1 修复：zeroChainPlans 按落地树重算（patch 兜底）", () =
     expect(outcome.turns[0].feedback).toContain("plan-placement error, not a zero-rule plan")
     expect(outcome.turns[0].feedback).not.toContain("plan has zero rules")
   })
+
+  it("depth-0 的 V2 intents 同样按结构错位报（不是零规则稿）", async () => {
+    // 回归：PLAN_SHAPE_KEYS 旧集合缺 `intents` ⇒ 只把意图网留在 action 同级的 V2 稿
+    // 不被识别成「放错位置」，模型收到的是「缺 plan / 零规则」这类错诊断。
+    const outcome = await runAgentLoop({
+      ...BASE,
+      maxTurns: 2,
+      resolveModules: makeResolver(),
+      responder: makeResponder([
+        JSON.stringify({ action: "final", intents: [{ id: "setup", entry_priority: 1, rules: [] }], rules: [] }),
+        JSON.stringify({ action: "final", plan: { good: true } }),
+      ]),
+    })
+    expect(outcome.turns[0].feedback).toContain("action level (depth 0)")
+    expect(outcome.turns[0].feedback).toContain("intents")
+    expect(outcome.turns[0].feedback).toContain("plan-placement error, not a zero-rule plan")
+    expect(outcome.turns[0].feedback).not.toContain("plan has zero rules")
+  })
+
+  it("嵌套的 V2 意图网片段（无 opening）也报实际路径", async () => {
+    const outcome = await runAgentLoop({
+      ...BASE,
+      maxTurns: 2,
+      resolveModules: makeResolver(),
+      responder: makeResponder([
+        JSON.stringify({ action: "final", plan: { predictions: { intents: [{ id: "setup", entry_priority: 1, rules: [] }], rules: [] } } }),
+        JSON.stringify({ action: "final", plan: { good: true } }),
+      ]),
+    })
+    expect(outcome.turns[0].feedback).toContain("$.plan.predictions (depth 2)")
+    expect(outcome.turns[0].feedback).toContain("intents")
+    expect(outcome.turns[0].feedback).toContain("plan-placement error, not a zero-rule plan")
+    expect(outcome.turns[0].feedback).not.toContain("plan has zero rules")
+  })
+
+  it("switch_route 的 unit 提示与校验集一致：含 intent:<intentId>", async () => {
+    // 回归：route-audit 的 ROUTE_SWITCH_UNIT_RE 与 plan-graft 都接受 intent:<id>，
+    // 但协议提示只列 opening / fallback / rules / phase:<phaseId> ⇒ 模型不会去用意图单元。
+    const outcome = await runAgentLoop({
+      ...BASE,
+      maxTurns: 2,
+      resolveModules: makeResolver(),
+      applySwitchRoute: async () => ({ ok: true, issues: [] }),
+      responder: makeResponder([
+        JSON.stringify({ action: "bogus" }),
+        JSON.stringify({ action: "final", plan: { good: true } }),
+      ]),
+    })
+    expect(outcome.turns[0].feedback).toContain("phase:<phaseId>")
+    expect(outcome.turns[0].feedback).toContain("intent:<intentId>")
+  })
 })
 
 // ── P2 交付物 6（设计 §6.3 网状腿）：意图网计数器 = 落地树的机械读数 ────────────
@@ -2073,5 +2124,183 @@ describe("mesh 计数器（intents / intentEdges / zeroIntentPlans / authorAttem
       "repetitionFixed", "sequence", "sequenceFixed",
       "totalAttempts", "zeroChainPlans", "zeroIntentPlans",
     ])
+  })
+})
+
+/**
+ * WP4：修错回合（`--v3-sandbox`）的驱动器侧语义。
+ *
+ * 三条纪律各自钉一个反例：
+ * ① **没调用就不加轮**：不给 applySandbox / 给了但没发 sandbox 命令 ⇒ 轮次与改动前一致；
+ * ② **受理才 +1**：受理的调用换来一轮（夹紧 ≤2）；被拒的调用一轮都不换；
+ * ③ **修错后仍能 final**：追加轮写在 maxTurns 之外，用满 COR 之后仍能交出 final，
+ *    且 `remaining` 仍按生产轮次算（工具轮恒 0），既有闸口判定不被污染。
+ */
+describe("runAgentLoop · sandbox correction rounds (WP4)", () => {
+  /** 只认 payload.good === true 的校验（与文件内 check 同口径） */
+  const draftGood = JSON.stringify({ action: "draft", plan: { good: true } })
+  const draftBad = JSON.stringify({ action: "draft", plan: { good: false } })
+  const finalGood = JSON.stringify({ action: "final", plan: { good: true } })
+  const sandboxCmd = JSON.stringify({
+    action: "sandbox",
+    tool: "dry_run_opening",
+    opening: [{ action_case: "useSkill" }],
+    ownHand: [1],
+    ownDice: [3],
+  })
+
+  it("① 不给 applySandbox ⇒ 协议里没有 sandbox，轮次与产物键都不变", async () => {
+    const fixture: Fixture = { calls: [] }
+    const outcome = await runAgentLoop({
+      ...BASE,
+      maxTurns: 2,
+      responder: makeResponder([sandboxCmd, finalGood], fixture),
+      resolveModules: makeResolver(),
+    } as never)
+    expect(fixture.calls).toHaveLength(2)
+    expect(outcome.status).toBe("final")
+    // Mental 臂：无 sandbox 统计键（旁档里连键都没有）
+    expect(outcome.stats.sandbox).toBeUndefined()
+    // 第一轮是协议错误（unknown action），不是沙盒受理
+    expect(outcome.stats.protocolErrors).toBe(1)
+  })
+
+  it("② 给 applySandbox 但模型不调用 ⇒ 不加任何轮（未调用不能白加）", async () => {
+    const fixture: Fixture = { calls: [] }
+    let applied = 0
+    const outcome = await runAgentLoop({
+      ...BASE,
+      maxTurns: 2,
+      applySandbox: async () => { applied++; return { ok: true, feedback: "would be served" } },
+      sandboxCorrection: { max: 2 },
+      responder: makeResponder([draftBad, finalGood], fixture),
+      resolveModules: makeResolver(),
+    } as never)
+    expect(applied).toBe(0)
+    expect(fixture.calls).toHaveLength(2)
+    expect(outcome.stats.sandbox?.corGranted).toBe(0)
+    expect(outcome.stats.sandbox?.callsAccepted).toBe(0)
+  })
+
+  it("③ 受理的调用换来一轮：两轮预算 + 1 次工具 = 3 次请求，且仍能 final", async () => {
+    const fixture: Fixture = { calls: [] }
+    const seen: number[] = []
+    const outcome = await runAgentLoop({
+      ...BASE,
+      maxTurns: 2,
+      applySandbox: async (_payload: unknown, pos?: { turn: number; remaining: number }) => {
+        seen.push(pos?.turn ?? 0)
+        return { ok: true, feedback: "Sandbox dry_run_opening ...\nVerdict: ok" }
+      },
+      sandboxCorrection: { max: 2 },
+      responder: makeResponder([sandboxCmd, draftGood, finalGood], fixture),
+      resolveModules: makeResolver(),
+    } as never)
+    expect(outcome.status).toBe("final")
+    // 工具换来的那一轮真的发生了（3 次请求 > maxTurns=2）
+    expect(fixture.calls).toHaveLength(3)
+    expect(seen).toEqual([1])
+    expect(outcome.stats.sandbox?.callsAccepted).toBe(1)
+    expect(outcome.stats.sandbox?.corGranted).toBe(1)
+    // 工具命令与 request_modules 同档：不计 attempt
+    expect(outcome.stats.counters.droppedAttempts).toBe(0)
+  })
+
+  it("④ 被拒的调用不换轮：ok=false ⇒ 请求次数仍等于 maxTurns", async () => {
+    const fixture: Fixture = { calls: [] }
+    const outcome = await runAgentLoop({
+      ...BASE,
+      maxTurns: 2,
+      applySandbox: async () => ({ ok: false, feedback: "refused" }),
+      sandboxCorrection: { max: 2 },
+      responder: makeResponder([sandboxCmd, finalGood], fixture),
+      resolveModules: makeResolver(),
+    } as never)
+    expect(fixture.calls).toHaveLength(2)
+    expect(outcome.stats.sandbox?.callsRejected).toBe(1)
+    expect(outcome.stats.sandbox?.corGranted).toBe(0)
+  })
+
+  it("⑤ COR 硬夹紧到 2：连发三次工具也只加两轮，且第 3 次之后 final 仍能落地", async () => {
+    const fixture: Fixture = { calls: [] }
+    // 预算推演：maxTurns=2；turn1 工具(+1 ⇒ 上限 3)、turn2 工具(+1 ⇒ 上限 4)、
+    // turn3 工具（COR 已用满 ⇒ 协议拒绝、不加轮）、turn4 final。
+    const outcome = await runAgentLoop({
+      ...BASE,
+      maxTurns: 2,
+      applySandbox: async () => ({ ok: true, feedback: "served" }),
+      // 传 99 也必须夹到 2（驱动器侧再夹一次）
+      sandboxCorrection: { max: 99 },
+      responder: makeResponder([sandboxCmd, sandboxCmd, sandboxCmd, finalGood], fixture),
+      resolveModules: makeResolver(),
+    } as never)
+    expect(outcome.stats.sandbox?.corMax).toBe(2)
+    expect(outcome.stats.sandbox?.callsAccepted).toBe(2)
+    expect(outcome.stats.sandbox?.corGranted).toBe(2)
+    // 第 3 次工具命令发生在超预算轮：不作数为 sandbox 命令（协议层已不列它）
+    expect(outcome.stats.protocolErrors).toBe(1)
+    // 修错之后仍能 final
+    expect(outcome.status).toBe("final")
+  })
+
+  it("⑥ 追加轮的 remaining 仍是 0（既有闸口判定不被工具污染）", async () => {
+    const positions: Array<{ turn: number; remaining: number }> = []
+    const fixture: Fixture = { calls: [] }
+    await runAgentLoop({
+      ...BASE,
+      maxTurns: 2,
+      applySandbox: async (_payload: unknown, pos?: { turn: number; remaining: number }) => {
+        positions.push({ turn: pos?.turn ?? -1, remaining: pos?.remaining ?? -1 })
+        return { ok: true, feedback: "served" }
+      },
+      sandboxCorrection: { max: 2 },
+      // 第 1 轮工具；第 2 轮工具（生产轮已满）；随后 final
+      responder: makeResponder([sandboxCmd, sandboxCmd, finalGood], fixture),
+      resolveModules: makeResolver(),
+    } as never)
+    // 第 2 次工具发生在 turn=2（生产轮最后一轮）⇒ remaining=0，而不是被追加轮抬高
+    expect(positions).toEqual([{ turn: 1, remaining: 1 }, { turn: 2, remaining: 0 }])
+  })
+})
+
+describe("formatJsonParseFailureHint 与 JSON 解析报错定位片段", () => {
+  it("直接携带 position 的 JSON 语法错误会给出错误点上下文片段", () => {
+    const prefix = "a".repeat(160)
+    const raw = `\`\`\`json\n{"action":"draft","pad":"${prefix}","when":[{"field":"anyOf":[{"field":"dice.total"}]}]}\n\`\`\``
+    const hint = formatJsonParseFailureHint(raw, "Expected ',' or '}' after property value in JSON at position 214")
+    expect(hint).toContain("Syntax location:")
+    expect(hint).toContain("<<< ERROR HERE >>>")
+    expect(hint).toContain("anyOf")
+  })
+
+  it("缺闭合引号触发 no brace-balanced JSON object found 时回退定位真实引号缺口", async () => {
+    const broken = `{"action":"final","plan":{"rules":[{"priority":10,"when":[{"field":"hand.hasCard.322007,"op":"==","value":true}],"then":{"action_case":"declareEnd"}}]}}`
+    const hint = formatJsonParseFailureHint(broken, "no brace-balanced JSON object found in the output")
+    expect(hint).toContain("Syntax location (")
+    expect(hint).toContain("<<< ERROR HERE >>>")
+    expect(hint).toContain("hand.hasCard.322007")
+
+    const outcome = await runAgentLoop({
+      ...BASE,
+      maxTurns: 2,
+      resolveModules: makeResolver(),
+      responder: (() => {
+        const script = [
+          { content: broken, finishReason: "stop" },
+          { content: JSON.stringify({ action: "final", plan: { good: true } }), finishReason: "stop" },
+        ]
+        let i = 0
+        return async () => script[Math.min(i++, script.length - 1)]
+      })(),
+    })
+    expect(outcome.status).toBe("final")
+    expect(outcome.stats.responseEvents.jsonParseFailures).toBe(1)
+    expect(outcome.turns[0]!.feedback).toContain("Protocol error: no brace-balanced JSON object found in the output")
+    expect(outcome.turns[0]!.feedback).toContain("<<< ERROR HERE >>>")
+    expect(outcome.turns[0]!.feedback).toContain("hand.hasCard.322007")
+  })
+
+  it("非 JSON 散文输出不伪造片段（返回空串）", () => {
+    expect(formatJsonParseFailureHint("not json at all", "no JSON object found in the output")).toBe("")
   })
 })

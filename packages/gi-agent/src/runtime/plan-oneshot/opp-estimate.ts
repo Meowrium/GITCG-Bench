@@ -147,6 +147,12 @@ export class OpponentEstimateTracker {
     },
   ) {}
 
+  copy(): OpponentEstimateTracker {
+    const copy = new OpponentEstimateTracker(this.deckCards, this.deps)
+    for (const [id, n] of this.revealedCopies) copy.revealedCopies.set(id, n)
+    return copy
+  }
+
   /** 对手座位号（0|1）由调用方按本局席位传入 */
   track(mutations: readonly MutationEnvelope[] | undefined, opponentSeat: 0 | 1): void {
     if (!mutations || mutations.length === 0) return

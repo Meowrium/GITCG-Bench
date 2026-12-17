@@ -433,6 +433,7 @@ import {
   CHAIN_RULE_REF_ADVICE,
   DECISION_CLAUSE_ORDER,
   PLAN_SCHEMA_SPEC,
+  V3_CLAUSES,
   authorSystemPrompt,
   authorSystemPromptFor,
   buildAuthorSystemPrompt,
@@ -450,6 +451,13 @@ import {
   reflectSystemPrompt,
   substNumber,
   substPlaceholder,
+  v3ClauseDrift,
+  V4_CLAUSES,
+  V4_REWRITE_APPENDIX,
+  applyV4AuthorOverlay,
+  applyV4ReflectOverlay,
+  applyV3PromptFixes,
+  v4ClauseDrift,
 } from "./plan-prompts.js"
 import {
   formatRouteAuditEvidenceSection,
@@ -790,7 +798,9 @@ author: "e3c124221e62db77",
 // 2026-10-11 重钉（**本批 = 修复批②：顶层段 patch op + claim 纪律统一**，详注见文件头）：
 //   683fee477269d3dc → 6a3a28632f2de5d5（唯一断点 = 两个 reflect 模板的 claim 纪律句；
 //   基座 / author 模板 / 两条 on 通道片段零改动 ⇒ 本档的 author 值不动，作不变证据）
-reflectOracle: "4a24699024f2f266",
+// 2026-12-02 重钉（止血零命中误删 + revise 清空 sets/setsTurn 批）：reflectOracle 4a24699024f2f266 → b8e975e501987303 /
+//   reflectEngineOnly 117abbd6893c5e52 → 9dc8014cb9d51f22（reflect-system*.md zero-hit 豁免文案；author 未动）
+reflectOracle: "b8e975e501987303",
     // ddb85df836123c2e → 508a924d112f46d4（同上，只随基座动）
         // 2026-09-18 重钉（第六次）：508a924d112f46d4 → b95734d39a31d646（同上，只随基座动）
     // 2026-09-20 重钉（第七次 = P2-8/P2-9 机制传递审计）：b95734d39a31d646 → d329ce625ed6c99f（基座新增 mulligan when / 中层 switchHands 隔离 / selectCard 三段）
@@ -800,7 +810,7 @@ reflectOracle: "4a24699024f2f266",
 // 2026-10-04 晚 ④批：estimate 肯定式要求 + 手牌级适用性澄清：aab25d4840e4e2b4 → 6c38c95eff3190fa（基座 L15 追加肯定式配额要求与适用性澄清）
 // 2026-10-05 重钉（L1-3/L1-5 K1b「声明式价值表 + 加权 tie-break」）：6c38c95eff3190fa → cde301256536d907（基座 plan-schema-spec.md 的 `then` 内联 schema 补 `scoreWeights` 键 + 新增 `scoreWeights` / `values` 两条 bullet ⇒ 三档旗标态都拼基座）
 // 2026-10-11 重钉（本批 = 修复批②）：23a8f7d966e9e145 → 19259d28410c568d（同上一行，engine-only 模板的 claim 纪律句与 mandatory 条同步改写）
-reflectEngineOnly: "117abbd6893c5e52",
+reflectEngineOnly: "9dc8014cb9d51f22",
   } as const
 
   it("两个 reflect 变体同步区分官方历史读数与修订后预测", () => {
@@ -965,7 +975,9 @@ author: "6c459c6eb30c33fb",
 // 2026-10-04 晚 ④批：estimate 肯定式要求 + 手牌级适用性澄清：ae69e2c28f12a1a3 → 98344b0ca87088d3（基座 L15 追加肯定式配额要求与适用性澄清）
 // 2026-10-09 重钉（L1-10 整局计数批）：5a8661e282ffd9b6 → 82624b68fa497cfa（reflect 提示词同拼序列 on 通道）
 // 2026-10-11 重钉（本批 = 修复批②：顶层段 op + claim 纪律统一）：1f92d3e77b585834 → 6ce64474e3579bb7（reflect 模板级文案；on 通道与基座未动）
-reflectOracle: "969e1f6ab9ddd754",
+// 2026-12-02 重钉（止血零命中误删 + revise 清空 sets/setsTurn 批）：reflectOracle 969e1f6ab9ddd754 → 2e8962f63f2fb2da /
+//   reflectEngineOnly d9f2fa9d651d9e3d → dfd8437f6a1db256
+reflectOracle: "2e8962f63f2fb2da",
     // f9f6e3eb798914bb → cce55812c8e7166b
         // 2026-09-18 重钉（第六次）：cce55812c8e7166b → d04f6177d6c3c92e（基座 threat 行 + legend）
     // 2026-09-20 重钉（第七次 = P2-8/P2-9 机制传递审计）：d04f6177d6c3c92e → da20c4960d61e23d（基座新增 mulligan when / 中层 switchHands 隔离 / selectCard 三段）
@@ -975,7 +987,7 @@ reflectOracle: "969e1f6ab9ddd754",
 // 2026-10-04 晚 ④批：estimate 肯定式要求 + 手牌级适用性澄清：91af9f0951c6dae4 → 353f64e78fbaaf0f（基座 L15 追加肯定式配额要求与适用性澄清）
 // 2026-10-09 重钉（L1-10 整局计数批）：fb86ab27abcba464 → be806a66eb0236a3（同上）
 // 2026-10-11 重钉（本批）：97d3ac2abf0dacc7 → 6405a3d300956144（reflect engine-only 模板级文案）
-reflectEngineOnly: "d9f2fa9d651d9e3d",
+reflectEngineOnly: "dfd8437f6a1db256",
   } as const
 
   it("on 态：三变体都含序列设施章节与写作纪律（schema 末尾 + Planning advice 续写）", () => {
@@ -1225,7 +1237,15 @@ describe("起草形态 V2 开关（--strategy-form v1|v2；P2 §5.1）", () => {
 //   `mesh-authoring.md` 同步写作纪律；v1/reflect/patch 值零变化（本文件机检）。
 //   旧 → 新：89b67f76d38332f2 → 46390c56d646b293 / 949fca71062c9458 → 4454d3f107b628f5 /
 //   d708d2167aba3919 → ad03a0cfc21ba139 / 9248f179de6913ce → 8403dc2ab148792b。
-author: "ae82d2ce8bd869f5",
+// 2026-11-29 重钉（Strategy 1 V2 intent authoring 护栏批）：`mesh-authoring.md` 新增
+//   Global-Complete, Intent-Delta 与 Local-first guardrails (hard-validated)；v1/reflect/patch 值零变化。
+//   旧 → 新：ae82d2ce8bd869f5 → b335572ae084352d / de799413cb4820ef → 4ea05988d666ee96 /
+//   86121a6717b2642e → 0e740f19acb90960 / 75088ddaba07bfd8 → e3f696e5b3023d3c。
+// 2026-12-05 重钉（mesh-authoring 写作纪律去字段路径）：把 `context.opponent.kind == "unknown_deck"`
+//   改成作者上下文散文（对手牌组未知时起草的 general 臂），修 prompt-field-drift 的 CG-L4-01 白名单漂移；
+//   仅 author 值动，v1/reflect/patch 值零变化（本文件机检）。
+//   旧 → 新：b335572ae084352d → a6d6acb1ec9af4b2。
+author: "a6d6acb1ec9af4b2",
     // 49a2e1f63d14bf12 → db603d46f03c9722
         // 2026-09-18 重钉（第六次）：db603d46f03c9722 → 93781a9b8efc9293（同上）
     // 2026-09-20 重钉（第七次 = P2-8/P2-9 机制传递审计）：93781a9b8efc9293 → 4c10acd319eae85d（基座新增 mulligan when / 中层 switchHands 隔离 / selectCard 三段）
@@ -1234,7 +1254,7 @@ author: "ae82d2ce8bd869f5",
 // 2026-10-04 晚 ③批：L461 收窄 + estimate 反例条款：77ea3c519c8bb01b → b962659bc810ca1c（基座 L15 加反例句 + author-system/harness-protocol 的 General 层限定）
 // 2026-10-04 晚 ④批：estimate 肯定式要求 + 手牌级适用性澄清：b962659bc810ca1c → 70be903cde6857ac（基座 L15 追加肯定式配额要求与适用性澄清）
 // 2026-10-09 重钉（L1-10 整局计数批）：2b0c289ec9e4cbfa → 1c5310bccab80fb7（同上）
-authorHarness: "de799413cb4820ef",
+authorHarness: "a1df8d476defd8a0",
     // 7556e2ba8184ccdb → 6a55eb681371f4c8
         // 2026-09-18 重钉（第六次）：6a55eb681371f4c8 → 9735bab271916286（同上）
     // 2026-09-20 重钉（第七次 = P2-8/P2-9 机制传递审计）：9735bab271916286 → 352849a20fc249d3（基座新增 mulligan when / 中层 switchHands 隔离 / selectCard 三段）
@@ -1244,7 +1264,7 @@ authorHarness: "de799413cb4820ef",
 // 2026-10-04 晚 ④批：estimate 肯定式要求 + 手牌级适用性澄清：75c56fca1eecc2c7 → 240fbb9be84e9374（基座 L15 追加肯定式配额要求与适用性澄清）
 // 2026-10-09 重钉（L1-10 整局计数批）：5d940d1f13d10b2d → a9538fe84bbb2251（同上）
 // 2026-11-11 重钉（t5 受限 prompt 修复批）：678baf312144adee → d708d2167aba3919（candidates-author.md 新增 mechanisms 数组一行；reflect/compose 侧零变化）
-authorCandidates: "86121a6717b2642e",
+authorCandidates: "2ffc6b7204ad0646",
     // 399049979f53db7e → 102480492aacbea2
         // 2026-09-18 重钉（第六次）：102480492aacbea2 → 03ef6a9e8799f031（压缩 off + 序列 on ⇒ 基座 + sequence-fields）
     // 2026-09-20 重钉（第七次 = P2-8/P2-9 机制传递审计）：03ef6a9e8799f031 → ebda8df7d5604b23（基座新增 mulligan when / 中层 switchHands 隔离 / selectCard 三段）
@@ -1253,7 +1273,7 @@ authorCandidates: "86121a6717b2642e",
 // 2026-10-04 晚 ③批：L461 收窄 + estimate 反例条款：5194978cf6d0ef6b → 9777f6042577f1a8（基座 L15 加反例句 + author-system/harness-protocol 的 General 层限定）
 // 2026-10-04 晚 ④批：estimate 肯定式要求 + 手牌级适用性澄清：9777f6042577f1a8 → 38355946c14514e2（基座 L15 追加肯定式配额要求与适用性澄清）
 // 2026-10-09 重钉（L1-10 整局计数批）：9a2f96c06bfcc0df → d92aa8002b5a81be（压缩 off + 序列 on ⇒ 仍拼 sequence-fields.md）
-authorCompressionOff: "75088ddaba07bfd8",
+authorCompressionOff: "daf8051ca4568bc3",
   } as const
 
   it("v1 臂 == 缺省（显式传 v1 不改变字节；v1 臂 sha 见 ON_BASELINE 注释）", () => {
@@ -1265,6 +1285,8 @@ authorCompressionOff: "75088ddaba07bfd8",
       expect(REFLECT_SYSTEM_PROMPT).not.toContain(marker)
       expect(REFLECT_SYSTEM_PROMPT_ENGINE_ONLY).not.toContain(marker)
     }
+    expect(AUTHOR_SYSTEM_PROMPT).not.toContain("Global-Complete, Intent-Delta")
+    expect(AUTHOR_SYSTEM_PROMPT).not.toContain("Local-first guardrails (hard-validated)")
     // 存量基线常量与 OFF/ON_BASELINE 同源（2026-09-21 fast/slow 口径债批重钉后取新值；
     // 2026-10-04 opp.estimate.* 进恒定注入闭集批次随基座再钉；
     // 2026-10-04 晚 ②批（worked example 入闭集）再钉；
@@ -1282,6 +1304,8 @@ authorCompressionOff: "75088ddaba07bfd8",
     // V2 spec 段落在 schema 章节内（plan-schema-spec 末尾），authoring 纪律在 {{GAME_RULES}} 之后
     expect(v2.indexOf("# GamePlanV2 intent layer")).toBeGreaterThan(v2.indexOf("# GamePlanV1 rule semantics"))
     expect(v2.indexOf("# Intent mesh authoring")).toBeGreaterThan(v2.indexOf("# GamePlanV2 intent layer"))
+    expect(v2).toContain("Global-Complete, Intent-Delta")
+    expect(v2).toContain("Local-first guardrails (hard-validated)")
     for (const p of [
       buildAuthorSystemPrompt(true, PROTOCOL, "on", "on", "v2"),
       buildCandidatesSystemPrompt(3, "on", "on", "v2"),
@@ -1524,20 +1548,28 @@ describe("intent script 宏动作序列开关（--option-sequences on|off；方�
   //   ⑩ 片段字节变化；reflect 四值 / patch 四值零变化（⑫ 与 patch 章节未动，机检）。
   //   旧 → 新：784d9b00687fbe9a → e9c412c4418e9c7a / c1f65885604b56d7 → 92cfc6692a8efa3d /
   //   0884a00e9cc92581 → a25bbe4d0289a26f / d6999e7f1f66d15f → e559b5cf19cbef6a。
+  // 2026-11-29 重钉（Strategy 1 V2 intent/script authoring 护栏批）：author 四值随 `mesh-authoring.md`
+  //   与 `intent-script-advice.md` 再动；reflect 四值 / patch 四值零变化。
+  //   旧 → 新：0fabd0cdcf1e7b53 → 77f4c40f128c9fc1 / 883f895f06e082a6 → 5537803a75eece96 /
+  //   c9afd171cc3146b3 → b772afeafe30aa5e / 4252166a8631caf3 → bfbae3e2f6630bd3。
+  // 2026-12-02 重钉（reflect-system*.md zero-hit 豁免 + harness-patch-reflect.md `sets/setsTurn: null`）：
+  //   仅 reflect/patch 8 条变动，author 4 条零变化。
+  // 2026-12-05 重钉（mesh-authoring 写作纪律去字段路径，同 V2_BASELINE）：仅 author 值动。
+  //   旧 → 新：77f4c40f128c9fc1 → 17b90b10742e9249。
   const SCRIPT_ON_BASELINE = {
-    author: "0fabd0cdcf1e7b53",
-    authorHarness: "883f895f06e082a6",
+    author: "17b90b10742e9249",
+    authorHarness: "43155e67d7cd68bb",
     // 2026-11-11 t5 受限 prompt 修复批：7569447a5e0b222b → 0884a00e9cc92581（同上，仅 candidates 段变化）
-    authorCandidates: "c9afd171cc3146b3",
-    authorCompressionOff: "4252166a8631caf3",
-    reflectOracle: "1397743339d0ed9b",
-    reflectEngineOnly: "993fd3b35537c365",
-    reflectOracleCompressionOff: "94d7d1e1c253ef59",
-    reflectEngineOnlyCompressionOff: "320441c7128d1b71",
-    patchOracleHarness: "fe63a47b1d66e8ec",
-    patchEngineOnlyHarness: "7692b85383647894",
-    patchOracleHarnessCompressionOff: "80cc627aa9d5119c",
-    patchEngineOnlyHarnessCompressionOff: "0ccf7aff968f319c",
+    authorCandidates: "888c7ca9f07ce3e8",
+    authorCompressionOff: "5cdd4597e5a05e29",
+    reflectOracle: "61e7ab5d14b89235",
+    reflectEngineOnly: "eecb60c0c16881f1",
+    reflectOracleCompressionOff: "136c0ea0e93f5f2c",
+    reflectEngineOnlyCompressionOff: "e01869c9a891bcfa",
+    patchOracleHarness: "cb9ff9019388e846",
+    patchEngineOnlyHarness: "c69210d795df2c5b",
+    patchOracleHarnessCompressionOff: "09a9912ff1711409",
+    patchEngineOnlyHarnessCompressionOff: "9a530ed0b43cf37d",
   } as const
 
   it("验收①：off 臂 == 缺省 == 改动前基线（显式 off 不改变任何字节）", () => {
@@ -1557,22 +1589,22 @@ describe("intent script 宏动作序列开关（--option-sequences on|off；方�
     // 2026-10-11 重钉（本批 = 修复批②：顶层段 op + claim 纪律统一）：**8 条 reflect 值同步换新、
     // author 六条（OFF.author / ON.author / V2 四条）零变化**（断点在 reflect 模板，author 路径未动）。
     expect(sha16(authorSystemPrompt("off", "off"))).toBe("e3c124221e62db77") // OFF_BASELINE.author
-    expect(sha16(reflectSystemPrompt("oracle", "off", "off"))).toBe("4a24699024f2f266") // OFF_BASELINE.reflectOracle
-    expect(sha16(reflectSystemPrompt("engine-only", "off", "off"))).toBe("117abbd6893c5e52") // OFF_BASELINE.reflectEngineOnly
+    expect(sha16(reflectSystemPrompt("oracle", "off", "off"))).toBe("b8e975e501987303") // OFF_BASELINE.reflectOracle
+    expect(sha16(reflectSystemPrompt("engine-only", "off", "off"))).toBe("9dc8014cb9d51f22") // OFF_BASELINE.reflectEngineOnly
     expect(sha16(authorSystemPrompt("on", "on"))).toBe("6c459c6eb30c33fb") // ON_BASELINE.author
-    expect(sha16(reflectSystemPrompt("oracle", "on", "on"))).toBe("969e1f6ab9ddd754") // ON_BASELINE.reflectOracle
-    expect(sha16(reflectSystemPrompt("engine-only", "on", "on"))).toBe("d9f2fa9d651d9e3d") // ON_BASELINE.reflectEngineOnly
+    expect(sha16(reflectSystemPrompt("oracle", "on", "on"))).toBe("2e8962f63f2fb2da") // ON_BASELINE.reflectOracle
+    expect(sha16(reflectSystemPrompt("engine-only", "on", "on"))).toBe("dfd8437f6a1db256") // ON_BASELINE.reflectEngineOnly
     // (strategyForm=v2, optionSequences=off) 四条 = 改动前 V2_BASELINE（本批最关键的一条）
-    expect(sha16(authorSystemPrompt("on", "on", "v2", [], "off"))).toBe("ae82d2ce8bd869f5") // V2_BASELINE.author
-    expect(sha16(buildAuthorSystemPrompt(true, PROTOCOL, "on", "on", "v2", [], "off"))).toBe("de799413cb4820ef") // V2_BASELINE.authorHarness
+    expect(sha16(authorSystemPrompt("on", "on", "v2", [], "off"))).toBe("a6d6acb1ec9af4b2") // V2_BASELINE.author
+    expect(sha16(buildAuthorSystemPrompt(true, PROTOCOL, "on", "on", "v2", [], "off"))).toBe("a1df8d476defd8a0") // V2_BASELINE.authorHarness
     // 2026-11-11 t5 受限 prompt 修复批：678baf312144adee → d708d2167aba3919
-    expect(sha16(buildCandidatesSystemPrompt(3, "on", "on", "v2", [], "off"))).toBe("86121a6717b2642e") // V2_BASELINE.authorCandidates
-    expect(sha16(authorSystemPrompt("off", "on", "v2", [], "off"))).toBe("75088ddaba07bfd8") // V2_BASELINE.authorCompressionOff
+    expect(sha16(buildCandidatesSystemPrompt(3, "on", "on", "v2", [], "off"))).toBe("2ffc6b7204ad0646") // V2_BASELINE.authorCandidates
+    expect(sha16(authorSystemPrompt("off", "on", "v2", [], "off"))).toBe("daf8051ca4568bc3") // V2_BASELINE.authorCompressionOff
     // PATCH 四值（optionSequences 显式 off 与缺省同字节；reflect 路径的 ⑫ 占位行删除）
-    expect(sha16(buildReflectSystemPrompt(true, PROTOCOL, true, "oracle", "on", "on", [], "off"))).toBe("07f72f683d8ffc86") // PATCH_BASELINE.oracleHarness
-    expect(sha16(buildReflectSystemPrompt(true, PROTOCOL, true, "engine-only", "on", "on", [], "off"))).toBe("2776412145516a85") // PATCH_BASELINE.engineOnlyHarness
-    expect(sha16(buildReflectSystemPrompt(true, PROTOCOL, true, "oracle", "off", "off", [], "off"))).toBe("a0c391aa2ded487d") // PATCH_BASELINE.oracleHarnessCompressionOff
-    expect(sha16(buildReflectSystemPrompt(true, PROTOCOL, true, "engine-only", "off", "off", [], "off"))).toBe("1c7789bc796422ae") // PATCH_BASELINE.engineOnlyHarnessCompressionOff
+    expect(sha16(buildReflectSystemPrompt(true, PROTOCOL, true, "oracle", "on", "on", [], "off"))).toBe("0c84454720c91695") // PATCH_BASELINE.oracleHarness
+    expect(sha16(buildReflectSystemPrompt(true, PROTOCOL, true, "engine-only", "on", "on", [], "off"))).toBe("317da2a7725649db") // PATCH_BASELINE.engineOnlyHarness
+    expect(sha16(buildReflectSystemPrompt(true, PROTOCOL, true, "oracle", "off", "off", [], "off"))).toBe("7ac349b334695955") // PATCH_BASELINE.oracleHarnessCompressionOff
+    expect(sha16(buildReflectSystemPrompt(true, PROTOCOL, true, "engine-only", "off", "off", [], "off"))).toBe("53c508f62066ed1c") // PATCH_BASELINE.engineOnlyHarnessCompressionOff
   })
 
   it("off 臂：⑩⑪⑫ 三组文案全部不拼、占位符不残留（author / reflect / patch 全路径）", () => {
@@ -1887,7 +1919,10 @@ describe("P3.5 reflect patch 协议：意图层 op 文案 + mesh claim 语法（
 //   两个 harness-protocol（mandatory ↔ omit 矛盾的统一口径），patch 臂两者都拼。
 //   旧 → 新：b354538b28fd7f49 → 5e4d1b7dea2d5338 / 79a0c55422f40143 → 70e2ed125da5295d /
 //   61548367e349cfa8 → ed00a7b5ed6902b9 / f7384071d37bebd3 → 6b9e350e4a519ab1。
-oracleHarness: "07f72f683d8ffc86",
+// 2026-12-02 重钉（止血零命中误删 + revise 清空 sets/setsTurn 批）：
+//   07f72f683d8ffc86 → 0c84454720c91695 / 2776412145516a85 → 317da2a7725649db /
+//   a0c391aa2ded487d → 7ac349b334695955 / 1c7789bc796422ae → 53c508f62066ed1c。
+oracleHarness: "0c84454720c91695",
     // 9b927e4abb8f6e7b → b976ebfb9d08fac2
         // 2026-09-18 重钉（第六次）：b976ebfb9d08fac2 → 1cd29f34e9e6a6e4（同上）
     // 2026-09-20 重钉（第七次 = P2-8/P2-9 机制传递审计）：1cd29f34e9e6a6e4 → 77dbc08766aebd40（基座新增 mulligan when / 中层 switchHands 隔离 / selectCard 三段）
@@ -1900,7 +1935,7 @@ oracleHarness: "07f72f683d8ffc86",
 // 2026-10-09 重钉（L1-10 整局计数批）：839c60e988be4e00 → 855b4d312871a3ce（同上）
 // 2026-10-09 重钉（L1-4② 批收尾，同上）：4db56045bf22f99b → fc022bb6029696f4
 // 2026-10-11 重钉（本批 = 修复批②，同上）：fc022bb6029696f4 → 70e2ed125da5295d
-engineOnlyHarness: "2776412145516a85",
+engineOnlyHarness: "317da2a7725649db",
     // b2a181e86ec0a113 → ff17d78752cbf631（压缩 off + 序列 off ⇒ 只随基座新增行动）
         // 2026-09-18 重钉（第六次）：ff17d78752cbf631 → b01d89ce6fd22b7d（基座 threat 行 + legend（rule-economy / sequence-fields 不拼））
     // 2026-09-20 重钉（第七次 = P2-8/P2-9 机制传递审计）：b01d89ce6fd22b7d → a8e3e72e94ead7f7（基座新增 mulligan when / 中层 switchHands 隔离 / selectCard 三段）
@@ -1912,7 +1947,7 @@ engineOnlyHarness: "2776412145516a85",
 // 2026-10-04 晚 ④批：estimate 肯定式要求 + 手牌级适用性澄清：a333d0f0800373e4 → 1efcebcf72074f2e（基座 L15 追加肯定式配额要求与适用性澄清）
 // 2026-10-09 重钉（L1-4② 批收尾，同上）：948feccb06ae9e58 → ae6df589b4eb17a4
 // 2026-10-11 重钉（本批 = 修复批②，同上）：ae6df589b4eb17a4 → ed00a7b5ed6902b9
-oracleHarnessCompressionOff: "a0c391aa2ded487d",
+oracleHarnessCompressionOff: "7ac349b334695955",
     // a8d0b9dcf7a2d3c1 → 3aa502eb2908004e（同上）
         // 2026-09-18 重钉（第六次）：3aa502eb2908004e → 08a93c399d5587d7（同上）
     // 2026-09-20 重钉（第七次 = P2-8/P2-9 机制传递审计）：08a93c399d5587d7 → 4828ce8436880075（基座新增 mulligan when / 中层 switchHands 隔离 / selectCard 三段）
@@ -1924,7 +1959,7 @@ oracleHarnessCompressionOff: "a0c391aa2ded487d",
 // 2026-10-04 晚 ④批：estimate 肯定式要求 + 手牌级适用性澄清：adfbb9963a413551 → f0360e5ad5b25047（基座 L15 追加肯定式配额要求与适用性澄清）
 // 2026-10-09 重钉（L1-4② 批收尾，同上）：c18f11d908db1a3c → 0392c6d25e0ee2de
 // 2026-10-11 重钉（本批 = 修复批②，同上）：0392c6d25e0ee2de → 6b9e350e4a519ab1
-engineOnlyHarnessCompressionOff: "1c7789bc796422ae",
+engineOnlyHarnessCompressionOff: "53c508f62066ed1c",
   } as const
 
   it("新文案齐备：两块 + 意图层 op 行都在 --patch 模式（两变体）出现", () => {
@@ -2144,10 +2179,11 @@ engineOnlyHarnessCompressionOff: "1c7789bc796422ae",
     // 2026-09-18 第六次重钉（收尾波 3b）随基座 threat 行 + 两变体 legend 的 engine-pick 再钉；
     // 2026-09-20 第七次重钉（P2-8/P2-9）只随基座三段（mulligan when / 中层隔离 / selectCard）
     // 2026-10-11 重钉（本批 = 修复批②）：4 条 reflect 值随模板级 claim 纪律句再动，author 六值不动
-    expect(sha16(reflectSystemPrompt("oracle", "on", "on"))).toBe("969e1f6ab9ddd754")
-    expect(sha16(reflectSystemPrompt("engine-only", "on", "on"))).toBe("d9f2fa9d651d9e3d")
-    expect(sha16(reflectSystemPrompt("oracle", "off", "off"))).toBe("4a24699024f2f266")
-    expect(sha16(reflectSystemPrompt("engine-only", "off", "off"))).toBe("117abbd6893c5e52")
+    // 2026-12-02 重钉（止血零命中误删）：4 条 reflect 值随 zero-hit 豁免同步更新
+    expect(sha16(reflectSystemPrompt("oracle", "on", "on"))).toBe("2e8962f63f2fb2da")
+    expect(sha16(reflectSystemPrompt("engine-only", "on", "on"))).toBe("dfd8437f6a1db256")
+    expect(sha16(reflectSystemPrompt("oracle", "off", "off"))).toBe("b8e975e501987303")
+    expect(sha16(reflectSystemPrompt("engine-only", "off", "off"))).toBe("9dc8014cb9d51f22")
     // author 臂（v1 + v2）与 ON_BASELINE / V2_BASELINE 同源（同一批重钉，2026-09-21 fast/slow 口径债批；
     // 2026-10-04 opp.estimate.* 进恒定注入闭集批次：上方 10 值同步换新；
     // 2026-10-04 晚 ②批（worked example 入闭集）：10 值再次同步换新；
@@ -2155,11 +2191,11 @@ engineOnlyHarnessCompressionOff: "1c7789bc796422ae",
     // 2026-10-04 晚 ④批（estimate 肯定式要求 + 手牌级适用性澄清）：10 值第四次同步换新）
     expect(sha16(authorSystemPrompt("on", "on"))).toBe("6c459c6eb30c33fb")
     expect(sha16(authorSystemPrompt("off", "off"))).toBe("e3c124221e62db77")
-    expect(sha16(authorSystemPrompt("on", "on", "v2"))).toBe("ae82d2ce8bd869f5")
-    expect(sha16(buildAuthorSystemPrompt(true, PROTOCOL, "on", "on", "v2"))).toBe("de799413cb4820ef")
+    expect(sha16(authorSystemPrompt("on", "on", "v2"))).toBe("a6d6acb1ec9af4b2")
+    expect(sha16(buildAuthorSystemPrompt(true, PROTOCOL, "on", "on", "v2"))).toBe("a1df8d476defd8a0")
     // 2026-11-11 t5 受限 prompt 修复批：678baf312144adee → d708d2167aba3919
-    expect(sha16(buildCandidatesSystemPrompt(3, "on", "on", "v2"))).toBe("86121a6717b2642e")
-    expect(sha16(authorSystemPrompt("off", "on", "v2"))).toBe("75088ddaba07bfd8")
+    expect(sha16(buildCandidatesSystemPrompt(3, "on", "on", "v2"))).toBe("2ffc6b7204ad0646")
+    expect(sha16(authorSystemPrompt("off", "on", "v2"))).toBe("daf8051ca4568bc3")
   })
 })
 
@@ -2457,5 +2493,418 @@ describe("收敛修复：on 侧提示词写明收尾必填域与零命中键可�
     const truncated = formatRouteAuditEvidenceSection(evidence, { maxRuleRefs: 1 })
     expect(truncated).toContain("more rule keys omitted by the line limit")
     expect(truncated).toContain("the required set below can therefore be larger than what this list prints")
+  })
+})
+
+/**
+ * 演化形态 V3（`--evolution-v3`；2026-12-04 计划演化管线提案 §4.1）的提示词变体。
+ *
+ * 与前文所有 describe 的关系：V3 **不是**再拼一段片段，而是按逐字节锚点**替换**一批相反
+ * 条款（主动早结束 / 联合预留骰 / 护牌调和 / 一次性开局分叉 / 双层对称 V2），因此这里钉三类东西：
+ * ① **条款表自洽 + 锚点不漂移**（锚点取自模板原文；模板改了却漏改 V3 条款 ⇒ 这里红）；
+ * ② **V3 = false 逐字节等于改动前**（既有 14 条 sha 基线零变化；本档只补 V3 臂自己的基线）；
+ * ③ **V3 臂的内容与组合 sha**（12 条新基线：author 4 / reflect 4 / patch 4）。
+ *
+ * ⚠️ V3 的 12 条 sha 基线**随其锚点所在模板的任何改动而重钉**（锚点模板 = plan-schema-spec /
+ * author-system / mesh-authoring / harness-protocol-author / reflect-system(+engine-only) /
+ * harness-patch-reflect）：这些模板任何一处变更都会改变 V3 臂字节，正如既有 14 条基线随基座动。
+ */
+describe("演化形态 V3（--evolution-v3）的条款覆盖与组合基线", () => {
+  const sha16 = (s: string) => createHash("sha256").update(s, "utf-8").digest("hex").slice(0, 16)
+  const count = (haystack: string, needle: string) => haystack.split(needle).length - 1
+
+  /** 非 V3（改动前）的臂：V3 条款的锚点只可能在这些文本里 */
+  const authorPlain = authorSystemPrompt("on", "on", "v2")
+  const authorHarnessPlain = buildAuthorSystemPrompt(true, PROTOCOL, "on", "on", "v2")
+  const reflectOraclePlain = reflectSystemPrompt("oracle", "on", "on")
+  const reflectEnginePlain = reflectSystemPrompt("engine-only", "on", "on")
+  const patchHarnessPlain = buildReflectSystemPrompt(true, PROTOCOL, true, "oracle", "on", "on")
+
+  /** V3 臂（同一旗标态 + evolutionV3=true） */
+  const authorV3 = authorSystemPrompt("on", "on", "v2", [], "off", true)
+  const authorHarnessV3 = buildAuthorSystemPrompt(true, PROTOCOL, "on", "on", "v2", [], "off", true)
+  const reflectOracleV3 = reflectSystemPrompt("oracle", "on", "on", [], "off", true)
+  const reflectEngineV3 = reflectSystemPrompt("engine-only", "on", "on", [], "off", true)
+  const patchHarnessV3 = buildReflectSystemPrompt(true, PROTOCOL, true, "oracle", "on", "on", [], "off", "off", true)
+
+  it("条款表自洽：id 唯一、正文非空、marker 在正文里、追加型以锚点开头", () => {
+    expect(V3_CLAUSES.length).toBe(14)
+    expect(new Set(V3_CLAUSES.map((c) => c.id)).size).toBe(V3_CLAUSES.length)
+    // 作用面分组：shared 3（plan-schema-spec 两面共用）/ author 6 / reflect 4 / patch 1
+    const bySurface = (s: string) => V3_CLAUSES.filter((c) => c.surface === s).length
+    expect([bySurface("shared"), bySurface("author"), bySurface("reflect"), bySurface("patch")]).toEqual([3, 6, 4, 1])
+    for (const clause of V3_CLAUSES) {
+      expect(clause.replacement.length, clause.id).toBeGreaterThan(0)
+      expect(clause.replacement, clause.id).toContain(clause.marker)
+      // 追加型条款的正文必须原样保留锚点（否则"追加"名不副实，锚点断言也会失真）
+      if (clause.keepsAnchor) expect(clause.replacement.startsWith(clause.anchor), clause.id).toBe(true)
+    }
+    // 追加型恰好 4 条（原文那句继续存在，只是后面多一段）
+    expect(V3_CLAUSES.filter((c) => c.keepsAnchor).map((c) => c.id)).toEqual([
+      "author-early-end",
+      "author-symmetric-layers",
+      "author-symmetric-layers-harness",
+      "reflect-layer-keys",
+    ])
+  })
+
+  it("锚点零漂移：每条条款的锚点仍逐字节出现在它声明的模板原文里", () => {
+    // 反例意义：模板改了措辞但 V3 条款没跟 ⇒ 该条款在 V3 臂静默失效（少一条相反条款）
+    expect(v3ClauseDrift()).toEqual([])
+  })
+
+  it("off 态（evolutionV3=false / 缺省）逐字节等于改动前：既有 sha 基线零变化", () => {
+    expect(authorSystemPrompt("on", "on", "v2", [], "off", false)).toBe(authorSystemPrompt("on", "on", "v2"))
+    expect(reflectSystemPrompt("oracle", "on", "on", [], "off", false)).toBe(reflectSystemPrompt("oracle", "on", "on"))
+    expect(reflectSystemPrompt("engine-only", "on", "on", [], "off", false)).toBe(reflectSystemPrompt("engine-only", "on", "on"))
+    expect(buildReflectSystemPrompt(true, PROTOCOL, true, "oracle", "on", "on", [], "off", "off", false)).toBe(buildReflectSystemPrompt(true, PROTOCOL, true, "oracle", "on", "on"))
+    expect(buildAuthorSystemPrompt(true, PROTOCOL, "on", "on", "v2", [], "off", false)).toBe(buildAuthorSystemPrompt(true, PROTOCOL, "on", "on", "v2"))
+    // 既有基线（ON 三档）在 off 态继续成立：本批不重钉任何旧值
+    expect(sha16(authorSystemPrompt("on", "on"))).toBe("6c459c6eb30c33fb")
+    expect(sha16(reflectSystemPrompt("oracle", "on", "on"))).toBe("2e8962f63f2fb2da")
+    expect(sha16(reflectSystemPrompt("engine-only", "on", "on"))).toBe("dfd8437f6a1db256")
+    // V3 的 marker 一个字都不进 off 态
+    for (const clause of V3_CLAUSES) {
+      for (const text of [AUTHOR_SYSTEM_PROMPT, REFLECT_SYSTEM_PROMPT, REFLECT_SYSTEM_PROMPT_ENGINE_ONLY, authorPlain, reflectOraclePlain, reflectEnginePlain, patchHarnessPlain]) {
+        expect(text, clause.id).not.toContain(clause.marker)
+      }
+    }
+  })
+
+  it("author 臂：每条 author/shared 条款恰好替换一次（追加型保留原文）", () => {
+    for (const clause of V3_CLAUSES) {
+      if (clause.surface !== "author" && clause.surface !== "shared") continue
+      // harness 协议章节只在 agentic 臂里；其余三条模板都在 one-shot 臂里
+      const agentic = clause.templates.includes("harness-protocol-author")
+      const before = agentic ? authorHarnessPlain : authorPlain
+      const after = agentic ? authorHarnessV3 : authorV3
+      expect(count(before, clause.anchor), clause.id).toBe(1)
+      expect(count(after, clause.anchor), clause.id).toBe(clause.keepsAnchor ? 1 : 0)
+      expect(after, clause.id).toContain(clause.marker)
+    }
+    // 四条相反条款的原文逐字消失（V3 才有）
+    expect(authorV3).not.toContain("is allowed in only three cases")
+    expect(authorV3).not.toContain("must not raise a rule's dice gate above its card-face cost")
+    expect(authorV3).not.toContain("Keep `duplicates_only: true` (or an explicit `forbid_def_ids`")
+    expect(authorV3).not.toContain("**An intent is not a phase.**")
+  })
+
+  it("author 臂内容：主动早结束 / 联合预留骰 / 护牌调和 / 一次性开局分叉", () => {
+    expect(authorV3).toContain("this round's axis has already landed")
+    expect(authorV3).toContain("Only case ④ (ending because nothing matched")
+    expect(authorV3).toContain("joint reservation gate")
+    expect(authorV3).toContain("a gate held for a next-round follow-up forfeits the dice with the round")
+    expect(authorV3).toContain("protect the core, burn the rest")
+    expect(authorV3).toContain("one-time directed fork")
+    expect(authorV3).toContain("Once locked the fork must not be re-entered")
+    // 意图章节仍在，且骨干语义被改写而不是删掉
+    expect(authorV3).toContain("# Intent mesh authoring (V2 form")
+    expect(authorV3).toContain("An intent is not a phase — but it may be a one-shot fork.")
+  })
+
+  it("author 臂内容：双层对称 V2 + 层键 + Single 默认 insertBefore + 首发反事实契约", () => {
+    for (const text of [authorV3, authorHarnessV3]) {
+      expect(text).toContain("symmetric V2")
+      expect(text).toContain("single:<label>:intent:")
+      expect(text).toContain('"insertBefore": "global:<priority>"')
+      // 首发反事实的可机检契约（与 rule-chain 侧校验同源）：defId token 在 reason 里，
+      // when 只要求"真实开局条件"，不要求任何恒真/占位条件
+      expect(text).toContain("counterfactual:")
+      expect(text).toContain("decimal token")
+      expect(text).toContain("do **not** invent an always-true condition")
+      expect(text).toContain("never condition on the opponent's hidden hand")
+    }
+    // insertBefore 不得写到意图局部规则上（与 V2 执行语义一致）
+    expect(authorV3).toContain('do **not** put `insertBefore` on `intents[].rules[]`')
+    // 不得出现"when 里必须出现 General defId"的旧措辞（父批修正：依据在 reason）
+    expect(authorV3).not.toContain("`when` must contain one of the General opener character defIds")
+  })
+
+  it("V3 的 mesh 条款只随 v2 出现（v1 组合由 CLI 拒绝，构造器保持 no-op）", () => {
+    const v3OnV1 = authorSystemPrompt("on", "on", "v1", [], "off", true)
+    // 共享基座条款照常生效（它们与起草形态无关）
+    expect(v3OnV1).toContain("this round's axis has already landed")
+    // mesh 侧条款不出现（mesh-authoring / mesh-v2-spec 在 v1 下根本不拼）
+    expect(v3OnV1).not.toContain("one-time directed fork")
+    expect(v3OnV1).not.toContain("# GamePlanV2 intent layer")
+  })
+
+  it("reflect 臂：V2 形态可见 + option sequences 钉死 off + 无交叉污染", () => {
+    for (const text of [reflectOracleV3, reflectEngineV3]) {
+      // ① 完整 mesh spec 进反思面（提案 §4.1：解除对 "v1" 的硬编码）
+      expect(text).toContain("# GamePlanV2 intent layer")
+      // ② script 面关闭（option sequences 钉死 off）：两处脚本章节都不得出现
+      expect(text).not.toContain("# Intent scripts (`script`)")
+      expect(text).not.toContain("## Script step readouts")
+      // ③ 层键（V3 才有）
+      expect(text).toContain("Intent and script keys carry the same layer prefix")
+      // ④ 共享基座的三条修订也在反思面生效（否则反思面自相矛盾）
+      expect(text).toContain("this round's axis has already landed")
+      expect(text).toContain("joint reservation gate")
+      expect(text).toContain("protect the core, burn the rest")
+      // ⑤ 原相反条款消失
+      expect(text).not.toContain("is allowed in only three cases")
+      expect(text).not.toContain("must not raise a rule's dice gate above its card-face cost")
+    }
+    // 变体措辞各自到位、互不串台（engine-only 的锚点是 oracle 锚点的严格前缀 ⇒ 顺序敏感，
+    // 由 applyV3Clauses 的"长锚点优先"保证；本断言就是那条保护的反例哨）
+    expect(reflectOracleV3).toContain("a **deliberate early end is legal play**")
+    expect(reflectOracleV3).toContain("reservations are of two kinds")
+    expect(reflectOracleV3).not.toContain("not by itself")
+    expect(reflectEngineV3).toContain("a **deliberate early end is legal play**")
+    expect(reflectEngineV3).toContain("not by itself")
+    expect(reflectEngineV3).not.toContain("reservations are of two kinds")
+  })
+
+  it("reflect 臂：option sequences 传 on 也不改变字节（V3 契约钉死 off）", () => {
+    expect(reflectSystemPrompt("oracle", "on", "on", [], "on", true)).toBe(reflectOracleV3)
+    expect(reflectSystemPrompt("engine-only", "on", "on", [], "on", true)).toBe(reflectEngineV3)
+    expect(buildReflectSystemPrompt(true, PROTOCOL, true, "oracle", "on", "on", [], "on", "off", true)).toBe(patchHarnessV3)
+  })
+
+  it("patch 臂：解除组合模式下意图局部规则不可单条 revise/remove 的禁令（V3 才有）", () => {
+    expect(patchHarnessPlain).toContain("intent-local ruleRefs carry **no** layer prefix")
+    expect(patchHarnessPlain).not.toContain("intent-local rules **are** addressable inside a layer")
+    expect(patchHarnessV3).not.toContain("intent-local ruleRefs carry **no** layer prefix")
+    expect(patchHarnessV3).toContain("intent-local rules **are** addressable inside a layer")
+    expect(patchHarnessV3).toContain("general:intent:<intentId>:global:<priority>")
+    // patch 臂同时含 V3 的 reflect 基础段与 patch 章节
+    expect(patchHarnessV3).toContain("a **deliberate early end is legal play**")
+    expect(patchHarnessV3).toContain("# GamePlanV2 intent layer")
+  })
+
+  it("V3 臂不残留占位符（多档旗标态 × 两变体）", () => {
+    for (const text of [
+      authorV3,
+      authorHarnessV3,
+      buildCandidatesSystemPrompt(3, "on", "on", "v2", [], "off", true),
+      reflectOracleV3,
+      reflectEngineV3,
+      patchHarnessV3,
+      buildReflectSystemPrompt(true, PROTOCOL, true, "engine-only", "on", "on", [], "off", "off", true),
+    ]) {
+      expect(text).not.toMatch(/@@[A-Z_]+@@/)
+      expect(text).not.toMatch(/\{\{[A-Z_]+\}\}/)
+    }
+  })
+
+  it("authorSystemPromptFor：evolutionV3 三条起草路径都透传（缺省 false 逐字节等于直接构造）", () => {
+    const base = { moduleBudget: 12, perTurnModules: 4, compressionPrompt: "on" as const, strategyForm: "v2" as const }
+    expect(authorSystemPromptFor({ ...base, candidates: undefined, turns: 1, evolutionV3: true })).toBe(authorV3)
+    expect(authorSystemPromptFor({ ...base, candidates: 3, turns: 1, evolutionV3: true })).toBe(buildCandidatesSystemPrompt(3, "on", "on", "v2", [], "off", true))
+    // agentic 臂：同一 PROTOCOL 数值下与直接构造逐字节一致
+    expect(authorSystemPromptFor({ ...base, candidates: undefined, turns: 6, evolutionV3: true })).toBe(authorHarnessV3)
+    expect(authorSystemPromptFor({ ...base, candidates: undefined, turns: 1 })).toBe(authorPlain)
+    expect(authorSystemPromptFor({ ...base, candidates: undefined, turns: 1, evolutionV3: false })).toBe(authorPlain)
+  })
+
+  /**
+   * V3 臂的 12 条 sha16 基线（首次钉定：2026-12-04）。
+   *
+   * 复核口径：与同档非 V3 臂**同一旗标态**，只把最后一个实参置 true；协议数值取本文件
+   * 模块级的 `PROTOCOL`（maxTurns 6 / moduleBudget 12 / perTurnModules 4 / maxPatchOps 8）——
+   * 换协议数值即换字节，不得用其它数字复核本档。
+   *
+   * 2026-12-05 重钉（mesh-authoring 写作纪律去字段路径，同 V2_BASELINE）：仅 author 值动。
+   *   旧 → 新：26c7897c63d438e9 → 2144ad147b030d4e。
+   */
+  const V3_BASELINE = {
+    author: "2144ad147b030d4e",
+    authorHarness: "caeeb02889211097",
+    authorCandidates: "94ebee606535c74a",
+    authorCompressionOff: "28730f1099dc8ce1",
+    reflectOracle: "0a39a78078cd2f2f",
+    reflectEngineOnly: "9bc4c8c1c9c2180a",
+    reflectOracleCompressionOff: "88b6fb84241dbfad",
+    reflectEngineOnlyCompressionOff: "420fb2bd003e4230",
+    patchOracleHarness: "dfe0b82261a218b2",
+    patchEngineOnlyHarness: "5aeceb5ddf55516a",
+    patchOracleHarnessCompressionOff: "6e570ebfb235c674",
+    patchEngineOnlyHarnessCompressionOff: "09566315fdaccf1d",
+  } as const
+
+  it("V3 臂 sha 基线（12 条；同一旗标态只翻 evolutionV3）", () => {
+    expect(sha16(authorSystemPrompt("on", "on", "v2", [], "off", true))).toBe(V3_BASELINE.author)
+    expect(sha16(buildAuthorSystemPrompt(true, PROTOCOL, "on", "on", "v2", [], "off", true))).toBe(V3_BASELINE.authorHarness)
+    expect(sha16(buildCandidatesSystemPrompt(3, "on", "on", "v2", [], "off", true))).toBe(V3_BASELINE.authorCandidates)
+    expect(sha16(authorSystemPrompt("off", "on", "v2", [], "off", true))).toBe(V3_BASELINE.authorCompressionOff)
+    expect(sha16(reflectSystemPrompt("oracle", "on", "on", [], "off", true))).toBe(V3_BASELINE.reflectOracle)
+    expect(sha16(reflectSystemPrompt("engine-only", "on", "on", [], "off", true))).toBe(V3_BASELINE.reflectEngineOnly)
+    expect(sha16(reflectSystemPrompt("oracle", "off", "on", [], "off", true))).toBe(V3_BASELINE.reflectOracleCompressionOff)
+    expect(sha16(reflectSystemPrompt("engine-only", "off", "on", [], "off", true))).toBe(V3_BASELINE.reflectEngineOnlyCompressionOff)
+    expect(sha16(buildReflectSystemPrompt(true, PROTOCOL, true, "oracle", "on", "on", [], "off", "off", true))).toBe(V3_BASELINE.patchOracleHarness)
+    expect(sha16(buildReflectSystemPrompt(true, PROTOCOL, true, "engine-only", "on", "on", [], "off", "off", true))).toBe(V3_BASELINE.patchEngineOnlyHarness)
+    expect(sha16(buildReflectSystemPrompt(true, PROTOCOL, true, "oracle", "off", "on", [], "off", "off", true))).toBe(V3_BASELINE.patchOracleHarnessCompressionOff)
+    expect(sha16(buildReflectSystemPrompt(true, PROTOCOL, true, "engine-only", "off", "on", [], "off", "off", true))).toBe(V3_BASELINE.patchEngineOnlyHarnessCompressionOff)
+  })
+
+  it("V3 与既有档位正交：route-audit / 决策纪律 / 序列设施关掉时条款覆盖照常生效", () => {
+    // route-audit 片段仍追加在 patch 之后（V3 不改它的位置）
+    const withAudit = buildReflectSystemPrompt(true, PROTOCOL, true, "oracle", "on", "on", [], "off", "on", true)
+    expect(withAudit.startsWith(patchHarnessV3)).toBe(true)
+    expect(withAudit).toContain("# Route-level audit")
+    // 决策纪律条款集 + V3：两套注入互不干扰
+    const withDiscipline = authorSystemPrompt("on", "on", "v2", ["endchk", "idem"], "off", true)
+    expect(withDiscipline).toContain("this round's axis has already landed")
+    expect(withDiscipline).toContain("must be written as an explicit rule whose `when` names")
+    // 序列设施 off（控制臂）+ V3：条款覆盖仍然生效，且不进序列设施章节
+    const seqOffV3 = authorSystemPrompt("off", "off", "v2", [], "off", true)
+    expect(seqOffV3).toContain("protect the core, burn the rest")
+    expect(seqOffV3).not.toContain("# Sequence facilities")
+  })
+})
+
+/**
+ * 演化形态 V4（`--evolution-v4`；2026-12-09 V4 提案「全周期状态机结构约束」+ 阶段三）。
+ *
+ * V4 与 V3 的关系是**增量**：`--evolution-v4` 必须同时给 `--evolution-v3`，因此这里钉的是
+ * ① **缺省态逐字节不变**（`evolutionV4 = false` / 缺省 ⇒ 同一字符串引用；V3 与旧臂零变化）；
+ * ② **V4 条款表自洽 + 锚点零漂移**（锚点住在 **V3 的产物**里：V4 反转的正是 V3 写进去的
+ *    那几句相反条款，所以漂移检查必须端到端，见 `v4ClauseDrift()`）；
+ * ③ **V4 臂的内容**：`phaseClass` 三类词表与四条结构要求进了 shared 基座；「意图不得复刻
+ *    阶段切换」被反转；反射侧追加「阶段覆盖 vs 意图局部选错动作」两分诊断；重写侧追加
+ *    阶段网契约段。
+ */
+describe("演化形态 V4（--evolution-v4）的全周期阶段提示词", () => {
+  const sha16 = (s: string) => createHash("sha256").update(s, "utf-8").digest("hex").slice(0, 16)
+
+  /** V3 臂（V4 的基座；V4 条款只在这上面生效） */
+  const authorV3 = authorSystemPrompt("on", "on", "v2", [], "off", true)
+  const authorV3Harness = buildAuthorSystemPrompt(true, PROTOCOL, "on", "on", "v2", [], "off", true)
+  const reflectV3 = reflectSystemPrompt("engine-only", "on", "on", [], "off", true)
+  const patchV3 = buildReflectSystemPrompt(true, PROTOCOL, true, "engine-only", "on", "on", [], "off", "off", true)
+
+  /** V4 臂（同一旗标态 + V4 覆盖） */
+  const authorV4 = applyV4AuthorOverlay(authorV3, true)
+  const reflectV4 = applyV4ReflectOverlay(reflectV3, true)
+
+  it("缺省态零改动：overlay(false) 返回**同一个字符串**，V3 与旧臂逐字节不变", () => {
+    expect(applyV4AuthorOverlay(authorV3, false)).toBe(authorV3)
+    expect(applyV4ReflectOverlay(reflectV3, false)).toBe(reflectV3)
+    // V3 与既有档位：V4 关闭时一个 V4 marker 都不出现
+    for (const clause of V4_CLAUSES) expect(authorV3).not.toContain(clause.marker)
+    expect(reflectV3).not.toContain("# V4 full-cycle diagnosis")
+    // 既有 sha 基线在 V4 关闭态继续成立（V4 不重钉任何旧值）
+    expect(sha16(authorSystemPrompt("on", "on"))).toBe("6c459c6eb30c33fb")
+    expect(sha16(reflectSystemPrompt("oracle", "on", "on"))).toBe("2e8962f63f2fb2da")
+    expect(sha16(reflectSystemPrompt("engine-only", "on", "on"))).toBe("dfd8437f6a1db256")
+  })
+
+  it("条款表自洽：id 唯一、正文非空、marker 在正文里、追加型以锚点开头", () => {
+    expect(V4_CLAUSES.map((c) => c.id)).toEqual(["mesh-spec-stages", "author-mesh-stages", "author-mesh-fork-failure"])
+    expect(new Set(V4_CLAUSES.map((c) => c.id)).size).toBe(V4_CLAUSES.length)
+    for (const clause of V4_CLAUSES) {
+      expect(clause.replacement.length, clause.id).toBeGreaterThan(0)
+      expect(clause.replacement, clause.id).toContain(clause.marker)
+      if (clause.keepsAnchor) expect(clause.replacement.startsWith(clause.anchor), clause.id).toBe(true)
+    }
+    // 只有 shared 那一条是追加型（其余两条是纯替换：V4 要反掉 V3 的原句）
+    expect(V4_CLAUSES.filter((c) => c.keepsAnchor).map((c) => c.id)).toEqual(["mesh-spec-stages"])
+  })
+
+  it("锚点零漂移：每条 V4 条款的锚点仍逐字节出现在 V3 应用后的产物里", () => {
+    // 反例意义：V3 的替换正文改了措辞但 V4 条款没跟 ⇒ V4 臂静默少一条翻转
+    expect(v4ClauseDrift()).toEqual([])
+  })
+
+  it("author 侧：V3 的「意图不得复刻阶段切换」被反转，三类阶段词表与结构要求进提示词", () => {
+    // 纯替换：V3 那句原话必须消失（否则模型看到两套相反纪律）
+    expect(authorV4).not.toContain("Do not use intents to reproduce round- or stage-switching")
+    expect(authorV4).not.toContain("that is a phase in disguise, not a fork")
+    // V4 的替代正文与词表
+    expect(authorV4).toContain("the intent mesh **is** the full-cycle stage machine")
+    expect(authorV4).toContain("a mesh that only fires in round 1")
+    // 闭集词表（shared 基座列三值；author 条款给 opening 的显式写法）
+    expect(authorV4).toContain('`phaseClass` ∈ `\"opening\"` / `\"convert\"` / `\"close\"`')
+    expect(authorV4).toContain('`phaseClass: \"opening\"`')
+    // shared 基座的字段说明四条结构要求
+    expect(authorV4).toContain("V4 stage classes (`phaseClass`; required in the V4 arm)")
+    expect(authorV4).toContain("at least one intent of **each** class")
+    expect(authorV4).toContain("different** classes (a cross-stage transition")
+    expect(authorV4).toContain("after round 1")
+    // 锚点本体（追加型）仍在：V3 的其余条款一条不少
+    expect(authorV4).toContain("protect the core, burn the rest")
+    expect(authorV4).toContain("both costs in one `when`")
+    // 只翻必须翻的两句：V3 的其它相反条款原文不复原
+    expect(authorV4).not.toContain("is allowed in only three cases")
+  })
+
+  it("author 侧：harness 协议章节与候选模式两条起草路径同样带 V4 覆盖", () => {
+    const harnessV4 = applyV4AuthorOverlay(authorV3Harness, true)
+    expect(harnessV4).toContain("the intent mesh **is** the full-cycle stage machine")
+    expect(harnessV4.startsWith(applyV4AuthorOverlay(authorV3, true))).toBe(true)
+    // 候选模式：覆盖层作用在完整系统提示词（含候选章节）上，章节本身不被改写
+    const candidates = buildCandidatesSystemPrompt(3, "on", "on", "v2", [], "off", true)
+    const candidatesV4 = applyV4AuthorOverlay(candidates, true)
+    expect(candidatesV4).toContain("Candidate drafting mode")
+    expect(candidatesV4).toContain("the intent mesh **is** the full-cycle stage machine")
+  })
+
+  it("reflect 侧：追加两分诊断段（阶段覆盖 vs 意图局部选错动作），且不动 patch 协议顺序", () => {
+    // 不是纯前缀追加：shared 条款会在原地替换（`phaseClass` 字段说明进 reflect 的 schema 段），
+    // 所以"V3 的内容都还在 + V4 段落在末尾"才是正确判据
+    expect(reflectV4.endsWith(reflectV4.slice(reflectV4.indexOf("# V4 full-cycle diagnosis")))).toBe(true)
+    expect(reflectV4).toContain("# V4 full-cycle diagnosis")
+    expect(reflectV4).toContain("No intent active in the mid/late game")
+    expect(reflectV4).toContain("Intent active but the chosen action is worse than an available alternative")
+    // 意图局部补丁的层键形态：必须点名可寻址的目标，否则模型无从下手
+    expect(reflectV4).toContain("general:intent:<intentId>:global:<priority>")
+    // V3 的层键条款仍在（V4 不覆盖它们）
+    expect(reflectV4).toContain("Intent and script keys carry the same layer prefix")
+    // patch 臂：V3 的 patch 产物原样，V4 段追加在最后
+    const patchV4 = applyV4ReflectOverlay(patchV3, true)
+    // patch 协议章节仍在（V4 不改它的位置/内容），V4 段追加在全文最后
+    expect(patchV4).toContain("# patch revision protocol (enabled this round)")
+    expect(patchV4.indexOf("# V4 full-cycle diagnosis")).toBeGreaterThan(patchV3.length - 1)
+    expect(patchV4).toContain("# V4 full-cycle diagnosis")
+  })
+
+  it("重写侧：V4 契约段（四条结构约束 + 意图局部修补口径）非空且只在 V4 拼", () => {
+    expect(V4_REWRITE_APPENDIX).toContain("# V4 stage-mesh contract")
+    expect(V4_REWRITE_APPENDIX).toContain("every general-layer intent declares `phaseClass`")
+    expect(V4_REWRITE_APPENDIX).toContain("at least one `next` out-edge connects intents of **different** classes")
+    expect(V4_REWRITE_APPENDIX).toContain("general:intent:<id>:global:<priority>")
+    expect(V4_REWRITE_APPENDIX).not.toContain("{{")
+  })
+})
+
+describe("applyV3PromptFixes（臂 B/C/D 定向提示词修复，缺省完全不动）", () => {
+  const authorV3 = authorSystemPromptFor({
+    candidates: undefined,
+    turns: 9,
+    moduleBudget: 12,
+    perTurnModules: 4,
+    compressionPrompt: "on",
+    sequenceFields: "on",
+    strategyForm: "v2",
+    evolutionV3: true,
+  })
+
+  it("臂 B：移除四处 V3 自相矛盾措辞（author / reflect / patch / rewrite）", () => {
+    const fixedAuthor = applyV3PromptFixes(authorV3)
+    expect(authorV3).toContain("Single layer is prepended as a whole and unmatched decisions descend to General")
+    expect(fixedAuthor).not.toContain("Single layer is prepended as a whole and unmatched decisions descend to General")
+    expect(fixedAuthor).toContain("[single.head, general.head, single.floor(unanchored), general.floor]")
+
+    const patchV3 = buildReflectSystemPrompt(true, PROTOCOL, true, "engine-only", "off", "on", ["layers"], "off", "off", true)
+    const fixedPatch = applyV3PromptFixes(patchV3)
+    expect(patchV3).toContain('"this opponent punishes the default starter in rounds 1-2"')
+    expect(fixedPatch).not.toContain('"this opponent punishes the default starter in rounds 1-2"')
+    expect(fixedPatch).toContain("counterfactual:")
+    expect(fixedPatch).not.toContain("Single rule shadows every General rule (kills and defensive switches included)")
+  })
+
+  it("臂 C (defaultOpener=true)：放行无 when 默认首发覆盖并更新 patch 范例", () => {
+    const patchV3 = buildReflectSystemPrompt(true, PROTOCOL, true, "engine-only", "off", "on", [], "off", "off", true)
+    const fixedC = applyV3PromptFixes(patchV3, { defaultOpener: true })
+    expect(fixedC).toContain("Unconditional Single Default-Opener Override Enabled")
+    expect(fixedC).toContain("counterfactual: vs General opener 1404")
+  })
+
+  it("臂 D (independentSingle=true)：去除继承/insertBefore 口径并注入独立自包含契约", () => {
+    const fixedD = applyV3PromptFixes(authorV3, { independentSingle: true })
+    expect(fixedD).toContain("Independent Single Architecture")
+    expect(fixedD).toContain("Do NOT emit `insertBefore`")
+    expect(fixedD).not.toContain("do not copy common rules into Single")
   })
 })

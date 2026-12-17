@@ -97,13 +97,18 @@ import type {
   ActionSpecV1,
   DecisionRuleV1,
   GamePlanV1,
+  DefeatChooseActiveRuleV1,
+  HandPolicyV1,
+  LocalSearchV1,
   PlanBudgetEntryV1,
   PlanFallbackPolicyKind,
   PlanValuesV1,
   WhenConditionV1,
 } from "./game-plan-v1.js"
 import type { GamePlanV2, IntentKindV2, PlanIntentV2 } from "./game-plan-v2.js"
-import { collectRuleKeys, formatRuleKey, intentLocalRulesOf, parseRuleKey, type RuleKeyParts } from "./rule-key.js"
+import { collectRuleKeys, formatRuleKey, intentLocalRulesOf, parseRuleKey, parsedIntentIdOf, parsedLayerOf, type RuleKeyParts } from "./rule-key.js"
+import { V4_STAGE_CLASSES } from "./v4-stage-gate.js"
+import { deriveV4RunConfigFromLayers, type V4PlanFeature } from "./evolution/v4-behavior-id.js"
 import { INSERT_BEFORE_RE } from "./rule-chain.js"
 import { computePlanId, intentStructuralIssues, normalizePlanNumericFields, stableStringify } from "./validate.js"
 import { createHash } from "node:crypto"
@@ -187,7 +192,7 @@ const OPENING_SECTIONS: ReadonlySet<string> = new Set(["chooseActive", "mulligan
  * 顶层段 op 的 patch 目标（`revise_budget` / `revise_values` / `revise_roles`）：
  * 段名即 verdict 归因键（`budget` / `values` / `roles`；portfolio 下带层前缀）。
  */
-export type PatchTopLevelSection = "budget" | "values" | "roles"
+export type PatchTopLevelSection = "budget" | "values" | "roles" | "handPolicy" | "onDefeatChooseActive" | "localSearch"
 
 /** 修订 op 的公共字段 */
 interface PatchOpBase {
@@ -198,7 +203,7 @@ interface PatchOpBase {
 }
 
 export type PlanPatchOp =
-  | ({ op: "revise"; ruleRef: string; when?: WhenConditionV1[]; then?: ActionSpecV1; insertBefore?: string | null } & PatchOpBase)
+  | ({ op: "revise"; ruleRef: string; when?: WhenConditionV1[]; then?: ActionSpecV1; insertBefore?: string | null; sets?: null; setsTurn?: null } & PatchOpBase)
   | ({ op: "remove"; ruleRef: string } & PatchOpBase)
   | ({
       op: "add"
@@ -290,6 +295,9 @@ export type PlanPatchOp =
        */
       roles: Record<string, unknown> | null
     } & PatchOpBase)
+  | ({ op: "revise_hand_policy"; layer?: string; handPolicy: HandPolicyV1 | null } & PatchOpBase)
+  | ({ op: "revise_on_defeat_choose_active"; layer?: string; entries: DefeatChooseActiveRuleV1[] | null } & PatchOpBase)
+  | ({ op: "revise_local_search"; layer?: string; localSearch: LocalSearchV1 | null } & PatchOpBase)
   // ── P3 意图层 op（§7.2；全部在 `intents` 键上工作，V1 树一律拒绝）──
   | ({
       op: "revise_intent"
@@ -305,6 +313,9 @@ export type PlanPatchOp =
       success_when?: WhenConditionV1[] | null
       fail_when?: WhenConditionV1[] | null
       interrupt_when?: WhenConditionV1[] | null
+      phaseClass?: PlanIntentV2["phaseClass"] | null
+      handPolicy?: HandPolicyV1 | null
+      allowEarlyEndForInitiative?: boolean | null
     } & PatchOpBase)
   | ({
       op: "add_intent"
@@ -491,7 +502,7 @@ export type PlanPatchPortfolioApplyResult =
   | { ok: false; errors: string[] }
 
 const OP_KEYS: Record<string, ReadonlySet<string>> = {
-  revise: new Set(["op", "ruleRef", "when", "then", "insertBefore", "reason", "falsifiableClaim"]),
+  revise: new Set(["op", "ruleRef", "when", "then", "insertBefore", "sets", "setsTurn", "reason", "falsifiableClaim"]),
   remove: new Set(["op", "ruleRef", "reason", "falsifiableClaim"]),
   add: new Set(["op", "layer", "intentRef", "scope", "position", "when", "then", "insertBefore", "reason", "falsifiableClaim"]),
   set_fallback: new Set(["op", "layer", "policy", "reason", "falsifiableClaim"]),
@@ -511,16 +522,49 @@ const OP_KEYS: Record<string, ReadonlySet<string>> = {
 }
 
 /** 全部合法 op（错误文案用；顺序 = 文档 §7.2 的表序 + 2026-09-21 的 opening 解冻 op + 2026-10-11 的顶层段 op） */
+const V4_INTENT_KEYS = ["phaseClass", "handPolicy", "allowEarlyEndForInitiative"] as const
+const V4_OP_KEYS: Record<string, ReadonlySet<string>> = {
+  ...OP_KEYS,
+  revise_intent: new Set([...OP_KEYS.revise_intent!, ...V4_INTENT_KEYS]),
+  revise_hand_policy: new Set(["op", "layer", "handPolicy", "reason", "falsifiableClaim"]),
+  revise_on_defeat_choose_active: new Set(["op", "layer", "entries", "reason", "falsifiableClaim"]),
+}
+const LOCAL_SEARCH_OP_KEYS = new Set(["op", "layer", "localSearch", "reason", "falsifiableClaim"])
 const OP_NAMES = "revise / remove / add / set_fallback / revise_opening / revise_budget / revise_values / revise_roles / revise_intent / add_intent / remove_intent / revise_edge / revise_script"
+
+/** Explicit paired protocol; absence preserves ordinary V3 and full V4 patch behavior. */
+export type FrozenPatchMode = "v3" | "stage1"
+export const STAGE1_PATCH_FEATURES = ["handPolicy", "onDefeatChooseActive", "rerollBuckets", "tacticalPredicates"] as const satisfies readonly V4PlanFeature[]
+const FROZEN_V3_OP_KEYS = Object.fromEntries(Object.entries(OP_KEYS).filter(([op]) =>
+  !["revise_intent", "add_intent", "remove_intent", "revise_edge", "revise_script"].includes(op)))
+const FROZEN_STAGE1_OP_KEYS = {
+  ...FROZEN_V3_OP_KEYS,
+  revise_intent: new Set(["op", "layer", "intentRef", "handPolicy", "reason", "falsifiableClaim"]),
+  revise_hand_policy: V4_OP_KEYS.revise_hand_policy!,
+  revise_on_defeat_choose_active: V4_OP_KEYS.revise_on_defeat_choose_active!,
+}
+const frozenOpKeys = (mode: FrozenPatchMode): Record<string, ReadonlySet<string>> =>
+  mode === "stage1" ? FROZEN_STAGE1_OP_KEYS : FROZEN_V3_OP_KEYS
+
+/** Check all layers, including untouched ones. Identity detection also sees nested anyOf and RHS references. */
+export function frozenPatchCapabilityIssues(plan: GamePlanV1, mode: FrozenPatchMode): string[] {
+  if (String(plan.version) !== "GamePlanV2") return ["version: the frozen V3 mesh must remain GamePlanV2"]
+  const config = deriveV4RunConfigFromLayers([{ route: "layer", plan }])
+  if (!config) return []
+  const allowed: readonly V4PlanFeature[] = mode === "stage1" ? STAGE1_PATCH_FEATURES : []
+  return [...config.planFeatures.filter(f => !allowed.includes(f)), ...(config.impliedBy ?? [])]
+    .map(f => `frozen ${mode} patch does not admit ${f}`)
+}
 
 /**
  * 顶层段 op 判定（类型谓词；2026-10-11 修复批② + 2026-11-03 P1-4 的 roles）。
  * **接受/要求 `layer` 键**：单树目标提供即报错，portfolio 目标必须提供（与 revise_opening 同纪律）。
  */
-type TopLevelSectionOp = Extract<PlanPatchOp, { op: "revise_budget" | "revise_values" | "revise_roles" }>
+type TopLevelSectionOp = Extract<PlanPatchOp, { op: "revise_budget" | "revise_values" | "revise_roles" | "revise_hand_policy" | "revise_on_defeat_choose_active" | "revise_local_search" }>
 
 function isTopLevelSectionOp(op: PlanPatchOp): op is TopLevelSectionOp {
   return op.op === "revise_budget" || op.op === "revise_values" || op.op === "revise_roles"
+    || op.op === "revise_hand_policy" || op.op === "revise_on_defeat_choose_active" || op.op === "revise_local_search"
 }
 
 /** 接受（或要求）`layer` 键的全部 op：单树路径据此拒收层键，portfolio 路径据此要求层键 */
@@ -572,23 +616,45 @@ interface ParsedRuleRef {
  * 判非法（避免被当成单树/portfolio 的 global 规则处理）；现在改为**如实解析**并把
  * `intentId` 带回消费侧——单树路径据此定位 `intents[i].rules`，portfolio 路径因
  * 意图层键**不带层前缀**而无法唯一定位（拒绝：单树专用，见 applyPlanPatchPortfolio）。
+ *
+ * **WP1 分层意图形态**（`opts.evolutionV3 === true` 才可能解析成功）：层前缀 + 意图前缀
+ * 叠加的 `general:intent:<id>:…` / `single:<label>:intent:<id>:…` 解析为
+ * `{ layer, intentId }` ⇒ portfolio 目标可唯一定位到「层 × 意图」（同名意图不再碰撞），
+ * 组合模式下的意图局部 revise/remove 因此解禁。开关关闭时 `parseRuleKey` 对这些键
+ * 返回 null ⇒ 本函数照旧判非法（错误文案逐字节等于旧实现）。
  */
-function parseRuleRef(ref: unknown, opts?: { allowScriptStep?: boolean }): ParsedRuleRef | null {
+function parseRuleRef(
+  ref: unknown,
+  opts?: { allowScriptStep?: boolean; evolutionV3?: boolean },
+): ParsedRuleRef | null {
   if (typeof ref !== "string") return null
-  const parsed = parseRuleKey(ref)
+  const parsed = parseRuleKey(ref, opts?.evolutionV3 === true ? { evolutionV3: true } : undefined)
   if (!parsed || parsed.added === true) return null
   const layer = parsed.layer
-  if (layer?.kind === "intent") {
-    // P2：脚本步键（`intent:<id>:script:<k>`）**只**在显式加宽的上下文（revise_script）接受
+  const intentId = parsedIntentIdOf(parsed)
+  if (intentId !== undefined) {
+    // P2：脚本步键（`intent:<id>:script:<k>` 与分层形态）**只**在显式加宽的上下文
+    // （revise_script）接受
     if (parsed.scope === "script") {
       if (opts?.allowScriptStep !== true) return null
-      return { scope: "script", priority: parsed.priority, intentId: layer.id, scriptStep: parsed.priority }
+      return { scope: "script", priority: parsed.priority, intentId, scriptStep: parsed.priority }
     }
     if (parsed.scope !== "global") return null
-    return { scope: "global", priority: parsed.priority, intentId: layer.id }
+    // WP1：分层形态带回层（旧无前缀形态 layer = {kind:"intent"} ⇒ 不带层，保持旧语义）
+    const owner = parsedLayerOf(parsed)
+    return { ...(owner !== undefined ? { layer: owner } : {}), scope: "global", priority: parsed.priority, intentId }
   }
-  if (parsed.scope === "global") return { ...(layer ? { layer } : {}), scope: "global", priority: parsed.priority }
-  if (parsed.scope === "phase") return { ...(layer ? { layer } : {}), scope: "phase", phaseId: parsed.phaseId!, priority: parsed.priority }
+  if (layer === undefined) {
+    if (parsed.scope === "global") return { scope: "global", priority: parsed.priority }
+    if (parsed.scope === "phase") return { scope: "phase", phaseId: parsed.phaseId!, priority: parsed.priority }
+    return null
+  }
+  // 旧无前缀意图形态已在上面（intentId !== undefined）return；走到这里不可能再是 intent，
+  // 防御性 fail closed。
+  if (layer.kind === "intent") return null
+  const owner: PatchLayerSpec = layer.kind === "general" ? { kind: "general" } : { kind: "single", label: layer.label }
+  if (parsed.scope === "global") return { layer: owner, scope: "global", priority: parsed.priority }
+  if (parsed.scope === "phase") return { layer: owner, scope: "phase", phaseId: parsed.phaseId!, priority: parsed.priority }
   return null
 }
 
@@ -759,12 +825,17 @@ function anchorActionOf(rule: DecisionRuleV1): Pick<PatchRuleAnchor, "action" | 
 /**
  * 把一棵树的可定位面写进索引（层键 + 该层 phaseId 闭集 + 意图层子表）。
  * 纯结构遍历，不校验规则本身（合法性由 validateGamePlan 负责）；畸形条目跳过。
+ *
+ * WP1：`evolutionV3 === true` 时意图层子键与意图键都带层前缀
+ * （`general:intent:<id>` / `single:<label>:intent:<id>`，键 `general:intent:<id>:global:<p>`），
+ * 两层同名意图因此不再在 `layers` Map 里互相覆盖；缺省 ⇒ 旧键逐字节不变。
  */
 function collectAnchorLayerInto(
   layers: Map<string, PatchLayerAnchorIndex>,
   layerKey: string,
   plan: GamePlanV1,
   layer?: PatchLayerSpec,
+  evolutionV3 = false,
 ): void {
   const anchors: PatchRuleAnchor[] = []
   const push = (rule: DecisionRuleV1, scope: "global" | "phase", phaseId?: string): void => {
@@ -787,8 +858,11 @@ function collectAnchorLayerInto(
   }
   layers.set(layerKey, { anchors, phaseIds })
   // 意图层（GamePlanV2）：canonical 键不带 general/single 前缀（设计 §4.4），故独立成层。
-  for (const { intentId, rule, ref } of intentLocalRulesOf(plan)) {
-    const intentKey = `${INTENT_LAYER_PREFIX}${intentId}`
+  // WP1：开关打开时键与层键都带上归属层（跨层同名意图不再碰撞）。
+  const layerPrefix = evolutionV3 && layer !== undefined ? `${layerKey}:` : ""
+  const intentOpts = evolutionV3 ? { evolutionV3: true } : undefined
+  for (const { intentId, rule, ref } of intentLocalRulesOf(plan, evolutionV3 ? layer : undefined, intentOpts)) {
+    const intentKey = `${layerPrefix}${INTENT_LAYER_PREFIX}${intentId}`
     const entry = layers.get(intentKey) ?? { anchors: [], phaseIds: [] }
     entry.anchors.push({ ref, layerKey: intentKey, scope: "global", priority: rule.priority, ...anchorActionOf(rule) })
     layers.set(intentKey, entry)
@@ -798,17 +872,25 @@ function collectAnchorLayerInto(
 /**
  * 构建当前树的引用索引：单树（`GamePlanV1`）或 portfolio（general + singles 逐层）。
  * 纯函数、只读；不修改入参（索引里存的是摘出来的标量，不是树节点引用）。
+ *
+ * `opts.evolutionV3`（WP1，可选）：true ⇒ 意图层键按**分层意图形态**建立
+ * （`general:intent:<id>` / `single:<label>:intent:<id>`），与 `collectRuleKeys` /
+ * trace 的键面同源。缺省 ⇒ 逐字节等于旧索引。
  */
-export function patchAnchorIndexOf(target: GamePlanV1 | PatchPlanTarget): PatchAnchorIndex {
+export function patchAnchorIndexOf(
+  target: GamePlanV1 | PatchPlanTarget,
+  opts?: { evolutionV3?: boolean },
+): PatchAnchorIndex {
   const layers = new Map<string, PatchLayerAnchorIndex>()
+  const evolutionV3 = opts?.evolutionV3 === true
   if (isPortfolioTarget(target)) {
-    collectAnchorLayerInto(layers, layerKeyOf({ kind: "general" }), target.general, { kind: "general" })
+    collectAnchorLayerInto(layers, layerKeyOf({ kind: "general" }), target.general, { kind: "general" }, evolutionV3)
     for (const single of target.singles) {
       const spec: PatchLayerSpec = { kind: "single", label: single.label }
-      collectAnchorLayerInto(layers, layerKeyOf(spec), single.plan, spec)
+      collectAnchorLayerInto(layers, layerKeyOf(spec), single.plan, spec, evolutionV3)
     }
   } else {
-    collectAnchorLayerInto(layers, SINGLE_TREE_LAYER_KEY, target)
+    collectAnchorLayerInto(layers, SINGLE_TREE_LAYER_KEY, target, undefined, evolutionV3)
   }
   return { layers }
 }
@@ -1107,16 +1189,25 @@ export function parsePlanPatchAtomicSet(raw: unknown): { ok: true; atomicSet: Pl
  * `anchorIndex`（t1，可选）：**当前工作树的有效引用索引**。本函数没有树，形态级错误
  * （`general:47` 这类无法解析的 ruleRef / 插入锚点）要给出「正确形态 + 树上真实存在的键」
  * 就必须由调用方带进来。缺省 ⇒ 错误文案逐字节等于旧实现（错误文本里不出现任何候选）。
+ *
+ * `evolutionV3`（WP1，可选）：true ⇒ 额外接受**分层意图键**
+ * `general:intent:<id>:…` / `single:<label>:intent:<id>:…`（portfolio 目标的意图局部
+ * 修补通道）。缺省/false ⇒ 这些键照旧判非法（旧行为逐字节不变）。
+ * **必须与 `applyPlanPatch` 的同名开关同值**，否则解析接受、应用拒绝。
  */
 export function parsePlanPatchCommand(
   payload: unknown,
-  opts?: { maxOps?: number; anchorIndex?: PatchAnchorIndex },
+  opts?: { maxOps?: number; anchorIndex?: PatchAnchorIndex; evolutionV3?: boolean; evolutionV4?: boolean; frozenPatchMode?: FrozenPatchMode; allowLocalSearch?: boolean; onlyLocalSearch?: boolean },
 ): { ok: true; cmd: PlanPatchCommand } | { ok: false; errors: string[] } {
+  const refOpts: { evolutionV3?: boolean; allowScriptStep?: boolean } = {
+    ...(opts?.evolutionV3 === true ? { evolutionV3: true } : {}),
+  }
   const errors: string[] = []
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return { ok: false, errors: ["the patch payload must be an object (with an ops array)"] }
   }
   const o = payload as Record<string, unknown>
+  if (opts?.frozenPatchMode && (o.atomicSet !== undefined || o.predictions !== undefined)) return { ok: false, errors: ["frozen patch commands cannot replace predictions or apply an atomicSet"] }
   const unknownKeys = Object.keys(o).filter((k) => !["ops", "predictionPostmortem", "predictions", "atomicSet"].includes(k))
   if (unknownKeys.length > 0) {
     errors.push(`patch has unknown keys: ${unknownKeys.join(", ")} (patch only accepts ops / predictionPostmortem / predictions / atomicSet)`)
@@ -1155,9 +1246,17 @@ export function parsePlanPatchCommand(
     }
     const ro = raw as Record<string, unknown>
     const kind = ro.op
-    const allowed = typeof kind === "string" ? OP_KEYS[kind] : undefined
+    const baseKeys = opts?.frozenPatchMode ? frozenOpKeys(opts.frozenPatchMode) : opts?.evolutionV4 ? V4_OP_KEYS : OP_KEYS
+    const keys = opts?.onlyLocalSearch
+      ? { revise_local_search: LOCAL_SEARCH_OP_KEYS }
+      : opts?.allowLocalSearch
+        ? { ...baseKeys, revise_local_search: LOCAL_SEARCH_OP_KEYS }
+        : baseKeys
+    const allowed = typeof kind === "string" && Object.hasOwn(keys, kind) ? keys[kind] : undefined
     if (!allowed) {
-      errors.push(`ops[${i}].op is unknown: ${String(kind)} (allowed: ${OP_NAMES})`)
+      errors.push(opts?.frozenPatchMode
+        ? `ops[${i}].op ${String(kind)} is not allowed in a frozen ${opts.frozenPatchMode} patch (allowed: ${Object.keys(keys).join(" / ")})`
+        : `ops[${i}].op is unknown: ${String(kind)} (allowed: ${OP_NAMES}${opts?.evolutionV4 ? " / revise_hand_policy / revise_on_defeat_choose_active" : ""})`)
       return
     }
     const extra = Object.keys(ro).filter((k) => !allowed.has(k))
@@ -1181,7 +1280,8 @@ export function parsePlanPatchCommand(
       falsifiableClaim: typeof ro.falsifiableClaim === "string" || ro.falsifiableClaim === null ? (ro.falsifiableClaim as string | null) : undefined,
     }
     if (kind === "revise" || kind === "remove") {
-      if (!parseRuleRef(ro.ruleRef)) {
+      const parsedRef = parseRuleRef(ro.ruleRef, refOpts)
+      if (!parsedRef) {
         // opening:0 是合法的 trace/verdict **锚点**键（collectRuleKeys 在计划有条目时纳入），
         // 但三节无 priority、按数组序求值 ⇒ 不是 revise/remove 的可定位目标。单独指路，
         // 避免模型读到「ruleRef is invalid」后放弃表达开局路线级反事实（2026-09-21 B 线）。
@@ -1195,13 +1295,22 @@ export function parsePlanPatchCommand(
         return
       }
       if (kind === "revise") {
-        if (ro.when === undefined && ro.then === undefined && ro.insertBefore === undefined) {
-          errors.push(`ops[${i}]: revise must provide at least one of when, then, or insertBefore`)
+        const badFlagKeys: string[] = []
+        if (ro.sets !== undefined && ro.sets !== null) badFlagKeys.push("sets")
+        if (ro.setsTurn !== undefined && ro.setsTurn !== null) badFlagKeys.push("setsTurn")
+        if (badFlagKeys.length > 0) {
+          errors.push(`ops[${i}] (revise): ${badFlagKeys.join(" / ")} cannot be set in a patch op (only null is allowed on revise to clear a dead flag writer; to add or rewrite flag writers, submit a full draft/final with "overwritePatches": true)`)
+          return
+        }
+        if (ro.when === undefined && ro.then === undefined && ro.insertBefore === undefined && ro.sets !== null && ro.setsTurn !== null) {
+          errors.push(`ops[${i}]: revise must provide at least one of when, then, insertBefore, sets: null, or setsTurn: null`)
           return
         }
         if (ro.insertBefore !== undefined && ro.insertBefore !== null) {
-          if (typeof ro.ruleRef === "string" && ro.ruleRef.startsWith("intent:")) {
-            errors.push(`ops[${i}].insertBefore is only supported on floor rules (rules[] / phases[].rules[]), not on intent local rules (${ro.ruleRef})`)
+          // WP1：判据走解析结果的意图维度（旧判据是 `ruleRef.startsWith("intent:")`，
+          // 分层形态 `general:intent:…` 不以 intent: 开头 ⇒ 会漏判）
+          if (parsedRef.intentId !== undefined) {
+            errors.push(`ops[${i}].insertBefore is only supported on floor rules (rules[] / phases[].rules[]), not on intent local rules (${String(ro.ruleRef)})`)
             return
           }
           if (typeof ro.insertBefore !== "string" || !INSERT_BEFORE_RE.test(ro.insertBefore)) {
@@ -1215,6 +1324,8 @@ export function parsePlanPatchCommand(
           when: ro.when as WhenConditionV1[] | undefined,
           then: ro.then as ActionSpecV1 | undefined,
           ...(ro.insertBefore !== undefined ? { insertBefore: ro.insertBefore as string | null } : {}),
+          ...(ro.sets === null ? { sets: null } : {}),
+          ...(ro.setsTurn === null ? { setsTurn: null } : {}),
           ...base,
         })
       } else {
@@ -1257,12 +1368,12 @@ export function parsePlanPatchCommand(
             errors.push(`ops[${i}].position must not carry both before and after (they are mutually exclusive insertion points — pick the one anchor rule you want)`)
             return
           }
-          if (typeof p.before === "string" && !parseRuleRef(p.before)) {
+          if (typeof p.before === "string" && !parseRuleRef(p.before, refOpts)) {
             const hint = anchorHintOf(opts?.anchorIndex, { raw: p.before, role: "position", ...(addLayerKey !== undefined ? { layerKey: addLayerKey } : {}), scope: scopeName === "global" ? "global" : "phase", ...(scopeName !== "global" ? { phaseId: scopeName } : {}) })
             errors.push(`ops[${i}].position.before has an invalid ruleRef: ${p.before}${hint}`)
             return
           }
-          if (typeof p.after === "string" && !parseRuleRef(p.after)) {
+          if (typeof p.after === "string" && !parseRuleRef(p.after, refOpts)) {
             const hint = anchorHintOf(opts?.anchorIndex, { raw: p.after, role: "position", ...(addLayerKey !== undefined ? { layerKey: addLayerKey } : {}), scope: scopeName === "global" ? "global" : "phase", ...(scopeName !== "global" ? { phaseId: scopeName } : {}) })
             errors.push(`ops[${i}].position.after has an invalid ruleRef: ${p.after}${hint}`)
             return
@@ -1298,7 +1409,7 @@ export function parsePlanPatchCommand(
         if (ro.position !== undefined && typeof ro.position === "object" && ro.position !== null) {
           const p = ro.position as Record<string, unknown>
           const posRef = typeof p.before === "string" ? p.before : (typeof p.after === "string" ? p.after : null)
-          const parsed = posRef !== null ? parseRuleRef(posRef) : null
+          const parsed = posRef !== null ? parseRuleRef(posRef, refOpts) : null
           if (parsed !== null && parsed.intentId !== ro.intentRef) {
             errors.push(`ops[${i}].position must reference a rule inside the same intent (${String(ro.intentRef)}; got ${String(posRef)})`)
             return
@@ -1426,6 +1537,45 @@ export function parsePlanPatchCommand(
       })
       return
     }
+    if (kind === "revise_local_search") {
+      if (ro.layer !== undefined && !parseLayerSpec(ro.layer)) {
+        errors.push(`ops[${i}].layer is invalid: ${String(ro.layer)} ("general" or "single:<label>")`)
+        return
+      }
+      const layer = ro.layer === undefined ? {} : { layer: ro.layer as string }
+      if (ro.localSearch !== null && (typeof ro.localSearch !== "object" || Array.isArray(ro.localSearch))) {
+        errors.push(`ops[${i}].localSearch must be an object or null to remove localSearch`)
+        return
+      }
+      ops.push({
+        op: "revise_local_search",
+        localSearch: ro.localSearch === null ? null : structuredClone(ro.localSearch) as LocalSearchV1,
+        ...layer,
+        ...base,
+      })
+      return
+    }
+    if (kind === "revise_hand_policy" || kind === "revise_on_defeat_choose_active") {
+      if (ro.layer !== undefined && !parseLayerSpec(ro.layer)) {
+        errors.push(`ops[${i}].layer is invalid: ${String(ro.layer)} ("general" or "single:<label>")`)
+        return
+      }
+      const layer = ro.layer === undefined ? {} : { layer: ro.layer as string }
+      if (kind === "revise_hand_policy") {
+        if (ro.handPolicy !== null && (typeof ro.handPolicy !== "object" || Array.isArray(ro.handPolicy))) {
+          errors.push(`ops[${i}].handPolicy must be a whole policy object or null to remove it`)
+          return
+        }
+        ops.push({ op: kind, handPolicy: ro.handPolicy as HandPolicyV1 | null, ...layer, ...base })
+      } else {
+        if (ro.entries !== null && (!Array.isArray(ro.entries) || ro.entries.some(e => e === null || typeof e !== "object" || Array.isArray(e)))) {
+          errors.push(`ops[${i}].entries must be an ordered array of replacement rules or null to remove onDefeatChooseActive`)
+          return
+        }
+        ops.push({ op: kind, entries: ro.entries as DefeatChooseActiveRuleV1[] | null, ...layer, ...base })
+      }
+      return
+    }
     if (kind === "revise_intent") {
       if (typeof ro.intentRef !== "string" || ro.intentRef.length === 0) {
         errors.push(`ops[${i}].intentRef is required (the target intent id)`)
@@ -1435,7 +1585,7 @@ export function parsePlanPatchCommand(
         errors.push(`ops[${i}].layer is invalid: ${String(ro.layer)} ("general" or "single:<label>")`)
         return
       }
-      const editable = ["kind", "label", "entry_when", "entry_priority", "horizon", "success_when", "fail_when", "interrupt_when"] as const
+      const editable = opts?.frozenPatchMode === "stage1" ? ["handPolicy"] : ["kind", "label", "entry_when", "entry_priority", "horizon", "success_when", "fail_when", "interrupt_when", ...(opts?.evolutionV4 ? V4_INTENT_KEYS : [])]
       if (editable.every((k) => ro[k] === undefined)) {
         errors.push(`ops[${i}]: revise_intent must provide at least one of ${editable.join(" / ")} (whole-field replacement; null clears an optional key)`)
         return
@@ -1444,8 +1594,23 @@ export function parsePlanPatchCommand(
         errors.push(`ops[${i}].entry_priority must be a finite number (larger wins the multi-entry arbitration)`)
         return
       }
+      if (ro.phaseClass != null && !V4_STAGE_CLASSES.some(stage => stage === ro.phaseClass)) {
+        errors.push(`ops[${i}].phaseClass must be opening, convert, close or null`)
+        return
+      }
+      if (ro.handPolicy != null && (typeof ro.handPolicy !== "object" || Array.isArray(ro.handPolicy))) {
+        errors.push(`ops[${i}].handPolicy must be a whole policy object or null`)
+        return
+      }
+      if (ro.allowEarlyEndForInitiative != null && typeof ro.allowEarlyEndForInitiative !== "boolean") {
+        errors.push(`ops[${i}].allowEarlyEndForInitiative must be a boolean or null`)
+        return
+      }
       ops.push({
         op: "revise_intent",
+        ...(ro.phaseClass !== undefined ? { phaseClass: ro.phaseClass as PlanIntentV2["phaseClass"] | null } : {}),
+        ...(ro.handPolicy !== undefined ? { handPolicy: ro.handPolicy as HandPolicyV1 | null } : {}),
+        ...(ro.allowEarlyEndForInitiative !== undefined ? { allowEarlyEndForInitiative: ro.allowEarlyEndForInitiative as boolean | null } : {}),
         intentRef: ro.intentRef,
         ...(ro.layer !== undefined ? { layer: ro.layer as string } : {}),
         ...(ro.kind !== undefined ? { kind: ro.kind as IntentKindV2 | null } : {}),
@@ -1541,7 +1706,7 @@ export function parsePlanPatchCommand(
         errors.push(`ops[${i}].ruleRef is invalid: ${String(ro.ruleRef)} (a script step key "intent:<id>:script:<k>")`)
         return
       }
-      if (hasRuleRef && parseRuleRef(ro.ruleRef, { allowScriptStep: true })?.scope !== "script") {
+      if (hasRuleRef && parseRuleRef(ro.ruleRef, { ...refOpts, allowScriptStep: true })?.scope !== "script") {
         errors.push(`ops[${i}].ruleRef is invalid: ${String(ro.ruleRef)} (expected a script step key "intent:<id>:script:<k>": the key must carry the intent layer and the script scope — global/phase/plain-intent keys cannot address a script; use intentRef for a whole-intent target)`)
         return
       }
@@ -1778,6 +1943,9 @@ function reviseIntentFields(intent: PlanIntentV2, op: Extract<PlanPatchOp, { op:
     if (value === null) delete (intent as unknown as Record<string, unknown>)[key as string]
     else intent[key] = value
   }
+  setOrClear("phaseClass", op.phaseClass)
+  if (op.handPolicy !== undefined) setOrClear("handPolicy", structuredClone(op.handPolicy))
+  setOrClear("allowEarlyEndForInitiative", op.allowEarlyEndForInitiative)
   if (op.kind !== undefined) setOrClear("kind", op.kind)
   if (op.label !== undefined) setOrClear("label", op.label)
   if (op.entry_when !== undefined) setOrClear("entry_when", op.entry_when)
@@ -1812,6 +1980,8 @@ function applyOneOp(
   verdicts: PatchVerdict[],
   /** t1：当前树引用索引（缺省 ⇒ 所有错误文案逐字节不变） */
   anchorIndex?: PatchAnchorIndex,
+  /** WP1：接受分层意图键（只有 portfolio 路径会置 true；单树路径保持旧判据） */
+  evolutionV3 = false,
 ): { ok: true } | { ok: false; errors: string[] } {
   if (op.op === "set_fallback") {
     out.fallback = { policy: op.policy as PlanFallbackPolicyKind }
@@ -1882,6 +2052,32 @@ function applyOneOp(
       falsifiableClaim: op.falsifiableClaim,
       source: "patch",
     })
+    return { ok: true }
+  }
+  if (op.op === "revise_local_search") {
+    const view = out as unknown as Record<string, unknown>
+    const hadSection = view.localSearch !== undefined
+    if (op.localSearch === null) delete view.localSearch
+    else view.localSearch = structuredClone(op.localSearch)
+    verdicts.push({
+      ruleRef: sectionVerdictRef(layer, "localSearch"),
+      verdict: "revise",
+      justification: `(patch:revise_local_search${layer ? ` @${layerKeyOf(layer)}` : ""}${op.localSearch === null ? ` removed (wasPresent=${String(hadSection)})` : ` updated`}) ${op.reason}`,
+      falsifiableClaim: op.falsifiableClaim,
+      source: "patch",
+    })
+    return { ok: true }
+  }
+  if (op.op === "revise_hand_policy" || op.op === "revise_on_defeat_choose_active") {
+    const section = op.op === "revise_hand_policy" ? "handPolicy" : "onDefeatChooseActive"
+    if (op.op === "revise_hand_policy") {
+      if (op.handPolicy === null) delete out.handPolicy
+      else out.handPolicy = structuredClone(op.handPolicy)
+    } else {
+      if (op.entries === null) delete out.onDefeatChooseActive
+      else out.onDefeatChooseActive = structuredClone(op.entries)
+    }
+    verdicts.push({ ruleRef: sectionVerdictRef(layer, section), verdict: "revise", justification: `(patch:${op.op}) ${op.reason}`, falsifiableClaim: op.falsifiableClaim, source: "patch" })
     return { ok: true }
   }
   if (op.op === "revise_roles") {
@@ -1970,7 +2166,9 @@ function applyOneOp(
   if (op.op === "revise_script") {
     // P2：整字段替换 `script`（`null` = 删除该键）。寻址二选一：intentRef 或脚本步证据键
     // （ruleRef，已在预检里按"命中当前已声明步"钉死）。
-    const stepRef = op.ruleRef !== undefined ? parseRuleRef(op.ruleRef, { allowScriptStep: true }) : null
+    const stepRef = op.ruleRef !== undefined
+      ? parseRuleRef(op.ruleRef, evolutionV3 ? { evolutionV3: true, allowScriptStep: true } : { allowScriptStep: true })
+      : null
     const targetId = op.intentRef ?? stepRef?.intentId
     const intent = targetId !== undefined ? findIntent(out, targetId) : undefined
     if (!intent) return { ok: false, errors: [`revise_script could not be located: intent "${String(targetId)}" does not exist in the current tree (it may have been removed by an earlier op)`] }
@@ -2045,7 +2243,7 @@ function applyOneOp(
     })
     return { ok: true }
   }
-  const ref = parseRuleRef(op.ruleRef)!
+  const ref = parseRuleRef(op.ruleRef, evolutionV3 ? { evolutionV3: true } : undefined)!
   const scope = ref.scope === "global" ? "global" : ref.phaseId
   if (op.op === "remove") {
     if (ref.intentId !== undefined) {
@@ -2070,6 +2268,8 @@ function applyOneOp(
     if (op.then !== undefined) rule.then = op.then
     if (op.insertBefore === null) delete rule.insertBefore
     else if (op.insertBefore !== undefined) rule.insertBefore = op.insertBefore
+    if (op.sets === null) delete rule.sets
+    if (op.setsTurn === null) delete rule.setsTurn
     if (op.reason) rule.reason = op.reason
     verdicts.push({ ruleRef: op.ruleRef, verdict: "revise", justification: `(patch) ${op.reason}`, falsifiableClaim: op.falsifiableClaim, source: "patch" })
     return { ok: true }
@@ -2103,6 +2303,7 @@ function applyPlanPatchSingle(
   cmd: PlanPatchCommand,
   /** t1：当前树引用索引（缺省 ⇒ 旧文案逐字节不变） */
   anchorIndex?: PatchAnchorIndex,
+  normalizeV4 = false,
 ): PlanPatchApplyResult {
   // 预检：全部 ruleRef 必须存在于当前树（封闭集合，硬错误；**对命令前的树**求，且只读）
   const errors: string[] = []
@@ -2253,13 +2454,14 @@ function applyPlanPatchSingle(
     if (!r.ok) return { ok: false, errors: r.errors }
   }
   // 合并后重跑 §3.4 的**结构**腿（#1–#6/#8/#12；#9–#11 由调用方的 validateGamePlan 兜）
-  if (isV2Tree(out)) {
-    const structural = intentStructuralIssues((out as PlanTreeView).intents)
+  const merged = normalizeV4 ? normalizePlanNumericFields(out) : out
+  if (isV2Tree(merged)) {
+    const structural = intentStructuralIssues((merged as PlanTreeView).intents)
     if (structural.length > 0) {
       return { ok: false, errors: structural.map((m) => `post-merge intent validation failed: ${m} (the whole command was rejected; nothing was partially applied)`) }
     }
   }
-  return { ok: true, plan: out, appliedOps: cmd.ops, verdicts }
+  return { ok: true, plan: merged, appliedOps: cmd.ops, verdicts }
 }
 
 /**
@@ -2283,6 +2485,9 @@ function applyPlanPatchPortfolio(
   /** t1：当前树引用索引（缺省 ⇒ 旧文案逐字节不变） */
   anchorIndex?: PatchAnchorIndex,
   preserveRawFields = false,
+  /** WP1：接受分层意图键（`general:intent:<id>:…` / `single:<label>:intent:<id>:…`） */
+  evolutionV3 = false,
+  evolutionV4 = false,
 ): PlanPatchPortfolioApplyResult {
   const singlesByLabel = new Map(target.singles.map((s) => [s.label, s]))
   const layerPlanOf = (layer: PatchLayerSpec): GamePlanV1 | null =>
@@ -2294,19 +2499,24 @@ function applyPlanPatchPortfolio(
   const resolved: Array<{ op: PlanPatchOp; layer: PatchLayerSpec }> = []
   for (const [i, op] of cmd.ops.entries()) {
     if (op.op === "revise" || op.op === "remove") {
-      const ref = parseRuleRef(op.ruleRef)
+      const ref = parseRuleRef(op.ruleRef, evolutionV3 ? { evolutionV3: true } : undefined)
       if (!ref) {
         const raw = String((op as { ruleRef: unknown }).ruleRef)
         errors.push(`ops[${i}].ruleRef is invalid: ${raw}${anchorHintOf(anchorIndex, { raw, role: "ruleRef" })}`)
         continue
       }
-      // P3：意图层键**不带** general/single 前缀（rule-key.ts 的层编码是单维的），
-      // portfolio 目标下无法唯一定位到层 ⇒ 显式拒绝（整意图 op 用 layer 键）。
-      if (ref.intentId !== undefined) {
-        errors.push(`ops[${i}]: intent-local rule targets (${String((op as { ruleRef: unknown }).ruleRef)}) are single-tree only in P3 — a portfolio target cannot resolve the layer for an unprefixed intent key; use revise_intent/add_intent/remove_intent/revise_edge with the layer key for whole-intent surgery, or patch a global/phase rule`)
-        continue
-      }
       if (!ref.layer) {
+        // 意图层键**不带** general/single 前缀的旧 P3 形态在 portfolio 下无法唯一定位到层
+        // ⇒ 保持原判据显式拒绝；WP1 的分层形态自带层前缀，走下面正常定位。
+        if (ref.intentId !== undefined) {
+          const rawIntentRef = String((op as { ruleRef: unknown }).ruleRef)
+          // 开关关闭 ⇒ 文案**逐字节**等于旧实现（V3 未 opt-in 的对照组据此逐字比对）；
+          // 只有显式开了 V3 才追加"可改用分层意图键"的指引。
+          errors.push(evolutionV3
+            ? `ops[${i}]: intent-local rule targets (${rawIntentRef}) without a layer prefix cannot be resolved on a portfolio target (two layers may declare the same intent id); address the layer explicitly as general:intent:<id>:global:<priority> / single:<label>:intent:<id>:global:<priority>, or use revise_intent/add_intent/remove_intent/revise_edge with the layer key for whole-intent surgery`
+            : `ops[${i}]: intent-local rule targets (${rawIntentRef}) are single-tree only in P3 — a portfolio target cannot resolve the layer for an unprefixed intent key; use revise_intent/add_intent/remove_intent/revise_edge with the layer key for whole-intent surgery, or patch a global/phase rule`)
+          continue
+        }
         // t1：层归属不明 ⇒ **只给诊断**（各层同 priority 的键 + 明说 harness 不替模型补前缀）
         const bareRaw = String((op as { ruleRef: unknown }).ruleRef)
         const hint = anchorHintOf(anchorIndex, {
@@ -2320,6 +2530,7 @@ function applyPlanPatchPortfolio(
         continue
       }
       const layerPlan = layerPlanOf(ref.layer)
+      const layerKey = layerKeyOf(ref.layer)
       if (!layerPlan) {
         // t1：层不存在 ⇒ 只给诊断（同 priority 在哪些真实层里存在；不替模型挑层）
         const hits: PatchRuleAnchor[] = []
@@ -2336,15 +2547,50 @@ function applyPlanPatchPortfolio(
         errors.push(`ops[${i}]: the ruleRef layer does not exist: ${String((op as { ruleRef: unknown }).ruleRef)} (available: general / ${target.singles.map((s) => `single:${s.label}`).join(" / ")})${hint}`)
         continue
       }
+      // WP1：带层的意图局部键 ⇒ 在该层树的 intents[].rules 里定位（每层独立命名空间，
+      // 同名意图不再碰撞；H4 版本门控同样适用：V1 层树跳过意图校验却被执行侧当真）
+      if (ref.intentId !== undefined) {
+        const gate = intentLayerGate(layerPlan, `ops[${i}] (${op.op}) @${layerKey}`)
+        if (gate !== null) {
+          errors.push(gate)
+          continue
+        }
+        const intent = findIntent(layerPlan, ref.intentId)
+        if (intent === undefined) {
+          const declared = intentsOf(layerPlan).map((x) => x.id)
+          errors.push(`ops[${i}]: intent "${ref.intentId}" does not exist in layer ${layerKey} (declared: ${declared.length > 0 ? declared.join(", ") : "none"})`)
+          continue
+        }
+        if (ref.scope !== "global") {
+          errors.push(`ops[${i}]: intent-local rules have a single scope (global) — ${String((op as { ruleRef: unknown }).ruleRef)} cannot address a phase inside an intent`)
+          continue
+        }
+        const exists = (intent.rules ?? []).some((r) => r.priority === ref.priority)
+        const key = `${layerKey}:intent:${ref.intentId}:${ref.priority}`
+        const ruleRef = (op as { ruleRef: string }).ruleRef
+        if (!exists) {
+          const hint = anchorHintOf(anchorIndex, {
+            raw: ruleRef,
+            role: "ruleRef",
+            layerKey: `${layerKey}:${INTENT_LAYER_PREFIX}${ref.intentId}`,
+            scope: "intent",
+            priority: ref.priority,
+          })
+          errors.push(`ops[${i}]: ruleRef ${ruleRef} does not exist in intent "${ref.intentId}" of layer ${layerKey} (closed set; see the previous round's feedback for available values)${hint}`)
+        } else if (seen.has(key)) errors.push(`ops[${i}]: ruleRef ${ruleRef} is operated on more than once in the same command`)
+        else seen.add(key)
+        resolved.push({ op, layer: ref.layer })
+        continue
+      }
       const chain = rulesOfScope(layerPlan, ref.scope === "global" ? "global" : ref.phaseId!)
       const exists = chain.some((r) => r.priority === ref.priority)
-      const key = `${layerKeyOf(ref.layer)}:${ref.scope}:${ref.priority}`
+      const key = `${layerKey}:${ref.scope}:${ref.priority}`
       const ruleRef = (op as { ruleRef: string }).ruleRef
       if (!exists) {
         const hint = anchorHintOf(anchorIndex, {
           raw: ruleRef,
           role: "ruleRef",
-          layerKey: layerKeyOf(ref.layer),
+          layerKey,
           scope: ref.scope === "global" ? "global" : "phase",
           ...(ref.phaseId !== undefined ? { phaseId: ref.phaseId } : {}),
           priority: ref.priority,
@@ -2379,12 +2625,14 @@ function applyPlanPatchPortfolio(
           errors.push(`ops[${i}]: ${op.op}.intentRef "${op.intentRef}" does not exist in layer ${layerKeyOf(spec)} (closed set)`)
         }
       } else if (op.op === "revise_script") {
-        const targetId = op.intentRef ?? (op.ruleRef !== undefined ? parseRuleRef(op.ruleRef, { allowScriptStep: true })?.intentId : undefined)
+        const targetId = op.intentRef ?? (op.ruleRef !== undefined
+          ? parseRuleRef(op.ruleRef, evolutionV3 ? { evolutionV3: true, allowScriptStep: true } : { allowScriptStep: true })?.intentId
+          : undefined)
         const target = targetId !== undefined ? findIntent(layerPlan, targetId) : undefined
         if (target === undefined) {
           errors.push(`ops[${i}]: revise_script target intent "${String(targetId)}" does not exist in layer ${layerKeyOf(spec)} (closed set)`)
         } else if (op.ruleRef !== undefined) {
-          const ref = parseRuleRef(op.ruleRef, { allowScriptStep: true })
+          const ref = parseRuleRef(op.ruleRef, evolutionV3 ? { evolutionV3: true, allowScriptStep: true } : { allowScriptStep: true })
           const steps = target.script?.steps
           if (ref === null || ref.scriptStep === undefined || !Array.isArray(steps) || ref.scriptStep >= steps.length) {
             errors.push(`ops[${i}]: revise_script.ruleRef ${op.ruleRef} does not exist in layer ${layerKeyOf(spec)} (the step index must be < the declared script.steps length)`)
@@ -2494,12 +2742,14 @@ function applyPlanPatchPortfolio(
     const tree = layer.kind === "general" ? outGeneral : outSingles.get(layer.label)!.plan
     const verdicts: PatchVerdict[] = []
     for (const op of ops) {
-      const r = applyOneOp(tree, op, layer, verdicts, anchorIndex)
+      const r = applyOneOp(tree, op, layer, verdicts, anchorIndex, evolutionV3)
       if (!r.ok) return { ok: false, errors: r.errors }
     }
     // 合并后重跑 §3.4 的结构腿（逐层；#9–#11 由调用方的 validateGamePlan 兜）
-    if (isV2Tree(tree)) {
-      const structural = intentStructuralIssues((tree as PlanTreeView).intents)
+    const normalizeBeforeCheck = evolutionV4 && !preserveRawFields
+    const merged = normalizeBeforeCheck ? normalizePlanNumericFields(tree) : tree
+    if (isV2Tree(merged)) {
+      const structural = intentStructuralIssues((merged as PlanTreeView).intents)
       if (structural.length > 0) {
         return { ok: false, errors: structural.map((m) => `post-merge intent validation failed @${layerKeyOf(layer)}: ${m} (the whole command was rejected; nothing was partially applied)`) }
       }
@@ -2510,7 +2760,7 @@ function applyPlanPatchPortfolio(
     // 本模块是中间合并，不写 parentPlanId / derivedFromPlanId：否则 compose 的首代组合会
     // 把 patch 工作树误记成谱系，reflect 的中间树也会带着过期的来源。
     // Strict reflect inspects the uncoerced tree before assigning a new content ID.
-    const normalized = preserveRawFields ? tree : normalizePlanNumericFields(tree)
+    const normalized = preserveRawFields || normalizeBeforeCheck ? merged : normalizePlanNumericFields(tree)
     if (!preserveRawFields) normalized.planId = computePlanId(normalized)
     if (layer.kind === "general") outGeneral = normalized
     else {
@@ -2528,6 +2778,16 @@ function applyPlanPatchPortfolio(
   }
 }
 
+interface PatchApplyOptions {
+  anchorIndex?: PatchAnchorIndex
+  preserveRawFields?: boolean
+  evolutionV3?: boolean
+  evolutionV4?: boolean
+  frozenPatchMode?: FrozenPatchMode
+  allowLocalSearch?: boolean
+  onlyLocalSearch?: boolean
+}
+
 /**
  * 应用 patch ops：单树目标（`GamePlanV1`，旧行为零变化）或 portfolio 目标
  * （`PatchPlanTarget`，general + singles 分层，见 applyPlanPatchPortfolio）。
@@ -2536,17 +2796,63 @@ function applyPlanPatchPortfolio(
  * 文案追加「同层可用键 + 动作/卡 + 最近候选」；不给（默认、control 臂）⇒ 全部错误文案
  * 逐字节等于旧实现。它只影响**被拒绝时的文案**：不影响原子性（仍是整批拒绝/不部分应用）、
  * 不增加轮次、不替模型改写任何 op。
+ *
+ * `opts.evolutionV3`（WP1）：true ⇒ portfolio 目标接受**分层意图键**
+ * `general:intent:<id>:global:<p>` / `single:<label>:intent:<id>:global:<p>`（意图局部
+ * 规则的 revise/remove），单树目标不受影响（单树无层，带层键照旧拒收）。缺省/false ⇒
+ * 全部行为与文案逐字节等于旧实现。
  */
-export function applyPlanPatch(currentPlan: GamePlanV1, cmd: PlanPatchCommand, opts?: { anchorIndex?: PatchAnchorIndex }): PlanPatchApplyResult
-export function applyPlanPatch(target: PatchPlanTarget, cmd: PlanPatchCommand, opts?: { anchorIndex?: PatchAnchorIndex; preserveRawFields?: boolean }): PlanPatchPortfolioApplyResult
+export function applyPlanPatch(currentPlan: GamePlanV1, cmd: PlanPatchCommand, opts?: PatchApplyOptions): PlanPatchApplyResult
+export function applyPlanPatch(target: PatchPlanTarget, cmd: PlanPatchCommand, opts?: PatchApplyOptions): PlanPatchPortfolioApplyResult
 export function applyPlanPatch(
   target: GamePlanV1 | PatchPlanTarget,
   cmd: PlanPatchCommand,
-  opts?: { anchorIndex?: PatchAnchorIndex; preserveRawFields?: boolean },
+  opts?: PatchApplyOptions,
 ): PlanPatchApplyResult | PlanPatchPortfolioApplyResult {
-  return isPortfolioTarget(target)
-    ? applyPlanPatchPortfolio(target, cmd, opts?.anchorIndex, opts?.preserveRawFields)
-    : applyPlanPatchSingle(target, cmd, opts?.anchorIndex)
+  const frozen = opts?.frozenPatchMode
+  if (frozen) {
+    // Legacy merge helpers fill absent rule/phase arrays; frozen input must not be repaired,
+    // especially on untouched layers whose content ID is deliberately preserved.
+    const baseLayers = isPortfolioTarget(target) ? [{ label: "general", plan: target.general }, ...target.singles] : [{ label: "plan", plan: target }]
+    const malformed = baseLayers.flatMap(({ label, plan }) => (["rules", "phases"] as const)
+      .filter(k => !Array.isArray(plan[k])).map(k => `${label}.${k}: required array in frozen base`))
+    if (malformed.length > 0) return { ok: false, errors: malformed }
+    // Direct callers with hand-built ops must not bypass the parser's frozen mesh whitelist.
+    const baseFrozenKeys = frozenOpKeys(frozen)
+    const keys = opts?.onlyLocalSearch
+      ? { revise_local_search: LOCAL_SEARCH_OP_KEYS }
+      : opts?.allowLocalSearch
+        ? { ...baseFrozenKeys, revise_local_search: LOCAL_SEARCH_OP_KEYS }
+        : baseFrozenKeys
+    for (const [i, op] of cmd.ops.entries()) {
+      if (!Object.hasOwn(keys, op.op) || Object.keys(op).some(k => !keys[op.op]!.has(k))) {
+        return { ok: false, errors: [`ops[${i}] (${op.op}) is outside the frozen ${frozen} patch surface`] }
+      }
+    }
+  }
+  if (opts?.onlyLocalSearch) {
+    const idx = cmd.ops.findIndex((op) => op.op !== "revise_local_search")
+    if (idx >= 0) return { ok: false, errors: [`ops[${idx}]: only revise_local_search is allowed in local-search-only mode`] }
+  } else if (!opts?.allowLocalSearch) {
+    const lsIdx = cmd.ops.findIndex((op) => op.op === "revise_local_search")
+    if (lsIdx >= 0 && !opts?.evolutionV4) {
+      return { ok: false, errors: [`ops[${lsIdx}]: revise_local_search requires allowLocalSearch or evolutionV4`] }
+    }
+  }
+  if (!opts?.evolutionV4 && frozen !== "stage1") {
+    const blocked = cmd.ops.findIndex(op => op.op === "revise_hand_policy" || op.op === "revise_on_defeat_choose_active"
+      || (op.op === "revise_intent" && V4_INTENT_KEYS.some(k => op[k] !== undefined)))
+    if (blocked >= 0) return { ok: false, errors: [`ops[${blocked}]: this tactical patch requires --evolution-v4`] }
+  }
+  const merged = isPortfolioTarget(target)
+    ? applyPlanPatchPortfolio(target, cmd, opts?.anchorIndex, opts?.preserveRawFields, opts?.evolutionV3 === true, opts?.evolutionV4 === true)
+    : applyPlanPatchSingle(target, cmd, opts?.anchorIndex, opts?.evolutionV4 === true && !opts.preserveRawFields)
+  if (!frozen || !merged.ok) return merged
+  const layers = "portfolio" in merged
+    ? [{ label: "general", plan: merged.portfolio.general }, ...merged.portfolio.singles]
+    : [{ label: "plan", plan: merged.plan }]
+  const errors = layers.flatMap(({ label, plan }) => frozenPatchCapabilityIssues(plan, frozen).map(e => `${label}: ${e}`))
+  return errors.length ? { ok: false, errors } : merged
 }
 
 /** patch 合成 verdicts 的 ruleRef 前缀（ruleRefWarnings 的白名单）：
@@ -2568,7 +2874,7 @@ export function isSyntheticPatchRef(ref: string): boolean {
   if (ref.startsWith("add:") || ref === "fallback" || ref === "general:fallback" || /^single:[^:]+:fallback$/.test(ref)) return true
   const bare = /^(?:general|single:[^:]+):/.test(ref) ? ref.replace(/^(?:general|single:[^:]+):/, "") : ref
   if (bare === "opening:0") return true
-  if (bare === "budget" || bare === "values" || bare === "roles") return true
+  if (bare === "budget" || bare === "values" || bare === "roles" || bare === "handPolicy" || bare === "onDefeatChooseActive" || bare === "localSearch") return true
   return bare.startsWith("intent:") || bare.startsWith("add_intent:") || bare.startsWith("edge:")
 }
 

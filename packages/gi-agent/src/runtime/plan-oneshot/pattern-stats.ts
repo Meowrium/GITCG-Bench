@@ -50,6 +50,12 @@
  *   是否 hoist 由模型在 verdict 里决定（设计文档 §4.1 的顺序 caveat）。
  * - portfolio 模式逐层调用（layer 参数），ruleRefs 走 rule-key.ts 的层前缀口径
  *   （general:… / single:<label>:…）。
+ * - **V3 回注分层**（`PatternStatsOptions`，2026-12-04）是两处**缺省关闭**的开关，专供
+ *   `fields-lint` 的 `evolutionV3` 使用：`cloneKeyFlagWrites` 把 `sets`/`setsTurn` 纳入
+ *   P2 克隆键（旗标写侧差异 = 实质差异，否则「爆发后置位一次」的规则会被读成
+ *   「只差角色 id 的克隆」）；`issuePatterns` 给每条 issue 补机器可读的模式编号
+ *   （`PatternIssue.pattern`），让 lint 侧能按编号而不是按文案判定回注级别。
+ *   两者缺省 false ⇒ 本模块的输出（含 issues JSON）与改动前逐字节一致。
  */
 
 import { createHash } from "node:crypto"
@@ -60,8 +66,32 @@ import { formatRuleKey, intentLocalRulesOf, type RuleKeyParts } from "./rule-key
 /** 层标注（portfolio 模式；缺省 = 旧单树无前缀键） */
 export type PlanPatternLayer = { kind: "general" } | { kind: "single"; label: string }
 
+/**
+ * 模式编号（每条 `PatternIssue` 的机器可读来源，**仅** `PatternStatsOptions.issuePatterns`
+ * 打开时写入）。回注分层据此判定级别：P1 / P1b / P4a / P5 恒为回注项；
+ * P2 / P3 / P4b 在 `fields-lint` 的 `evolutionV3` 下降级为统计项
+ * （见 fields-lint 的 `PlanLintAdvisoryReason`）。
+ */
+export type PlanPatternCode = "P1" | "P1b" | "P2" | "P3" | "P4a" | "P4b" | "P5"
+
+/**
+ * `collectPlanPatternStats` 的可选口径开关（缺省全关 ⇒ 输出与改动前逐字节一致）。
+ * 仅供 `fields-lint` 的 `evolutionV3` 消费，不改变任何既有读数。
+ */
+export interface PatternStatsOptions {
+  /**
+   * P2 克隆键纳入 `sets` / `setsTurn`（V3，2026-12-04）：两条规则只差「置位哪个旗标」
+   * 属于实质差异而非"只差角色/卡 id 的空壳克隆"，不该落进同一家族。
+   */
+  cloneKeyFlagWrites?: boolean
+  /** 给每条 issue 补 `pattern`（模式编号，供 lint 侧判定回注级别）。 */
+  issuePatterns?: boolean
+}
+
 export interface PatternIssue {
   kind: "cross-scope-dup" | "subset-pair" | "clone-family" | "id-redundancy" | "trivial-dice-gate" | "mulligan-boilerplate"
+  /** 模式编号（**仅** `PatternStatsOptions.issuePatterns` 打开时存在；缺省不写 ⇒ JSON 不变） */
+  pattern?: PlanPatternCode
   /**
    * formatRuleKey 口径：global:<p> / phase:<id>:<p>（portfolio 层化调用带层前缀）；
    * GamePlanV2 的意图局部规则 = canonical `intent:<id>:global:<p>`（不带层前缀，H8）。
@@ -226,11 +256,33 @@ function whenSkeleton(when: readonly WhenConditionV1[] | undefined): string {
 }
 
 /**
+ * `cloneKeyOf` 的可选扩键（缺省 = 旧键，逐字节不变）。
+ */
+export interface CloneKeyOptions {
+  /**
+   * 把 `sets` / `setsTurn` 纳入克隆键（V3，2026-12-04）：旗标写侧差异 = 实质差异。
+   * 缺省 false ⇒ 家族划分与改动前完全一致。
+   */
+  flagWrites?: boolean
+}
+
+/** sets/setsTurn 的键片段：同名去重排序 join；无写侧记 "-"（与「不写」区分于「写空」） */
+function flagWritesKeyOf(rule: DecisionRuleV1): string {
+  const sets = [...new Set(rule.sets ?? [])].sort().join("+")
+  const setsTurn = [...new Set(rule.setsTurn ?? [])].sort().join("+")
+  return `${sets === "" ? "-" : sets}/${setsTurn === "" ? "-" : setsTurn}`
+}
+
+/**
  * 克隆家族键（P2）：when 挖空 id/数值槽位 + then 只留形状（数值 → "#"）。
  * 同键的规则只差"哪一个角色 / 哪一张卡 / 哪个档位数值"。
+ *
+ * `opts.flagWrites`（V3）追加 `sets`/`setsTurn` 片段：状态机的"置位某旗标"是行为差异，
+ * 不进挖空集（否则 d7 的 p7/p8 与 p9 会被并成同一家族）。
  */
-export function cloneKeyOf(rule: DecisionRuleV1): string {
-  return `${whenSkeleton(rule.when)}  ⇒  ${thenSkeleton(rule.then)}`
+export function cloneKeyOf(rule: DecisionRuleV1, opts?: CloneKeyOptions): string {
+  const base = `${whenSkeleton(rule.when)}  ⇒  ${thenSkeleton(rule.then)}`
+  return opts?.flagWrites === true ? `${base}  ⇒  flags ${flagWritesKeyOf(rule)}` : base
 }
 
 // ── 统计 ────────────────────────────────────────────────────────────────
@@ -338,9 +390,13 @@ function poolRulesOf(plan: GamePlanV1, layer?: PlanPatternLayer): PooledRule[] {
   return pool
 }
 
-export function collectPlanPatternStats(plan: GamePlanV1, layer?: PlanPatternLayer): PlanPatternStats {
+export function collectPlanPatternStats(plan: GamePlanV1, layer?: PlanPatternLayer, opts?: PatternStatsOptions): PlanPatternStats {
   const pool = poolRulesOf(plan, layer)
   const totalRules = pool.length
+  // V3 口径开关（缺省全关 ⇒ 下面的键与 issues 形状逐字节不变，见 PatternStatsOptions）
+  const cloneOpts: CloneKeyOptions | undefined = opts?.cloneKeyFlagWrites === true ? { flagWrites: true } : undefined
+  const patternTag = (pattern: PlanPatternCode): { pattern?: PlanPatternCode } =>
+    opts?.issuePatterns === true ? { pattern } : {}
 
   // ── P1 跨 scope 逐字复制 + hoist 候选（保守判据）──
   const byRuleKey = new Map<string, PooledRule[]>()
@@ -436,7 +492,7 @@ export function collectPlanPatternStats(plan: GamePlanV1, layer?: PlanPatternLay
   // ── P2 克隆家族 ──
   const byCloneKey = new Map<string, PooledRule[]>()
   for (const x of pool) {
-    const k = cloneKeyOf(x.rule)
+    const k = cloneKeyOf(x.rule, cloneOpts)
     const xs = byCloneKey.get(k)
     if (xs) xs.push(x)
     else byCloneKey.set(k, [x])
@@ -528,6 +584,7 @@ export function collectPlanPatternStats(plan: GamePlanV1, layer?: PlanPatternLay
       message: g.hoist
         ? `byte-identical rule in ${g.refs.length} scopes (${refList(g.refs, 4)}): every phase defines the same when+then with identical when, but at runtime only the first matching phase enters the chain — hoist to ONE global rule (or keep only the phase where its conditions genuinely differ); hoisting moves the rule after phase-specific rules unless you re-check order`
         : `byte-identical rule in ${g.refs.length} scopes (${refList(g.refs, 4)}): at runtime only the first matching phase enters the chain, so the other copies are dead weight — safe to delete the copies and keep ONE scope`,
+      ...patternTag("P1"),
     })
   }
   if (subsetPairs.count > 0) {
@@ -536,6 +593,7 @@ export function collectPlanPatternStats(plan: GamePlanV1, layer?: PlanPatternLay
       kind: "subset-pair",
       ruleRefs: [...new Set(subsetPairs.top.flatMap((p) => [p.subsetRef, p.supersetRef]))].slice(0, ISSUE_REF_CAP),
       message: `${subsetPairs.count} cross-scope rule pairs share a byte-identical then while one when is a proper subset of the other (${refList(pairLabels, 3)}; "⊆" = every condition of the left rule is also required by the right one): the two rules duplicate one behaviour and differ only by those extra conditions — review whether to merge them into ONE rule (move the discriminating condition inside it) or to give the narrower rule a genuinely different when/then; merging changes first-match order, so confirm the relative order against neighbouring rules is preserved`,
+      ...patternTag("P1b"),
     })
   }
   for (const f of cloneFamilies.top) {
@@ -543,6 +601,7 @@ export function collectPlanPatternStats(plan: GamePlanV1, layer?: PlanPatternLay
       kind: "clone-family",
       ruleRefs: f.ruleRefs.slice(0, ISSUE_REF_CAP),
       message: `clone family of ${f.size} rules differing only in character/card id or numeric thresholds (${refList(f.ruleRefs, 5)}; blanked slots: ${f.slots.join(", ") || "none"}) — review whether the discriminating condition carries information: consider ONE generalized rule (drop the self.active.defId condition / use skill_type / card_tag / require_tag / the kills preview) instead of N unrolled copies; merging changes first-match order, so confirm the relative order against neighbouring rules is preserved`,
+      ...patternTag("P2"),
     })
   }
   if (skillDefId > 0) {
@@ -550,6 +609,7 @@ export function collectPlanPatternStats(plan: GamePlanV1, layer?: PlanPatternLay
       kind: "id-redundancy",
       ruleRefs: skillDefIdRefs.slice(0, ISSUE_REF_CAP),
       message: `${skillDefId} rules carry self.active.defId == X while then.skill_def_id already pins a skill of character X (floor(skill_def_id/10) == X): the engine only offers skills the active character can use, so the defId condition is redundant — safe to delete (${refList(skillDefIdRefs)})`,
+      ...patternTag("P3"),
     })
   }
   if (hasCard > 0) {
@@ -557,6 +617,7 @@ export function collectPlanPatternStats(plan: GamePlanV1, layer?: PlanPatternLay
       kind: "id-redundancy",
       ruleRefs: hasCardRefs.slice(0, ISSUE_REF_CAP),
       message: `${hasCard} playCard rules repeat hand.hasCard.X == true for the same X as then.card_def_id: a card that is not in hand / not payable produces no candidate, so the hasCard condition is redundant — safe to delete (${refList(hasCardRefs)})`,
+      ...patternTag("P3"),
     })
   }
   if (soleTotalGE1 > 0) {
@@ -564,6 +625,7 @@ export function collectPlanPatternStats(plan: GamePlanV1, layer?: PlanPatternLay
       kind: "trivial-dice-gate",
       ruleRefs: soleTotalGE1Refs.slice(0, ISSUE_REF_CAP),
       message: `${soleTotalGE1} rules gate on dice.total >= 1 as their only dice condition: candidates are already filtered to valid, payable actions, so this gate has zero selectivity — safe to delete the condition (${refList(soleTotalGE1Refs)})`,
+      ...patternTag("P4a"),
     })
   }
   if (doubleDice > 0) {
@@ -577,6 +639,7 @@ export function collectPlanPatternStats(plan: GamePlanV1, layer?: PlanPatternLay
       // 一并删掉，等于放宽规则。故改为中性提示：要求逐条确认作用（技能费用闸 vs 换人
       // 预算闸）后只删确认冗余者。
       message: `${doubleDice} rules carry two or more dice gates — review what each gate is for before deleting any of them: the exact-cost form dice.<element>+omni >= <cost> budgets the action itself, while a dice.total / dice.omni gate may be reserving dice for something else (a switch costs 1 any die, so a rule that switches and then acts needs cost + 1); delete only the gate you can confirm is redundant (${refList(doubleDiceRefs)})`,
+      ...patternTag("P4b"),
     })
   }
   if (mulliganBoilerplate > 0) {
@@ -585,6 +648,7 @@ export function collectPlanPatternStats(plan: GamePlanV1, layer?: PlanPatternLay
       ruleRefs: ["opening:0"],
       // 2026-09-13 口径：空 `{}` 键 = 该键不存在；删空键后条目可能两键皆无 → 整条删
       message: `${mulliganBoilerplate} mulligan entries carry an empty {} keep/toss counterpart: an empty key states nothing — safe to delete the empty key, and if that leaves the entry with no keep/toss selector at all, delete the whole entry (validate requires at least one selector)`,
+      ...patternTag("P5"),
     })
   }
 

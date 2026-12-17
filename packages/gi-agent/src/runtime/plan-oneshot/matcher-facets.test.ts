@@ -583,10 +583,21 @@ describe("B3 回归样例", () => {
     expect(unknownSkill.issues.some((issue) => issue.message.includes("is not a playable skill"))).toBe(true)
   })
 
-  it("B3-5 card_def_id 不在牌组被校验拒绝", () => {
-    const result = validateThen({ action_case: "playCard", card_def_id: 333010 })
-    expect(result.ok).toBe(false)
-    expect(issuePaths(result)).toContain("rules[0].then.card_def_id")
+  it("B3-5 card_def_id 不在牌组：表内可生成牌只劝告（规则保留），表外死牌才硬拒", () => {
+    // ① 版本表里确有的行动牌（333010 是 v4.8.0 的 eventCard）：可能由本副牌某张牌/技能
+    //    生成进手（如星斗归位生成雷楔），来源未验证。**不得据此判死规则**——禁掉会误杀
+    //    合法的外部生成牌；校验只给劝告性 warning，规则保留。
+    const generatable = validateThen({ action_case: "playCard", card_def_id: 333010 })
+    expect(generatable.ok).toBe(true)
+    expect(issuePaths(generatable)).not.toContain("rules[0].then.card_def_id")
+    expect(
+      generatable.warnings.some((w) => w.path === "rules[0].then.card_def_id" && /not one of your deck's cards/.test(w.message)),
+    ).toBe(true)
+
+    // ② 版本表里查无此卡 ⇒ 任何 playCard 都不可能命中，属可机械移除的死规则，硬 issue。
+    const dead = validateThen({ action_case: "playCard", card_def_id: 999999 })
+    expect(dead.ok).toBe(false)
+    expect(issuePaths(dead)).toContain("rules[0].then.card_def_id")
   })
 
   it("B3-6 damage_min 过大不做静态上界（方案 C）：校验仍通过，由 reflect 侧读数提示", () => {

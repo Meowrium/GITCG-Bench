@@ -34,7 +34,7 @@ import { GiTcgError } from "@gi-tcg/core"
 import { chatCompletion, extractJson } from "./llm.js"
 import type { HarnessChatMessage } from "./llm.js"
 import { hasRouteCompareBudget } from "./v2-route-compare.js"
-import type { PlanLintFinding } from "../fields-lint.js"
+import type { PlanLintAdvisoryReason, PlanLintFinding } from "../fields-lint.js"
 import type { GamePlanV1 } from "../game-plan-v1.js"
 import type { AnyGamePlanV1V2 } from "../game-plan-v2.js"
 import type { ArtifactQualityAssessment } from "./artifact-quality.js"
@@ -241,6 +241,26 @@ export interface FinalGateResult {
   report: string
 }
 
+/**
+ * 修错回合适配器（`applySandbox`）的返回。
+ *
+ * `ok === true` ⇒ **工具真的执行了**：驱动器据此追加 1 轮（总追加 ≤ 2）。`feedback`
+ * 是回注给模型的**受限**反馈（不得含路径 / env / 完整 state dump——适配器负责净化，
+ * 驱动器只原样转交）。`record` 是本地诊断记录，**不进模型对话**。
+ */
+export interface SandboxApplyResult {
+  ok: boolean
+  feedback: string
+  record?: unknown
+}
+
+/**
+ * 修错回合的**硬上限**（与 `cli/v3-sandbox-correction.ts` 的 `V3_SANDBOX_COR_MAX`
+ * 同值）：驱动器侧再夹一次，防止调用方传入更大的 `sandboxCorrection.max` 把 Tool 臂
+ * 变成「多问几轮」臂。
+ */
+export const SANDBOX_COR_HARD_MAX = 2
+
 export interface AgentLoopLlmOptions {
   singleRequest?: boolean
   onRequest?: () => void
@@ -290,8 +310,17 @@ export interface AgentLoopOptions<D> {
    * `checkDiscardBurn`）判断"还有没有下一次尝试机会"：`remaining === 0` 时必须放行（否则
    * 打回后再没有轮次，`lastValidDraft` 为空 ⇒ 整个 run 失败不落盘，比带着 lint 提示落盘更坏）。
    * 旧实现（只声明两个形参）不受影响；本参数恒被传入。
+   *
+   * 第四参数（WP3 增量；**可选、只读**）：draft/final 命令**顶层**的 `thoughtSummary`
+   * （由 `Command` 抽出；缺省 undefined）。只给需要"公共设计说明"的调用方（author 的
+   * `--population-*` 腿）读；缺省路径不读它，其它 CLI 的行为逐字节不变。
    */
-  check: (action: "draft" | "final", payload: unknown, pos?: AgentLoopTurnPosition) => PayloadCheck<D> | Promise<PayloadCheck<D>>
+  check: (
+    action: "draft" | "final",
+    payload: unknown,
+    pos?: AgentLoopTurnPosition,
+    thoughtSummary?: unknown,
+  ) => PayloadCheck<D> | Promise<PayloadCheck<D>>
   /**
    * patch 命令处理（reflect 修订模式；缺省 = patch 未启用，输出协议错误）。
    *
@@ -328,6 +357,31 @@ export interface AgentLoopOptions<D> {
    */
   applyRouteCompare?: (payload: unknown, pos?: AgentLoopTurnPosition) => Promise<RouteCompareApplyResult>
   /**
+   * sandbox 命令处理（`--v3-sandbox`，生产 Tool 臂专用；缺省 = 未启用 ⇒ 协议错误）。
+   *
+   * 提供本回调即同时启用三件事：
+   * ① 协议里出现 `{"action":"sandbox",...}`（`protocolHint` 与本命令分支）；
+   * ② **每次受理（`ok === true`）追加 1 轮**，总追加 ≤ `sandboxCorrection.max`（夹紧 ≤2）；
+   * ③ 受理/拒绝都记进 `stats.sandbox` 的诊断段（**不写进模型对话**）。
+   *
+   * 纪律（判据都在本驱动器内，调用方只负责命令 schema 与工具执行）：
+   * - 追加的轮次**只由被受理的调用换来**：拒绝（`ok === false`）不加轮、不消耗 COR
+   *   ——「没调用工具不能白加 LLM 轮次」；
+   * - 追加的轮次是**追加**在 `maxTurns` 之外的，所以工具用得再多也不挤压定稿机会
+   *   （`修错后仍能 final`）；`remaining` 仍按生产轮次算（工具轮恒 0），既有闸口
+   *   （route_compare 留轮、closingNudge 等）判定一字不变；
+   * - 本命令**不改工作树**，与 `request_modules` 同档：不计 `droppedAttempts` /
+   *   `totalAttempts`。模型用工具轮继续 draft/final 是正常的下一步。
+   */
+  applySandbox?: (payload: unknown, pos?: AgentLoopTurnPosition) => Promise<SandboxApplyResult>
+  /**
+   * 修错回合预算（与 `applySandbox` 配套；缺省 = 未启用追加轮）。
+   *
+   * `max` = 整 run 最多追加几轮（= 最多几次被受理的沙盒调用），**硬夹紧到
+   * `SANDBOX_COR_HARD_MAX`（2）**。每次受理追加 `min(max, granted + 1)`。
+   */
+  sandboxCorrection?: { max: number }
+  /**
    * final 收尾核验（patch 模式建议提供：静态回放 diff + 断言报告）。
    * 前 2 次 final 未通过核验则打回继续，第 3 次起放行（防死循环）。
    */
@@ -338,6 +392,8 @@ export interface AgentLoopOptions<D> {
   }>
   /** A strict candidate rejection permits at most one replacement of that same command. */
   strictCandidate?: { repairOnce: boolean; claimRepair: () => Promise<void> }
+  /** Optional restricted wire protocol, checked before projection or salvage. */
+  commandEnvelopeIssue?: (raw: unknown) => string | null
   /** 测试注入点：替代真实 chatCompletion */
   responder?: (
     messages: HarnessChatMessage[],
@@ -507,6 +563,25 @@ export interface HarnessStats {
    * 不宣称机械等价）。
    */
   routeCompare?: RouteCompareStats
+  /**
+   * `--v3-sandbox` 修错回合的统计（**增量可选键**：不给 `applySandbox` 时整键缺省 ⇒
+   * Mental 臂的 harness 产物逐字节不变，读侧无需分支）。
+   *
+   * - `corMax` = 本 run 允许的最大追加轮数（夹紧后的 `sandboxCorrection.max`）；
+   * - `callsAccepted` / `callsRejected` = 被受理（真的执行了工具、换来一轮）/ 被拒的沙盒命令数；
+   * - `corGranted` = 实际追加的轮数（= `callsAccepted`，且 ≤ `corMax`）；
+   * - `records` = 适配器的本地诊断记录（形状由适配器定；驱动器只原样存档，**不进模型**）。
+   *
+   * 与 `turns` 的关系：`turns` 仍只数真实发生的 LLM 请求（含工具换来的追加轮），
+   * `turns = 生产轮 + corGranted`。工具命令本身与 `request_modules` 同档，不计 attempt。
+   */
+  sandbox?: {
+    corMax: number
+    callsAccepted: number
+    callsRejected: number
+    corGranted: number
+    records: unknown[]
+  }
   /** 被 finalGate 打回的 final 次数 */
   gatedFinals: number
   /**
@@ -602,6 +677,8 @@ export interface HarnessStats {
     droppedAttempts: number
     totalAttempts: number
     cardFaceFixed: number
+    /** V3 observations excluded from retry, issue and fixed counters (absent in legacy runs). */
+    lintObservations?: Partial<Record<PlanLintAdvisoryReason, number>>
     repetition: number
     repetitionFixed: number
     sequence: number
@@ -660,12 +737,17 @@ export interface AgentLoopOutcome<D> {
 }
 
 interface Command {
-  action: "request_modules" | "draft" | "final" | "patch" | "switch_route" | "route_audit" | "route_compare"
+  action: "request_modules" | "draft" | "final" | "patch" | "switch_route" | "route_audit" | "route_compare" | "sandbox"
   requests?: ModuleRequest[]
   /** 命令级 reason（request_modules 的整批理由；请求级 reason 优先） */
   reason?: string
   /** draft/final 的产物载荷：author 用 plan 键，reflect 用 result 键，两者都接受 */
   payload?: unknown
+  /**
+   * draft/final 命令**顶层**的公共设计说明（白名单键，WP3）：只做透传，不校验、不落盘；
+   * 由 `check` 的第四参数交给需要它的调用方（author 的 `--population-author-note`）。
+   */
+  thoughtSummary?: string
   /** patch 命令载荷 */
   patch?: PatchCommand
   /** switch_route 命令载荷 */
@@ -674,6 +756,15 @@ interface Command {
   routeAudit?: RouteAuditPayload
   /** route_compare 命令载荷（未经校验的原始对象；校验在 applyRouteCompare） */
   routeCompare?: unknown
+  /**
+   * sandbox 命令载荷（`--v3-sandbox` 专用；**未经校验的原始对象**）。
+   *
+   * 形状 / 闭集 / 步数 / `ownHand` / `ownDice` / `rounds` 全部由调用方注入的
+   * `applySandbox`（cli/v3-sandbox-correction.ts 的 `parseV3SandboxCommand`）校验：
+   * 本驱动器只做命令路由、COR 记账与协议错误反馈，不认识沙盒业务的任何字段——
+   * 这样 Mental 臂（不给 applySandbox）连"沙盒"这个词都不会出现在协议里。
+   */
+  sandbox?: unknown
 }
 
 /** 当前回合可用的命令集合（协议错误提示与未知 action 报错按此列出） */
@@ -682,6 +773,7 @@ interface CommandActions {
   switchRoute: boolean
   routeAudit: boolean
   routeCompare: boolean
+  sandbox: boolean
 }
 
 function comparisonWindowClosed(remaining: number): string {
@@ -695,7 +787,11 @@ function protocolHint(remaining: number, actions: CommandActions): string {
     ...(actions.routeCompare && hasRouteCompareBudget(remaining) ? ['{"action":"route_compare",...} (use the first-stage comparison schema)'] : []),
     ...(actions.patch ? ['{"action":"patch","ops":[...]}'] : []),
     ...(actions.switchRoute
-      ? ['{"action":"switch_route","candidateIndex":<candidateIndex>,"units":["opening"|"fallback"|"rules"|"phase:<phaseId>"],"reason":"...","falsifiableClaim":"..."}']
+      ? ['{"action":"switch_route","candidateIndex":<candidateIndex>,"units":["opening"|"fallback"|"rules"|"phase:<phaseId>"|"intent:<intentId>"],"reason":"...","falsifiableClaim":"..."}']
+      : []),
+    // 沙盒命令只在 Tool 臂出现（Mental 臂不注册 applySandbox ⇒ 提示里没有这一项）
+    ...(actions.sandbox
+      ? ['{"action":"sandbox","tool":"dry_run_opening"|"simulate_line","opening"|"line":[<action spec>...],"ownHand":[<card defId>...],"ownDice":[<1..8>...],"rounds":1|2} (deterministic dry run; each executed call grants one extra request, at most 2 per run)']
       : []),
   ]
   return `Emit exactly one JSON command per turn: {"action":"request_modules",...} / {"action":"draft","plan":{...}} / {"action":"final","plan":{...}} (the draft/final payload may also use the "result" key${extra.length > 0 ? `; this round additionally accepts ${extra.join(" / ")}` : ""}; ${remaining} turns left).`
@@ -707,13 +803,35 @@ class CommandProtocolError extends GiTcgError {
   }
 }
 
-const PLAN_SHAPE_KEYS = ["opening", "phases", "rules", "fallback"] as const
+const PLAN_SHAPE_KEYS = ["opening", "phases", "rules", "fallback", "intents"] as const
+
+/**
+ * 计划形状键的现有集合（命令层与嵌套层共用）。
+ *
+ * `intents` 必须在列：GamePlanV2 允许意图网为主，模型把
+ * `{"action":"draft","intents":[...]}` 放在 action 同级、或把只带 `intents`(+`rules`) 的
+ * 片段留在 predictions 里时，缺这个键会让「放错位置」被误报成「零规则稿/缺 plan」——
+ * 真实反馈通道给出的是错诊断，模型据此会去补一份完整计划而不是把已有计划挪进 `.plan`。
+ */
+function planShapeKeysOf(value: Record<string, unknown>): string[] {
+  return PLAN_SHAPE_KEYS.filter((key) => value[key] !== undefined)
+}
+
+/**
+ * 嵌套对象是否「长得像计划」：≥2 个计划形状键，且至少含 `opening` 或 `intents`
+ * （V1 计划必有 `opening`；V2 允许意图网为主，`intents` + 任一形状键即可判）。
+ * 单键对象不判——避免把普通数据对象误报成错位计划。
+ */
+function looksLikePlan(keys: readonly string[]): boolean {
+  if (keys.length < 2) return false
+  return keys.includes("opening") || keys.includes("intents")
+}
 
 function nestedPlanShape(value: unknown, path: string, allowedRoots: ReadonlySet<unknown>, depth = 0): { path: string; depth: number; keys: string[] } | null {
   if (!isPlainObject(value) || depth > 12) return null
   if (!allowedRoots.has(value)) {
-    const keys = PLAN_SHAPE_KEYS.filter((key) => value[key] !== undefined)
-    if (keys.includes("opening") && keys.length >= 2) return { path, depth, keys: [...keys] }
+    const keys = planShapeKeysOf(value)
+    if (looksLikePlan(keys)) return { path, depth, keys }
   }
   for (const [key, child] of Object.entries(value)) {
     if (!isPlainObject(child)) continue
@@ -725,7 +843,7 @@ function nestedPlanShape(value: unknown, path: string, allowedRoots: ReadonlySet
 
 function planStructureMismatch(parsed: Record<string, unknown>, action: unknown): string | null {
   if (action !== "draft" && action !== "final") return null
-  const commandLevelKeys = PLAN_SHAPE_KEYS.filter((key) => parsed[key] !== undefined)
+  const commandLevelKeys = planShapeKeysOf(parsed)
   if (commandLevelKeys.length > 0) {
     return `structure mismatch: ${commandLevelKeys.join(", ")} appear at the action level (depth 0) alongside action=${action}; move them into ${action}.plan / ${action}.result (or ${action}.result.revisedPlan for reflect). This is a plan-placement error, not a zero-rule plan.`
   }
@@ -742,28 +860,75 @@ function planStructureMismatch(parsed: Record<string, unknown>, action: unknown)
   return null
 }
 
-function parseCommand(raw: string, actions: CommandActions, strict = false): Command {
-  const parsed = (strict ? JSON.parse(raw) : extractJson(raw, actions.patch ? { truncationRepair: "bare-final-only" } : undefined)) as Record<string, unknown>
+export function formatJsonParseFailureHint(raw: string, errorMessage: string): string {
+  const fenced = [...raw.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)]
+  let candidate: string
+  if (fenced.length > 0) {
+    candidate = fenced[fenced.length - 1]![1]!.trim()
+  } else {
+    const start = raw.indexOf("{")
+    if (start < 0) return ""
+    candidate = raw.slice(start)
+  }
+  if (!candidate.includes("{")) return ""
+
+  let pos = -1
+  let fallbackDetail = ""
+  const directMatch = /at position (\d+)/.exec(errorMessage)
+  if (directMatch) {
+    pos = Number(directMatch[1])
+  }
+  if (!Number.isInteger(pos) || pos < 0 || pos > candidate.length) {
+    try {
+      JSON.parse(candidate)
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      fallbackDetail = msg
+      const m = /at position (\d+)/.exec(msg)
+      pos = m ? Number(m[1]) : -1
+    }
+  }
+  if (!Number.isInteger(pos) || pos < 0 || pos > candidate.length) return ""
+
+  const startIdx = Math.max(0, pos - 100)
+  const endIdx = Math.min(candidate.length, pos + 100)
+  const before = candidate.slice(startIdx, pos).replace(/\r\n/g, "\n")
+  const after = candidate.slice(pos, endIdx).replace(/\r\n/g, "\n")
+  const prefix = startIdx > 0 ? "..." : ""
+  const suffix = endIdx < candidate.length ? "..." : ""
+  return `Syntax location${fallbackDetail ? ` (${fallbackDetail})` : ""}:\n${prefix}${before}<<< ERROR HERE >>>${after}${suffix}`
+}
+
+function parseCommand(raw: string, actions: CommandActions, strict = false, envelopeIssue?: (raw: unknown) => string | null): Command {
+  const parsed = (strict || envelopeIssue ? JSON.parse(raw) : extractJson(raw, actions.patch ? { truncationRepair: "bare-final-only" } : undefined)) as Record<string, unknown>
+  const issue = envelopeIssue?.(parsed)
+  if (issue) throw new CommandProtocolError(issue)
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new CommandProtocolError("output is not a JSON object")
   }
   const action = parsed.action
+  // 结构错位的提示优先级高于 strict 的未知键清单：`{"action":"draft","intents":[…],…}` 这类
+  // 「整棵计划放错层级」在 strict 候选路径上同样应先拿到可执行的 placement 诊断（模型据此把
+  // 计划挪进 `.plan`/`.result`），而不是先把 plan 形状键报成「unexpected keys」。
+  // **准入不放宽**：两者都是 `CommandProtocolError`（本判据不带 salvageAllowed），照旧拒收。
+  const structureMismatch = planStructureMismatch(parsed, action)
+  if (structureMismatch) throw new CommandProtocolError(structureMismatch)
   // The legacy parser projects away unused properties. A strict candidate must not be
   // admitted as a different (e.g. bare final) command by dropping a misplaced plan.
   if (strict && (action === "patch" || action === "draft" || action === "final")) {
-    const allowed = action === "patch" ? ["action", "ops", "predictionPostmortem", "predictions", "atomicSet", "reason"] : ["action", "plan", "result", "reason"]
+    const allowed = action === "patch" ? ["action", "ops", "predictionPostmortem", "predictions", "atomicSet", "reason"] : ["action", "plan", "result", "reason", "thoughtSummary"]
     const unknown = Object.keys(parsed).filter(key => !allowed.includes(key))
     if (unknown.length) throw new CommandProtocolError(`unexpected ${action} command keys: ${unknown.join(", ")}`)
     if ("plan" in parsed && "result" in parsed) throw new CommandProtocolError("submit either plan or result, not both")
   }
-  const structureMismatch = planStructureMismatch(parsed, action)
-  if (structureMismatch) throw new CommandProtocolError(structureMismatch)
   if (action === "request_modules" || action === "draft" || action === "final") {
     return {
       action,
       requests: Array.isArray(parsed.requests) ? (parsed.requests as ModuleRequest[]) : undefined,
       reason: typeof parsed.reason === "string" ? parsed.reason : undefined,
       payload: parsed.plan ?? parsed.result,
+      // 白名单顶层键（WP3）：只透传给 `check` 的第四参数，非字符串一律按缺失处理
+      thoughtSummary: typeof parsed.thoughtSummary === "string" ? parsed.thoughtSummary : undefined,
     }
   }
   if (action === "patch") {
@@ -799,6 +964,14 @@ function parseCommand(raw: string, actions: CommandActions, strict = false): Com
     const { action: _a, ...rest } = parsed
     return { action, routeCompare: rest }
   }
+  if (action === "sandbox" && actions.sandbox) {
+    // 沙盒命令同样原样透传：工具闭集 / 步数 / ownHand / ownDice / rounds 的校验在
+    // cli/v3-sandbox-correction.ts 的 parseV3SandboxCommand（驱动器不认识业务字段）。
+    // **未启用**（无 applySandbox，或 COR 预算已用尽）⇒ 不在这里受理：落到下面的
+    // unknown action 分支，`available` 列表里也没有它——Mental 臂连命令名都不存在。
+    const { action: _a, ...rest } = parsed
+    return { action, sandbox: rest }
+  }
   const valid = [
     "request_modules",
     "draft",
@@ -807,6 +980,7 @@ function parseCommand(raw: string, actions: CommandActions, strict = false): Com
     ...(actions.routeCompare ? ["route_compare"] : []),
     ...(actions.patch ? ["patch"] : []),
     ...(actions.switchRoute ? ["switch_route"] : []),
+    ...(actions.sandbox ? ["sandbox"] : []),
   ]
   throw new CommandProtocolError(`unknown action: ${String(action)} (available: ${valid.join(" / ")})`, action === undefined)
 }
@@ -827,6 +1001,10 @@ function salvageCommand(raw: string, actions: CommandActions): Command | null {
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null
   const o = parsed as Record<string, unknown>
+  // 声明了 action="sandbox" 的输出**绝不**被抢救成 draft：沙盒命令的顶层键
+  // （opening / line）会被"顶层 plan 形状"启发式误判，抢救会把一次工具请求悄悄
+  // 变成一次草案提交（计划内容还没有任何修订）。
+  if (o.action === "sandbox") return null
   if (Array.isArray(o.ops)) {
     return { action: "patch", patch: { ops: o.ops, predictionPostmortem: o.predictionPostmortem, predictions: o.predictions, ...(o.atomicSet !== undefined ? { atomicSet: o.atomicSet } : {}) } }
   }
@@ -1132,6 +1310,7 @@ export interface VerdictRuleRefScope {
 }
 
 export interface VerdictRuleRefCheckOptions {
+  evolutionV3?: boolean
   scopes: readonly VerdictRuleRefScope[]
   /** patch 修订模式：放行合成 ref（add:* / fallback；判据由调用方给，避免依赖 plan-patch） */
   patchMode?: boolean
@@ -1154,7 +1333,7 @@ export function verdictRuleRefWarnings(
 ): string[] {
   const valid = new Set<string>()
   for (const s of opts.scopes) {
-    for (const k of collectRuleKeys(s.basePlan, s.layer)) valid.add(k)
+    for (const k of collectRuleKeys(s.basePlan, s.layer, { evolutionV3: opts.evolutionV3 })) valid.add(k)
   }
   // 链名合法集合 = 当前工作树经 probeSequenceChains 解得到的旗标键（portfolio 逐层并集：
   // 两层共享同一 flag 集，链按旗标名跨层合并——与 chain-stats 同口径）
@@ -1190,11 +1369,25 @@ export function verdictRuleRefWarnings(
 
 export async function runAgentLoop<D>(opts: AgentLoopOptions<D>): Promise<AgentLoopOutcome<D>> {
   const startedAt = Date.now()
+  /**
+   * 修错回合（`--v3-sandbox`）的追加轮记账。
+   *
+   * `granted` 只由**被受理的**沙盒命令推进（+1/次，夹紧到 `corMax`）；循环硬上限 =
+   * `maxTurns + corMax`，**实际上限** = `maxTurns + granted`——没有受理过的调用就
+   * 一轮都不多给（「未调用不能白加 LLM 轮次」）。追加轮写在 `maxTurns` 之后，所以
+   * 生产轮次一个不少（`修错后仍能 final`）。无 `applySandbox` ⇒ `corMax = 0`，
+   * 下面所有派生读数与改动前逐字节相同。
+   */
+  const corMax = opts.applySandbox === undefined
+    ? 0
+    : Math.max(0, Math.min(Math.trunc(opts.sandboxCorrection?.max ?? SANDBOX_COR_HARD_MAX), SANDBOX_COR_HARD_MAX))
+  let corGranted = 0
+  const effectiveTurnCap = (): number => opts.maxTurns + corGranted
   const turnBudgetNote = (turn: number, remaining: number): string => {
     const finalTurnRule = remaining === 0 && opts.disallowFinalTurnModuleRequests === true
       ? "; request_modules is disabled on this final turn because its content could not be consumed"
       : ""
-    return `Turn budget: this is turn ${turn}/${opts.maxTurns}; ${remaining} turns remain after this turn${finalTurnRule}.`
+    return `Turn budget: this is turn ${turn}/${effectiveTurnCap()}; ${remaining} turns remain after this turn${finalTurnRule}.`
   }
   const withTurnBudget = (feedback: string, turn: number, remaining: number): string => {
     const base = opts.showTurnBudget === true ? `${feedback}\n\n${turnBudgetNote(turn, remaining)}` : feedback
@@ -1209,7 +1402,7 @@ export async function runAgentLoop<D>(opts: AgentLoopOptions<D>): Promise<AgentL
     { role: "user", content: initialUser },
   ]
   // Route discovery measures visible submissions, including the draft and final after selection.
-  const visibleContentOnly = opts.applyRouteCompare !== undefined || opts.strictCandidate !== undefined || opts.stagedCommand !== undefined
+  const visibleContentOnly = opts.applyRouteCompare !== undefined || opts.strictCandidate !== undefined || opts.stagedCommand !== undefined || opts.commandEnvelopeIssue !== undefined
   const respond = opts.responder ?? ((msgs: HarnessChatMessage[], llm: AgentLoopLlmOptions & { seed?: number }) =>
     chatCompletion({ messages: msgs, ...llm, visibleContentOnly }))
 
@@ -1286,6 +1479,12 @@ export async function runAgentLoop<D>(opts: AgentLoopOptions<D>): Promise<AgentL
       stats.counters.lintFindings += findings
       return
     }
+    for (const finding of findings) {
+      if (!finding.advisory || !finding.advisoryReason) continue
+      const counts = stats.counters.lintObservations ??= {}
+      counts[finding.advisoryReason] = (counts[finding.advisoryReason] ?? 0) + 1
+    }
+    findings = findings.filter(f => !f.advisory)
     lastLintKeys = findings.map(lintKeyOf)
     if (findings.length === 0) return
     stats.issueHistogram.lint += findings.length
@@ -1403,6 +1602,13 @@ export async function runAgentLoop<D>(opts: AgentLoopOptions<D>): Promise<AgentL
               : "missing"
       rc.admitted = rc.accepted && rc.status === "accepted"
     }
+    // 修错回合：**只要本臂启用了**沙盒就落这组计数（哪怕一次没调用 ⇒ 全 0）。
+    // 未启用（Mental）⇒ 整键缺省，产物与改动前逐字节相同。
+    if (opts.applySandbox !== undefined) {
+      stats.sandbox ??= { corMax, callsAccepted: 0, callsRejected: 0, corGranted: 0, records: [] }
+      stats.sandbox.corMax = corMax
+      stats.sandbox.corGranted = corGranted
+    }
     stats.wallMs = Date.now() - startedAt
     return { status, result, stats, turns: turnRecords }
   }
@@ -1410,10 +1616,14 @@ export async function runAgentLoop<D>(opts: AgentLoopOptions<D>): Promise<AgentL
   let repairAction: "patch" | "draft" | "final" | undefined
   let repairClaimed = false
   let requiresRevisedPlan = false
-  for (let turnIndex = 0; turnIndex < opts.maxTurns; turnIndex++) {
+  // 修错回合的 `corMax` / `corGranted` 在函数顶部声明（`turnBudgetNote` 要读它们）。
+  for (let turnIndex = 0; turnIndex < opts.maxTurns + corGranted; turnIndex++) {
     const turn = turnIndex + 1
     stats.turns = turn
-    const remaining = opts.maxTurns - turn
+    // `remaining` 只按**生产轮次**算：追加轮的 remaining 恒 0。既有闸口（route_compare
+    // 留轮、closingNudge、burn 回注）因此对 Mental / Tool 两臂判定完全一致——工具不会
+    // 悄悄改变「还剩几次机会」的语义。
+    const remaining = Math.max(0, opts.maxTurns - turn)
     const turnSeed = opts.llm.seed !== undefined ? opts.llm.seed + turnIndex : undefined
     turnResponseEvents = []
 
@@ -1531,17 +1741,20 @@ export async function runAgentLoop<D>(opts: AgentLoopOptions<D>): Promise<AgentL
       switchRoute: opts.applySwitchRoute !== undefined,
       routeAudit: opts.applyRouteAudit !== undefined,
       routeCompare: opts.applyRouteCompare !== undefined,
+      sandbox: opts.applySandbox !== undefined && corGranted < corMax,
     }
     try {
-      cmd = parseCommand(raw, actions, !!opts.strictCandidate)
+      cmd = parseCommand(raw, actions, !!opts.strictCandidate, opts.commandEnvelopeIssue)
     } catch (parseErr) {
       const commandProtocol = parseErr instanceof CommandProtocolError ? parseErr : null
-      const salvaged = opts.strictCandidate || (commandProtocol !== null && !commandProtocol.salvageAllowed) ? null : salvageCommand(raw, actions)
+      const salvaged = opts.commandEnvelopeIssue || opts.strictCandidate || (commandProtocol !== null && !commandProtocol.salvageAllowed) ? null : salvageCommand(raw, actions)
       if (!salvaged) {
         stats.protocolErrors++
         noteResponseEvent(commandProtocol ? "command_protocol_error" : "json_parse_failure")
         recordProtocolError(true)
-        feedback = withTurnBudget(`Protocol error: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}\n${protocolHint(remaining, actions)}`, turn, remaining)
+        const errMsg = parseErr instanceof Error ? parseErr.message : String(parseErr)
+        const locHint = commandProtocol ? "" : formatJsonParseFailureHint(raw, errMsg)
+        feedback = withTurnBudget(`Protocol error: ${errMsg}${locHint ? `\n${locHint}` : ""}\n${protocolHint(remaining, actions)}`, turn, remaining)
         turnRecords.push({ turn, raw, command: null, feedback, usage: resp.usage, latencyMs, ...finishReasonField, ...responseEventsField(), ...reasoningField })
         messages.push({ role: "user", content: feedback })
         if (opts.strictCandidate) { stats.error = `invalid strict command: ${feedback}`; return finish("failed") }
@@ -1573,6 +1786,43 @@ export async function runAgentLoop<D>(opts: AgentLoopOptions<D>): Promise<AgentL
     }
 
     try {
+      if (cmd.action === "sandbox") {
+        // ── 修错回合（`--v3-sandbox`，生产 Tool 臂专用）────────────────────────
+        //
+        // 与 request_modules 同档：**不改工作树、不计 attempt**（工具轮不是一次被丢弃的
+        // 修订尝试）。差别在于**被受理**的调用会换来 1 轮（夹紧 ≤ corMax）：
+        //   · `ok === true` ⇒ 工具真的执行了 ⇒ `corGranted++` ⇒ 下一轮仍可 draft/final；
+        //   · `ok === false`（协议拒收 / 预算耗尽 / 引擎异常）⇒ 不加轮，模型本回合已花掉的
+        //     那一轮不退还，但也不占用未来的生产轮次。
+        // 追加轮写在 `maxTurns` 之后（见循环上限），所以「修错后仍能 final」在结构上成立。
+        if (opts.applySandbox === undefined || corGranted >= corMax) {
+          // 预算用尽后协议里不再列本命令；走到这里说明模型还在发（例如 state 由上一轮
+          // 的提示缓存而来）：按协议错误回注，但**不加轮**。
+          feedback = `sandbox is not available on this turn (${opts.applySandbox === undefined ? "not enabled for this arm" : `correction budget exhausted (${corGranted}/${corMax})`}). Submit draft / final / request_modules instead.`
+          turnRecords.push({ turn, raw, command: commandName, feedback, usage: resp.usage, latencyMs, ...finishReasonField, ...reasoningField })
+          messages.push({ role: "user", content: feedback })
+          continue
+        }
+        const applied = await opts.applySandbox(cmd.sandbox, { turn, remaining })
+        stats.sandbox ??= { corMax, callsAccepted: 0, callsRejected: 0, corGranted: 0, records: [] }
+        if (applied.ok) {
+          stats.sandbox.callsAccepted += 1
+          if (corGranted < corMax) corGranted += 1
+          stats.sandbox.corGranted = corGranted
+        } else {
+          stats.sandbox.callsRejected += 1
+        }
+        if (applied.record !== undefined) stats.sandbox.records.push(applied.record)
+        const budgetNote = corGranted < corMax
+          ? `this call bought one more request; ${corMax - corGranted} correction request(s) left in this run`
+          : "no further correction requests are available in this run"
+        feedback = applied.ok
+          ? `${applied.feedback}\n\n${budgetNote}. Submit draft / final (or another sandbox call within budget) next.`
+          : `${applied.feedback}\n\nno extra request was granted for this call. Continue with draft / final / request_modules.`
+        turnRecords.push({ turn, raw, command: commandName, feedback, usage: resp.usage, latencyMs, ...finishReasonField, ...reasoningField })
+        messages.push({ role: "user", content: feedback })
+        continue
+      }
       if (cmd.action === "request_modules") {
         if (opts.applyRouteCompare !== undefined && !stats.routeCompare?.accepted) {
           // Do not let a long-budget run fetch worked plans before it proposes its own openings.
@@ -1768,7 +2018,7 @@ export async function runAgentLoop<D>(opts: AgentLoopOptions<D>): Promise<AgentL
         }
         if (cmd.action === "draft") stats.drafts++
         else stats.finalAttempts++
-        const check = await opts.check(cmd.action, cmd.payload ?? null, { turn, remaining })
+        const check = await opts.check(cmd.action, cmd.payload ?? null, { turn, remaining }, cmd.thoughtSummary)
         recordAttempt(!check.ok)
         recordLintFindings(check.lintFindings)
         if (!check.ok && (check.strictInvalid || repairAction)) {

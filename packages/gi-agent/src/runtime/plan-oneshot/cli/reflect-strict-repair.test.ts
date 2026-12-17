@@ -77,7 +77,7 @@ it('sends only a projected leaf, preserves other edits and IDs, never manufactur
   const manifest = await load(output)
   expect(await readdir(f.outDir)).not.toContain('reflect.harness.json')
   const g = await load(join(f.outDir, manifest.generalPlan))
-  const s = await load(join(f.outDir, manifest.singles[0].planRef))
+  const s = await load(join(f.outDir, manifest.singles[0].planRef!))
   const original = await load(join(f.candidateManifest, '../s.json'))
   const parent = await load(join(f.parentManifest, '../s.json'))
   expect(s).toEqual({ ...original, rules: [{ ...original.rules[0], when: parent.rules[0].when }], planId: computePlanId(s), parentPlanId: parent.planId, derivedFromPlanId: original.planId })

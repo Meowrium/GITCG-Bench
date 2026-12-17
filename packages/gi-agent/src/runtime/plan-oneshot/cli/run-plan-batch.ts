@@ -152,6 +152,7 @@ interface PlanBatchCliConfig {
    * （2026-10-03 设计文档 §7）。与 `searchGate` 的优先级见 §5.1（spend 先、弃权才 search）。
    */
   spendGate?: SpendGateConfig
+  turnSolver?: PlanBatchConfig["turnSolver"]
   /**
    * EM 归档通道（late-play P0 基建）：**缺省关**（产物逐字节不变）。开启后每局
    * `game_state_log.json` 多出并列字段 `x`（本暂停区间的 ExposedMutation 批）与顶层 `xs`
@@ -161,6 +162,10 @@ interface PlanBatchCliConfig {
   emChannel?: boolean
   /** Isolated evaluator only: also fails on policy IO exceptions rather than scoring them as forfeits. */
   captureActionRpcStates?: boolean
+  /** Optional boundary snapshot sidecar (`plan_boundary_snapshots.json`, default off). */
+  evolutionV3?: boolean
+  opponentEvolutionV3?: boolean
+  captureBoundarySnapshots?: boolean
 }
 
 /** 装载阶段的产物（无对局、无 NN 服务启动）：CLI main 与窄测试共用同一条路径。 */
@@ -381,6 +386,8 @@ async function main() {
       ...(planFilePath !== undefined ? { planFilePath } : {}),
       opponent,
       opponentDeckCode: oppDeckCode,
+      ...(config.evolutionV3 ? { evolutionV3: true } : {}),
+      ...(config.opponentEvolutionV3 ? { evolutionV3: true } : {}),
       games: config.games,
       seedBase: config.seedBase,
       ...(config.seeds !== undefined ? { seeds: config.seeds } : {}),
@@ -395,9 +402,11 @@ async function main() {
       ...(config.traceSignatures !== undefined ? { traceSignatures: config.traceSignatures } : {}),
       ...(config.searchGate !== undefined ? { searchGate: config.searchGate } : {}),
       ...(config.spendGate !== undefined ? { spendGate: config.spendGate } : {}),
+      ...(config.turnSolver !== undefined ? { turnSolver: config.turnSolver } : {}),
       // EM 归档通道（缺省不传 ⇒ 产物与旧版逐字节一致）
       ...(config.emChannel !== undefined ? { emChannel: config.emChannel } : {}),
       ...(config.captureActionRpcStates !== undefined ? { captureActionRpcStates: config.captureActionRpcStates } : {}),
+      ...(config.captureBoundarySnapshots !== undefined ? { captureBoundarySnapshots: config.captureBoundarySnapshots } : {}),
       onGameDone: (line) => console.log(line),
     })
     console.log(

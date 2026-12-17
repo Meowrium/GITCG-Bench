@@ -222,12 +222,20 @@ describe("③ 差集口径：checkDiscardBurn（判据内核与 ⑨b advisory �
     expect(checkDiscardBurn(narrowed).defIds).toEqual([])
   })
 
-  it("回注闸：预算 1 ⇒ 命中即回注、用尽后不再回注（且它不依赖 lint 预算）", () => {
+  it("回注闸（P0B 默认 budget=0 关闭强迫打回，显式正 budget 仍生效）", () => {
     const hit = checkDiscardBurn(plan([tuningRule({ prefer: ["*"] }), playRule(LIBEN)]))
-    expect(shouldFeedBackDiscardBurn(hit, 0)).toBe(true)
-    expect(shouldFeedBackDiscardBurn(hit, DISCARD_BURN_RETRY_BUDGET)).toBe(false)
-    expect(shouldFeedBackDiscardBurn(hit, DISCARD_BURN_RETRY_BUDGET + 5)).toBe(false)
-    expect(shouldFeedBackDiscardBurn(checkDiscardBurn(plan([])), 0)).toBe(false)
+    expect(DISCARD_BURN_RETRY_BUDGET).toBe(0)
+    expect(shouldFeedBackDiscardBurn(hit, 0)).toBe(false)
+    expect(shouldFeedBackDiscardBurn(hit, 0, 1)).toBe(true)
+    expect(shouldFeedBackDiscardBurn(hit, 1, 1)).toBe(false)
+    expect(shouldFeedBackDiscardBurn(hit, 5, 1)).toBe(false)
+    expect(shouldFeedBackDiscardBurn(checkDiscardBurn(plan([])), 0, 1)).toBe(false)
+
+    // P0B: discardBurnAdvisory=false 仅静默非空 selector 的 ⑨b 啰嗦提醒，空 selector (⑨a) 仍照报
+    const nonEmpty = plan([tuningRule({ forbid_def_ids: [SUMERU], prefer: ["*"] }), playRule(LIBEN)])
+    expect(lintPlan(nonEmpty, undefined, { discardBurnAdvisory: false }).filter((x) => x.kind === "tuning")).toEqual([])
+    const emptySpec = plan([tuningRule({}), playRule(LIBEN)])
+    expect(lintPlan(emptySpec, undefined, { discardBurnAdvisory: false }).filter((x) => x.kind === "tuning")).toHaveLength(1)
   })
 })
 
@@ -249,7 +257,7 @@ describe("③ 留痕键：markDiscardBurnRiskPlan（sampling，不进内容寻�
 
 describe("③ 触发面：runOneShotDrafting 的 burn 回注与留痕", () => {
   /** 注入面桩：`burn` 按 planId 决定风险（"risky" ⇒ [322008]，其余 ⇒ 空） */
-  function deps(out: string, raws: readonly string[], over: { repair?: number; riskOf?: (p: GamePlanV1) => number[] } = {}) {
+  function deps(out: string, raws: readonly string[], over: { repair?: number; burnBudget?: number; riskOf?: (p: GamePlanV1) => number[] } = {}) {
     let calls = 0
     const prompts: string[] = []
     const burn = (p: GamePlanV1) => {
@@ -265,6 +273,7 @@ describe("③ 触发面：runOneShotDrafting 的 burn 回注与留痕", () => {
       deps: {
         out,
         repair: over.repair ?? 1,
+        ...(over.burnBudget !== undefined ? { burnBudget: over.burnBudget } : {}),
         system: "SYS",
         user: "USER",
         seed: 7,
@@ -280,12 +289,20 @@ describe("③ 触发面：runOneShotDrafting 的 burn 回注与留痕", () => {
     }
   }
 
-  it("命中 ⇒ 用**独立**回注头打回一次（不占 lint 预算；lint 恒空也照样回注）→ 干净稿落盘无键", async () => {
-    const dir = await tempDir()
-    const out = join(dir, "plan.json")
+  it("P0B 默认 burnBudget=0 不打回直接落盘+留痕；显式 burnBudget=1 仍回注一次", async () => {
+    const dirDefault = await tempDir()
+    const outDefault = join(dirDefault, "plan.json")
     const risky = plan([], { planId: "risky" })
     const clean = plan([], { planId: "clean" })
-    const h = deps(out, [JSON.stringify(risky), JSON.stringify(clean)])
+    const hDefault = deps(outDefault, [JSON.stringify(risky), JSON.stringify(clean)])
+    await runOneShotDrafting(hDefault.deps)
+    expect(hDefault.prompts).toEqual(["USER"])
+    const writtenDefault = JSON.parse(await readFile(outDefault, "utf-8")) as GamePlanV1
+    expect(writtenDefault.sampling?.discardBurnRisk).toEqual([LIBEN])
+
+    const dir = await tempDir()
+    const out = join(dir, "plan.json")
+    const h = deps(out, [JSON.stringify(risky), JSON.stringify(clean)], { burnBudget: 1 })
     const outcome = await runOneShotDrafting(h.deps)
     expect(outcome.plan).toBeDefined()
     // 回注：第 2 次尝试的 prompt 含 burn 专用回注头 + 风险 defId
@@ -302,7 +319,7 @@ describe("③ 触发面：runOneShotDrafting 的 burn 回注与留痕", () => {
     const dir = await tempDir()
     const out = join(dir, "plan.json")
     const risky = plan([], { planId: "risky" })
-    const h = deps(out, [JSON.stringify(risky), JSON.stringify(risky)])
+    const h = deps(out, [JSON.stringify(risky), JSON.stringify(risky)], { burnBudget: 1 })
     const outcome = await runOneShotDrafting(h.deps)
     expect(outcome.plan).toBeDefined()
     const written = JSON.parse(await readFile(out, "utf-8")) as GamePlanV1
@@ -314,7 +331,7 @@ describe("③ 触发面：runOneShotDrafting 的 burn 回注与留痕", () => {
     const dir = await tempDir()
     const out = join(dir, "plan.json")
     const risky = plan([], { planId: "risky" })
-    const h = deps(out, [JSON.stringify(risky)], { repair: 0 })
+    const h = deps(out, [JSON.stringify(risky)], { repair: 0, burnBudget: 1 })
     await runOneShotDrafting(h.deps)
     expect(h.prompts).toHaveLength(1)
     const written = JSON.parse(await readFile(out, "utf-8")) as GamePlanV1
@@ -325,7 +342,7 @@ describe("③ 触发面：runOneShotDrafting 的 burn 回注与留痕", () => {
     const dir = await tempDir()
     const out = join(dir, "plan.json")
     const risky = plan([], { planId: "risky" })
-    const h = deps(out, [JSON.stringify(risky), "not json at all"], { repair: 1 })
+    const h = deps(out, [JSON.stringify(risky), "not json at all"], { repair: 1, burnBudget: 1 })
     // 第 2 次尝试给不出 JSON ⇒ 走 B1 合法稿兜底（attempt 0 那份带风险）
     const outcome = await runOneShotDrafting(h.deps)
     expect(outcome.fellBackToAttempt).toBe(0)

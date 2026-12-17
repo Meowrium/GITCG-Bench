@@ -26,6 +26,22 @@ import { isAnyOfWhenCondition } from "./game-plan-v1.js"
 import { resolveThreatField, shieldTotal, MAX_THREAT_ACTIONS } from "./threat.js"
 import { probHoldAtLeastOne } from "./dice-prior.js"
 import type { OpponentEstimateSnapshot } from "./opp-estimate.js"
+// V4 战术谓词（2026-12-09 提案「场上战术谓词补齐」）的两个共用品：
+// - `end-phase-projection.ts` 的**投影内核**（`endPhase.ifBothEndNow.*` 的唯一实现，
+//   Stage 2 的 `turn-solver.ts` 复用同一函数与同一证据接口）；
+// - `canActOfCharacter` / `isFrozenCharacter`：控制状态的唯一判据（不在本文件另写一份位运算）。
+// 依赖方向：end-phase-projection → fields 只有 **type-only** 引用（Pb 视图类型），
+// 编译后擦除，故不存在运行时模块环路。
+import type { EndPhaseEngineSnapshot } from "./end-phase-engine.js"
+import {
+  canActOfCharacter,
+  endPhaseProjectionInputFromPbView,
+  isFrozenCharacter,
+  NO_END_PHASE_TRIGGER_WHY,
+  projectEndPhaseIfBothEndNow,
+  type EndPhaseFacts,
+  type EndPhaseProjection,
+} from "./end-phase-projection.js"
 // L1-6（调和可达性字段）：**只读复用** spend-planner 的三个已导出纯函数——
 // `reachableAfterTunings`（引擎口径的逐次调和模拟）· `payableOf`（chooseDice 精确支付）
 // · `demandOfCost`（费用 → 骰子多重集 + ENERGY 需求，P1 的 `demandOf` 同源实现）。
@@ -136,6 +152,30 @@ export interface PlanFieldContext {
    * `opp.threat.burstPPost`）：缺省时这两个字段逐位回落静态 lethalP / burstP。
    */
   opponentEstimate?: OpponentEstimateSnapshot
+  /**
+   * V4 结束阶段投影的**证据源**（`end-phase-projection.ts` 的 `EndPhaseFacts`）。
+   *
+   * 注入方式（唯一的挂载点，本文件不做任何数据加载）：
+   * - 运行期：`PlanPlayerIO` 在注入 `opponentEstimate` 的同一处构造
+   *   `endPhaseFactsOf(gameData, { gameVersion })`（**按局缓存一次**，卡面扫描按版本 memoize）；
+   * - 静态回放：`plan-replay.ts` 若能确定版本则同样注入，不确定 ⇒ 不注入。
+   *
+   * 缺省（未注入）⇒ `endPhase.ifBothEndNow.*` 恒 `undefined`（= 未知，条件恒假），
+   * **绝不回落成 0**。与 `opponentDeckCards` / `opponentEstimate` 的缺省口径一致。
+   */
+  endPhaseFacts?: EndPhaseFacts
+  /**
+   * V4 结束阶段投影的**引擎臂预计算结果**（`end-phase-engine.ts` 的 `EndPhaseEngineSnapshot`）。
+   *
+   * 为什么是预计算值而不是函数：字段求值同步，引擎臂是异步（`Game.start()` 与全部 PlayerIO
+   * rpc 都是 async）。由注入方在决策时刻之前算好（缓存 key = `planStateSignature(state)`），
+   * 这里只做同步读取。
+   *
+   * 语义优先级：**只要给了本字段，就以它为准**（引擎在同一份认证克隆上真跑过，比静态证据臂
+   * 更强）；`status: "unknown"` ⇒ 字段落 `undefined`，**不回落静态臂**——因为回落会让"引擎
+   * 说不可判"的场面被静态上界悄悄覆盖，破坏归因。缺省 ⇒ 走静态臂（`endPhaseFacts`）。
+   */
+  endPhaseSnapshot?: EndPhaseEngineSnapshot
 
   // ── 序列设施字段的求值状态（F1/F2；全部可选，缺省 = 未设置/false/"none"）──
   /**
@@ -188,6 +228,13 @@ export interface PlanFieldContext {
    * 调和 / 溢出被引擎把 defId 置 0 ⇒ 不计）。缺省 = 空表 ⇒ `opp.cardPlayedThisGame.<defId>` 恒 0。
    */
   oppCardPlayedThisGame?: ReadonlyMap<number, number>
+  /**
+   * 严格运行期缺失检查（指标求值使用，缺省 false = 旧行为逐字节不变）：
+   * true 时，任何运行期未提供状态的字段（`phase` 为 null、`actionsTakenThisTurn` 非有限数、
+   * 序列运行期计数/flag/动作史为 `undefined`、`opp.threat.(lethalPPost|burstPPost)` 缺后验
+   * 快照）均返回 `undefined`，不再静默补成 `"none"` / `false` / `0` / 静态先验。
+   */
+  readonly strictMissingRuntimeFields?: boolean
 }
 
 /** DeckConfig.cards（每张携带卡一个条目）→ defId 携带张数表 */
@@ -280,6 +327,15 @@ const STATIC_FIELDS = new Set([
   // 两者**不受** sequenceFields 影响（进本集合而不是 SEQUENCE_STATIC_FIELDS）。
   // 契约：docs/records/proposed/architecture/2026-11-08-plan-randomness-and-seat-contract.md
   "self.side", "self.firstMoverThisRound",
+  // V4（2026-12-09 提案「场上战术谓词补齐」）：条件结束预览的血量字段。
+  // 取数 = `ctx.endPhaseFacts` + 公开视图的 0 动作结束阶段投影（end-phase-projection.ts）；
+  // 未注入证据源 / 投影弃权 ⇒ undefined（**不是 0**，见该模块文件头的「读数口径」）。
+  // 单名静态字段（无槽位），故进本集合而不是 FIELD_PATTERNS。
+  "endPhase.ifBothEndNow.opponent.active.projectedHp",
+  // 同族的**精度标记**：`projectedHp` 是精确等值还是静态上界。见求值处的长注释——
+  // 静态臂（无认证引擎快照）给的是**上界**，把它当精确值写 `==` / `>=` 会做出错误判定，
+  // 故单列一个布尔字段让计划能显式区分。
+  "endPhase.ifBothEndNow.opponent.active.projectedHpIsExact",
 ])
 
 const FIELD_PATTERNS: readonly RegExp[] = [
@@ -303,6 +359,25 @@ const FIELD_PATTERNS: readonly RegExp[] = [
   /^opp\.estimate\.remaining\.(event|equipment|support|food|resonance)$/,
   /^opp\.estimate\.response\.(heal|diceFix|swap|burst)$/,
   /^opp\.estimate\.holdP\.\d+$/,
+  // ── V4 战术谓词（2026-12-09 提案「场上战术谓词补齐」）─────────────────────
+  // 与上面 F1-F3 组的区别：既不读执行期累计状态，也不读隐藏信息，全部是**当前公开状态的
+  // 派生量**（顺位 / 控制状态 / 附着计数 / 条件结束预览），故静态回放逐点可求值，
+  // 也不受 `--sequence-fields off` 拒收（它们不是序列设施的一部分）。
+  //
+  // 顺位下一名存活角色（扩散、穿透与切人顺位判断）。**顺位 = 引擎 `next` 语义**：
+  // 该侧角色列表里出战角色之后按序的下一个**存活**角色（循环一圈），全部后台阵亡 ⇒ undefined。
+  /^(self|opponent)\.nextActive\.(defId|hp|aura|alive)$/,
+  // 统一控制状态：不再要求模型背 `hasStatus.106` 一类隐藏实体编号。
+  // `frozen` = 106 号冻结状态在场；`canAct` = 引擎 `CHARACTER_TAG_DISABLE_SKILL` 位为 0。
+  /^(self|opponent)\.(active|characters\.\d+)\.(frozen|canAct)$/,
+  // 全队附着计数（双冻、群扩、感电价值）。槽位 = 7 个元素名（与 `dice.<element>` 同词表）；
+  // 风/岩不能构成附着，故两者恒 0（可证的 0，不是未知）。
+  // **复合附着按位拆算**：`AuraType` 的 113 = `(AURA_DENDRO << 4) | AURA_CRYO`（见
+  // `typings/src/gen/enums.ts` 的 `CRYO_DENDRO` 注释），故冰草双附着同时计入 `cryo` 与
+  // `dendro` 各一（漏算会让"双冻/群扩"判断少一个目标）。
+  /^(self|opponent)\.characters\.withAura\.(cryo|hydro|pyro|electro|anemo|geo|dendro)\.count$/,
+  // 条件结束预览的支援触发判定（投影内核见 end-phase-projection.ts）
+  /^endPhase\.ifBothEndNow\.self\.supports\.\d+\.willTrigger$/,
 ]
 
 /**
@@ -331,8 +406,11 @@ export const PLAN_FLAG_NAME_RE = /^[A-Za-z][A-Za-z0-9_]{0,31}$/
  */
 export const MAX_TUNING_REACH_K = 16
 
-/** `self.canAfford.<skill defId>.withinTunings.<K>`（求值与 validate 槽位腿共用同一编译实例） */
-const CAN_AFFORD_FIELD_RE = /^self\.canAfford\.(\d+)\.withinTunings\.(\d+)$/
+/**
+ * `self.canAfford.<skill defId>.withinTunings.<K>`（求值、旧校验器的槽位腿、布尔字段形状表
+ * 与封闭表达式组件共用**同一编译实例**——2026-11 起公开导出，禁止再复制第三份同形正则）
+ */
+export const CAN_AFFORD_FIELD_RE = /^self\.canAfford\.(\d+)\.withinTunings\.(\d+)$/
 
 /** `dice.canReach.<element>Omni.withinTunings.<K>` */
 const CAN_REACH_OMNI_FIELD_RE = /^dice\.canReach\.(cryo|hydro|pyro|electro|anemo|geo|dendro)Omni\.withinTunings\.(\d+)$/
@@ -410,6 +488,12 @@ function characterField(c: PbViewCharacter | undefined, key: string): number | s
     case "element": return elementOfCharacterDefId(c.definitionId)
     case "alive": return !c.defeated
     case "satied": return (c.entity ?? []).some((e) => e.definitionId === SATIATED_STATUS_DEF_ID)
+    // V4 控制状态（唯一判据在 end-phase-projection.ts，本文件不另写一份）：
+    // `frozen` = 106 号冻结状态在场（一次性、回合结束移除；免疫冻结的角色上不可能出现，
+    // 故免疫角色自然读 false）；`canAct` = 引擎聚合的 `disableSkill` 位为 0
+    // （冻结 / 眩晕 / 石化等一切控制类状态自动覆盖，版本新增状态不需要改这里）。
+    case "frozen": return isFrozenCharacter({ entities: (c.entity ?? []).map((e) => ({ defId: e.definitionId })) })
+    case "canAct": return canActOfCharacter({ tags: c.tags ?? 0 })
     default: return undefined
   }
 }
@@ -425,8 +509,14 @@ export function resolvePlanField(
 
   if (field === "round") return ctx.state.roundNumber
   if (field === "turn") return ctx.state.currentTurn
-  if (field === "phase") return ctx.phaseId ?? "none"
-  if (field === "actionsTakenThisTurn") return ctx.actionsTakenThisTurn
+  if (field === "phase") {
+    if (ctx.strictMissingRuntimeFields === true && (ctx.phaseId === null || ctx.phaseId === undefined)) return undefined
+    return ctx.phaseId ?? "none"
+  }
+  if (field === "actionsTakenThisTurn") {
+    if (ctx.strictMissingRuntimeFields === true && !Number.isFinite(ctx.actionsTakenThisTurn)) return undefined
+    return ctx.actionsTakenThisTurn
+  }
 
   if (field === "self.aliveCount") return self.character.filter((c) => !c.defeated).length
   if (field === "opponent.aliveCount") return opponent.character.filter((c) => !c.defeated).length
@@ -448,6 +538,82 @@ export function resolvePlanField(
   // 必须排在下面 `(self|opponent)\.active\.(\w+)` / `characters\.<defId>\.(\w+)`
   // 两条通用分支之前：`self.active.shield` 与 `self.characters.<defId>.shield`
   // 会被通用分支吞掉并落进 characterField 的 default（恒 undefined）。
+  // ── V4 战术谓词（2026-12-09 提案「场上战术谓词补齐」）────────────────────
+  if (field === "endPhase.ifBothEndNow.opponent.active.projectedHp") {
+    const snapshot = ctx.endPhaseSnapshot
+    if (snapshot !== undefined) {
+      // 引擎臂：认证克隆上真跑过的读数；unknown ⇒ undefined（不回落静态臂，见 ctx 字段注释）
+      return snapshot.status === "projected" ? snapshot.opponentActiveProjectedHp : undefined
+    }
+    const projection = endPhaseProjectionOf(ctx)
+    // 未注入证据源 / 投影弃权 ⇒ undefined（未知不得当 0；见 end-phase-projection.ts 头注）
+    if (projection === undefined || projection.status !== "projected") return undefined
+    return projection.opponentActiveProjectedHp
+  }
+  if (field === "endPhase.ifBothEndNow.opponent.active.projectedHpIsExact") {
+    // 精确性的**唯一判据 = 数据来自哪条臂**：
+    // - 引擎臂（`ctx.endPhaseSnapshot.status === "projected"`，认证克隆上真跑过）⇒ true；
+    // - 静态臂（证据分类 + 上界投影）⇒ **false**：`max(0, hp − Σ已证伤害)` 是上界，
+    //   不是精确血量（对方的治疗/减伤/结算顺序都可能抬高它）；
+    // - 任一侧弃权 ⇒ undefined（未知，既不当 false 也不当 true）。
+    const snapshot = ctx.endPhaseSnapshot
+    if (snapshot !== undefined) {
+      return snapshot.status === "projected" ? true : undefined
+    }
+    const projection = endPhaseProjectionOf(ctx)
+    if (projection === undefined || projection.status !== "projected") return undefined
+    return false
+  }
+  let v4 = /^endPhase\.ifBothEndNow\.self\.supports\.(\d+)\.willTrigger$/.exec(field)
+  if (v4) {
+    const defId = Number(v4[1])
+    // 引擎臂优先：真跑出来的触发判定；缺席（无法归因）⇒ undefined
+    const snapshot = ctx.endPhaseSnapshot
+    if (snapshot !== undefined) {
+      if (snapshot.status !== "projected") return undefined
+      // 实例级归因：只认**本侧**且 defId 相符的条目；命中多于一条（同侧同 defId 多实例，
+      // 数据上不应出现）⇒ 归因有歧义 ⇒ undefined，绝不猜
+      const rows = (snapshot.supportFired ?? []).filter(
+        (row) => row.side === ctx.side && row.defId === defId,
+      )
+      if (rows.length !== 1) return undefined
+      return rows[0].fired
+    }
+    const facts = ctx.endPhaseFacts
+    if (facts === undefined) return undefined
+    // 支援不在场 ⇒ 证否（结束阶段没有它可结算的东西）
+    if (!(self.support ?? []).some((e) => e.definitionId === defId)) return false
+    const effect = facts.classify(defId)
+    // 证实：该定义的结束阶段**字面量**触发（`endPhaseDamage` 没有 filter ⇒ 必定结算）
+    if (effect.kind === "damage") return true
+    // 证否：该定义根本没有结束阶段触发
+    if (effect.kind === "none" && effect.why === NO_END_PHASE_TRIGGER_WHY) return false
+    // 有结束阶段触发但结算条件不可证（立本式积累/条件）⇒ 未知
+    return undefined
+  }
+  v4 = /^(self|opponent)\.nextActive\.(defId|hp|aura|alive)$/.exec(field)
+  if (v4) {
+    const player = v4[1] === "self" ? self : opponent
+    const next = nextActiveCharacterOf(player)
+    // 没有下一名存活角色（全队只剩出战角色）⇒ undefined：不存在「下一名」而不是「第 0 名」
+    if (next === undefined) return undefined
+    switch (v4[2]) {
+      case "defId": return next.definitionId
+      case "hp": return next.health
+      case "aura": return auraNameOf(next.aura)
+      case "alive": return !next.defeated
+      default: return undefined
+    }
+  }
+  v4 = /^(self|opponent)\.characters\.withAura\.(cryo|hydro|pyro|electro|anemo|geo|dendro)\.count$/.exec(field)
+  if (v4) {
+    const player = v4[1] === "self" ? self : opponent
+    const targetAura = AURA_BY_ELEMENT[v4[2]]
+    // 风/岩不能构成附着 ⇒ 可证的 0（不是未知）
+    if (targetAura === undefined) return 0
+    return (player.character ?? []).filter((c) => !c.defeated && auraHasElement(c.aura, targetAura)).length
+  }
+
   const seq = resolveSequenceField(field, ctx, self, opponent)
   if (seq !== undefined) return seq
 
@@ -575,8 +741,13 @@ export function resolvePlanField(
   // 快照缺省 ⇒ 这两个字段**逐位回落**静态 lethalP / burstP（跨代可比性）。
   // 其余 threat 字段忽略该入参（旧字段语义逐字节不变）。
   if (field.startsWith("opp.threat.")) {
+    const sub = field.slice("opp.threat.".length)
+    if (ctx.strictMissingRuntimeFields === true && ctx.opponentEstimate === undefined
+      && (sub === "lethalPPost" || sub === "burstPPost")) {
+      return undefined
+    }
     return resolveThreatField(
-      field.slice("opp.threat.".length), self, opponent, ctx.gameData,
+      sub, self, opponent, ctx.gameData,
       undefined, undefined, ctx.opponentEstimate,
     )
   }
@@ -626,6 +797,79 @@ export function resolvePlanField(
 // - F3 夜魂快捷域（P0-3，`(self|opponent).(active|characters.<defId>).nightsoul`）：
 //   夜魂加持 = 角色 entity[] 里 `variableName === "nightsoul"` 的 status 实体；
 //   无该实体 ⇒ **0**（不在场 = 夜魂值为 0，与 hasStatus 的 false 同族）。
+// ── V4 战术谓词的取数小件（2026-12-09 提案「场上战术谓词补齐」）──────────────
+
+/**
+ * 元素名 → `AuraType` 枚举值（`@gi-tcg/typings` 的 `gen/enums.ts`）。
+ *
+ * 只收**能构成附着**的五个元素：风与岩不留下附着（core `base/reaction.ts` 的
+ * `REACTION_MAP` 无对应行），故两者**不在表里** ⇒ `characters.withAura.<el>.count` 恒 0
+ * （这是可证的 0，不是「读不到」）。
+ */
+const AURA_BY_ELEMENT: Record<string, number> = {
+  cryo: 1, hydro: 2, pyro: 3, electro: 4, dendro: 7,
+}
+
+/**
+ * 附着是否含某元素（含**复合附着**）。
+ *
+ * `AuraType` 的复合形态只有一种：113 = `(AURA_DENDRO << 4) | AURA_CRYO`（冰草双附着，
+ * 见 `typings/src/gen/enums.ts` 的 `CRYO_DENDRO` 注释）。故按 4 位分段拆：低 4 位是第二元素、
+ * 高 4 位是第一元素，任一命中即算该元素在场——冰草双附着要同时计入 `cryo` 与 `dendro`，
+ * 否则「双冻」「群扩」的目标数会少算。单一附着（1..7）走同一条解码后仍是自身。
+ */
+function auraHasElement(aura: number, element: number): boolean {
+  if (aura === element) return true
+  return (aura & 0x0f) === element || ((aura >> 4) & 0x0f) === element
+}
+
+/**
+ * 顺位下一名存活角色（引擎 `next` 语义，见 `core` 的 `switchActive("… next")`）：
+ * 该侧角色列表里出战角色**之后**按序的下一个未阵亡角色，走到队尾则循环回队首。
+ * 没有出战角色、或除出战角色外全部阵亡 ⇒ `undefined`（不存在「下一名」）。
+ *
+ * 为什么按列表序而不是「血量最低/能量最高」：列表序就是引擎的切人顺位（`player.characters`
+ * 的数组序即阵亡补位与 `next` 查询的顺位），本字段只暴露这个事实，不做任何策略排序。
+ */
+function nextActiveCharacterOf(player: PbViewPlayer): PbViewCharacter | undefined {
+  const list = player.character ?? []
+  const activeIndex = list.findIndex((c) => c.id === player.activeCharacterId)
+  if (activeIndex < 0) return undefined
+  for (let step = 1; step < list.length; step++) {
+    const candidate = list[(activeIndex + step) % list.length]
+    if (!candidate.defeated) return candidate
+  }
+  return undefined
+}
+
+/**
+ * `endPhase.ifBothEndNow.*` 投影的**按上下文缓存**。
+ *
+ * 为什么缓存：一次决策里同一条 when 可能被多条规则重复求值（规则链逐条匹配），而投影要
+ * 遍历双方全部实体并做分类；`PlanFieldContext` 是每次决策新建的对象，故 WeakMap 缓存随
+ * 上下文一起回收，不会跨决策点泄漏。`null` = 已算过但没有证据源（避免重复判空）。
+ */
+const END_PHASE_PROJECTION_CACHE = new WeakMap<PlanFieldContext, EndPhaseProjection | null>()
+
+/**
+ * 取本决策点的结束阶段投影（未注入证据源 ⇒ undefined）。
+ *
+ * 只读 `ctx.state`（玩家视角 Pb 状态）：投影的输入面完全由公开信息构成，
+ * 因此**静态回放**（无引擎、无隐藏信息）与运行期得到的是同一套读数。
+ */
+function endPhaseProjectionOf(ctx: PlanFieldContext): EndPhaseProjection | undefined {
+  const facts = ctx.endPhaseFacts
+  if (facts === undefined) return undefined
+  const cached = END_PHASE_PROJECTION_CACHE.get(ctx)
+  if (cached !== undefined) return cached ?? undefined
+  const projection = projectEndPhaseIfBothEndNow(
+    endPhaseProjectionInputFromPbView(ctx.state, ctx.side),
+    facts,
+  )
+  END_PHASE_PROJECTION_CACHE.set(ctx, projection)
+  return projection
+}
+
 function activeCharacterOf(player: PbViewPlayer): PbViewCharacter | undefined {
   return player.character.find((c) => c.id === player.activeCharacterId)
 }
@@ -881,28 +1125,52 @@ function resolveSequenceField(
   reach = CAN_REACH_OMNI_FIELD_RE.exec(field)
   if (reach) return canReachOmniWithinTunings(reach[1] as ElementName, Number(reach[2]), self)
 
+  const strictRuntime = ctx.strictMissingRuntimeFields === true
+
   // F1：计划侧 flag 记忆（对局 / 回合两个作用域）
   let m = /^plan\.(flag|turnFlag)\.([A-Za-z][A-Za-z0-9_]{0,31})$/.exec(field)
   if (m) {
     const set = m[1] === "flag" ? ctx.gameFlags : ctx.turnFlags
+    if (strictRuntime && set === undefined) return undefined
     return set?.has(m[2]) ?? false
   }
 
   // F2：回合内动作史（回合首动 = "none"）
-  if (field === "self.lastActionCase") return ctx.lastActionCase ?? "none"
+  if (field === "self.lastActionCase") {
+    if (strictRuntime && ctx.lastActionCase === undefined) return undefined
+    return ctx.lastActionCase ?? "none"
+  }
   // L1-9：本回合已花骰数（回合作用域计数；缺省 = 0，与 F6 计数同族）
-  if (field === "self.diceSpentThisTurn") return ctx.diceSpentThisTurn ?? 0
+  if (field === "self.diceSpentThisTurn") {
+    if (strictRuntime && ctx.diceSpentThisTurn === undefined) return undefined
+    return ctx.diceSpentThisTurn ?? 0
+  }
   m = /^self\.skillUsedThisTurn\.(normal_attack|elemental_skill|burst)$/.exec(field)
-  if (m) return ctx.skillUsedThisTurn?.has(m[1] as SkillTypeName) ?? false
+  if (m) {
+    if (strictRuntime && ctx.skillUsedThisTurn === undefined) return undefined
+    return ctx.skillUsedThisTurn?.has(m[1] as SkillTypeName) ?? false
+  }
   m = /^self\.cardPlayedThisTurn\.(\d+)$/.exec(field)
-  if (m) return ctx.cardPlayedThisTurn?.has(Number(m[1])) ?? false
+  if (m) {
+    if (strictRuntime && ctx.cardPlayedThisTurn === undefined) return undefined
+    return ctx.cardPlayedThisTurn?.has(Number(m[1])) ?? false
+  }
 
   // F6（L1-10）：整局计数（**回合切换不清零**；缺省 = 0 ⇒ 条件按"还没发生"求值）
   m = /^self\.cardPlayedThisGame\.(\d+)$/.exec(field)
-  if (m) return ctx.cardPlayedThisGame?.get(Number(m[1])) ?? 0
-  if (field === "self.tuningsThisGame") return ctx.tuningsThisGame ?? 0
+  if (m) {
+    if (strictRuntime && ctx.cardPlayedThisGame === undefined) return undefined
+    return ctx.cardPlayedThisGame?.get(Number(m[1])) ?? 0
+  }
+  if (field === "self.tuningsThisGame") {
+    if (strictRuntime && ctx.tuningsThisGame === undefined) return undefined
+    return ctx.tuningsThisGame ?? 0
+  }
   m = /^opp\.cardPlayedThisGame\.(\d+)$/.exec(field)
-  if (m) return ctx.oppCardPlayedThisGame?.get(Number(m[1])) ?? 0
+  if (m) {
+    if (strictRuntime && ctx.oppCardPlayedThisGame === undefined) return undefined
+    return ctx.oppCardPlayedThisGame?.get(Number(m[1])) ?? 0
+  }
 
   // F3：实体可观察性
   m = /^(self|opponent)\.active\.hasStatus\.(\d+)$/.exec(field)
@@ -968,6 +1236,87 @@ function resolveSequenceField(
   }
 
   return undefined
+}
+
+// ── 字段静态类型（公开只读接口，2026-11 从 validate.ts 提炼）──────────────
+//
+// 为什么放在这里：字段白名单（`isKnownPlanField`）与字段求值（`resolvePlanField`）
+// 都在本文件，字段的**静态类型**是同一张表的第三个投影。此前它只以私有形态存在于
+// validate.ts（`strictFieldType` / `BOOLEAN_FIELD_PATTERNS`），新的封闭表达式组件
+// 又需要同一份结论 ⇒ 提炼到本文件形成**单一来源**，旧校验器与新组件共同调用；
+// 提炼只移动声明，字段白名单、字段取值与旧条件校验的行为逐字节不变。
+
+/** 字段的静态类型（= `resolvePlanField` 的返回类型投影） */
+export type PlanFieldType = "boolean" | "number" | "string"
+
+/**
+ * 布尔语义字段的**形状镜像表**（H11，2026-09-20；2026-11 从 validate.ts 提炼到本文件）。
+ *
+ * 下列字段在 `resolvePlanField` / `resolveSequenceField` / `resolveThreatField` 里返回
+ * **boolean**，而运行时的 `compare()`（本文件下半部）只做
+ * ① 数字字符串 → number、② boolean ↔ number 两种同化，**没有 boolean ↔ string
+ * 同化** ⇒ 字面量 `"true"` / `"false"` 走 `actual === expected` 恒假 = 静默死条件
+ * （LLM 常见形态 `{"field":"plan.flag.x","op":"==","value":"true"}`）。
+ *
+ * 同步纪律：本表是**求值分支的只读形状镜像**，命中以下分支之一即布尔：
+ *   characterField 的 `alive` / `satied`；`hand.hasCard.<id>`；
+ *   `hand.attached.<id>` / `hand.<cardDefId>.attached.<id>`；
+ *   `(self|opponent).declaredEnd`；`plan.(flag|turnFlag).<name>`；
+ *   `self.skillUsedThisTurn.<type>`；`self.cardPlayedThisTurn.<defId>`；
+ *   `*.hasStatus.<id>`；`*.(summons|supports).has.<id>`；`*.combatStatus.has.<id>`；
+ *   `*.equipped.<tag>`；`opp.threat.lethal` / `opp.threat.burstReady`；
+ *   `self.canAfford.<skill defId>.withinTunings.<K>`（L1-6）。
+ * 改本文件的布尔分支时必须同步本表（对账用例见 validate-robustness.test.ts 与
+ * expression/ 的字段类型用例）。
+ *
+ * **冻结**：该表是旧校验器（H11 文案）与封闭表达式组件的共同判据。若允许同进程
+ * `push`/`splice`，任一调用方都能悄悄改变另一方的校验行为（跨模块的隐藏耦合）。
+ * `Object.freeze` 只冻结数组结构；表内 RegExp 均无 `g` 旗标、无 `lastIndex` 状态。
+ */
+export const BOOLEAN_FIELD_PATTERNS: readonly RegExp[] = Object.freeze([
+  /^(self|opponent)\.active\.(alive|satied)$/,
+  /^(self|opponent)\.characters\.\d+\.(alive|satied)$/,
+  /^hand\.hasCard\.\d+$/,
+  /^hand\.attached\.\d+$/,
+  /^hand\.\d+\.attached\.\d+$/,
+  /^(self|opponent)\.declaredEnd$/,
+  /^plan\.(flag|turnFlag)\.[A-Za-z][A-Za-z0-9_]{0,31}$/,
+  /^self\.skillUsedThisTurn\.(normal_attack|elemental_skill|burst)$/,
+  /^self\.cardPlayedThisTurn\.\d+$/,
+  /^(self|opponent)\.(active|characters\.\d+)\.hasStatus\.\d+$/,
+  /^(self|opponent)\.(summons|supports)\.has\.\d+$/,
+  /^(self|opponent)\.combatStatus\.has\.\d+$/,
+  /^(self|opponent)\.(active|characters\.\d+)\.equipped\.[a-z_]+$/,
+  /^opp\.threat\.(lethal|burstReady)$/,
+  // L1-6：调和可达性（`self.canAfford.…` 返回 boolean；`dice.canReach.…` 返回 number，不入表）
+  CAN_AFFORD_FIELD_RE,
+  // V4（2026-12-09）：控制状态与顺位/结束预览的布尔位
+  /^(self|opponent)\.(active|characters\.\d+)\.(frozen|canAct)$/,
+  /^(self|opponent)\.nextActive\.alive$/,
+  /^endPhase\.ifBothEndNow\.self\.supports\.\d+\.willTrigger$/,
+  /^endPhase\.ifBothEndNow\.opponent\.active\.projectedHpIsExact$/,
+])
+
+/** 该字段是否为布尔语义（见 BOOLEAN_FIELD_PATTERNS 的同步纪律） */
+export function isBooleanPlanField(field: string): boolean {
+  return BOOLEAN_FIELD_PATTERNS.some((re) => re.test(field))
+}
+
+/**
+ * 字段的静态类型（**只对已通过 `isKnownPlanField` 的字段有意义**）。
+ *
+ * 特别地：实体变量名恰好叫 `aura`、或 flag 恰好叫 `phase` 时，它不是角色的 aura /
+ * 当前阶段 id —— 调用方必须先过白名单再问类型（旧校验器的同一纪律）。
+ */
+export function strictFieldType(field: string): PlanFieldType {
+  if (isBooleanPlanField(field) || field === "self.firstMoverThisRound" || field === "self.canActAgainThisTurn") return "boolean"
+  if (
+    field === "phase" || field === "self.lastActionCase"
+    // V4：顺位的下一名角色的附着与元素同样是字符串域（与 active/characters 的 aura/element 同口径）
+    || /^(self|opponent)\.nextActive\.aura$/.test(field)
+    || /^(self|opponent)\.(active|characters\.\d+)\.(aura|element)$/.test(field)
+  ) return "string"
+  return "number"
 }
 
 // ── 条件求值 ───────────────────────────────────────────────────────────

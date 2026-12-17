@@ -270,3 +270,95 @@ describe.skipIf(!realArtifactsPresent)("真实产物：B 的 sets 阻断 / A 的
     expect(stableStringify(base.rules)).not.toBe(stableStringify(candidate.rules))
   })
 })
+
+describe("compositeExpressibilityOf：GamePlanV2 意图网复现与阻断", () => {
+  function v2PlanOf(over: Record<string, unknown> = {}): GamePlanV1 {
+    return planOf({
+      version: "GamePlanV2",
+      intents: [
+        {
+          id: "setup_1305",
+          kind: "setup",
+          label: "Setup Yoimiya",
+          entry_priority: 10,
+          entry_when: [{ field: "round", op: "==", value: 1 }],
+          horizon: { min: 1, max: 2 },
+          rules: [
+            { priority: 1, when: [{ field: "dice.pyro+omni", op: ">=", value: 3 }], then: { action_case: "useSkill", skill_def_id: 13052 }, reason: "Niwabi" },
+            { priority: 2, when: [{ field: "dice.total", op: ">=", value: 3 }], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "NA" },
+          ],
+          next: [
+            { to: "legacy_finish", priority: 1, condition: [{ field: "self.active.energy", op: ">=", value: 2 }], reason: "old transition" },
+          ],
+        },
+        {
+          id: "legacy_finish",
+          kind: "burst",
+          entry_priority: 5,
+          entry_when: [{ field: "self.active.energy", op: ">=", value: 2 }],
+          rules: [
+            { priority: 1, when: [], then: { action_case: "useSkill", skill_type: "burst" }, reason: "burst" },
+          ],
+        },
+      ],
+      ...over,
+    })
+  }
+
+  it("V2 整包（opening + global + revise_intent + intent 局部规则增删改 + remove_intent + add_intent）⇒ ok 且 merged planId == candidate planId", () => {
+    const base = v2PlanOf()
+    const ops: PlanPatchOp[] = [
+      { op: "revise_opening", section: "chooseActive", entries: [{ characterDefId: 1209, reason: "open Yelan" }], reason: "open Yelan" },
+      { op: "revise", ruleRef: "global:2", when: [{ field: "round", op: "<=", value: 3 }], then: { action_case: "useSkill", skill_type: "burst" }, reason: "early burst" },
+      { op: "revise_intent", intentRef: "setup_1305", label: "Setup Yelan-Yoimiya", entry_priority: 12, horizon: { min: 1, max: 3 }, reason: "update setup metadata" },
+      { op: "revise", ruleRef: "intent:setup_1305:global:1", when: [{ field: "dice.hydro+omni", op: ">=", value: 3 }], then: { action_case: "useSkill", skill_def_id: 12092 }, reason: "Yelan E" },
+      { op: "remove", ruleRef: "intent:setup_1305:global:2", reason: "drop NA rule" },
+      { op: "add", scope: "global", intentRef: "setup_1305", position: "end", when: [{ field: "dice.total", op: ">=", value: 1 }], then: { action_case: "switchActive", target: 1305 }, reason: "switch to Yoimiya" },
+      { op: "remove_intent", intentRef: "legacy_finish", inEdges: "remove", reason: "drop legacy closer" },
+      {
+        op: "add_intent",
+        position: "end",
+        intent: {
+          id: "yelan_burst",
+          kind: "burst",
+          entry_priority: 20,
+          entry_when: [{ field: "self.active.energy", op: ">=", value: 2 }],
+          rules: [{ priority: 1, when: [], then: { action_case: "useSkill", skill_def_id: 12093 }, reason: "Exquisite Throw" }],
+        } as never,
+        reason: "add Yelan burst closer",
+      },
+    ]
+    const candidate = candidateFromOps(base, ops)
+    const ex = compositeExpressibilityOf(base, candidate)
+    expect(ex.blockers).toEqual([])
+    expect(ex.ok).toBe(true)
+    const reproduction = compositeCandidateReproductionOf(base, candidate)
+    expect(reproduction.reproduced).toBe(true)
+    expect(reproduction.mergedPlanId).toBe(reproduction.candidatePlanId)
+    expect(reproduction.contentResidual).toEqual([])
+  })
+
+  it("V1 计划企图带入 intents ⇒ field-not-expressible @ intents", () => {
+    const base = planOf()
+    const candidate = v2PlanOf({ version: "GamePlanV1" })
+    const ex = compositeExpressibilityOf(base, candidate)
+    expect(ex.ok).toBe(false)
+    expect(ex.blockers.some((b) => b.code === "field-not-expressible" && b.path === "intents")).toBe(true)
+  })
+
+  it("V2 计划把新增 intent 插在既有 intent 之前（数组重排）⇒ field-not-expressible @ intents", () => {
+    const base = v2PlanOf()
+    const candidate = clone(base) as unknown as { intents: Array<{ id: string }>; planId: string }
+    candidate.intents.unshift({
+      id: "new_first",
+      kind: "setup",
+      entry_priority: 30,
+      entry_when: [{ field: "round", op: "==", value: 1 }],
+      rules: [{ priority: 1, when: [], then: { action_case: "declareEnd" }, reason: "end" }],
+    } as never)
+    candidate.planId = computePlanId(candidate as never)
+    const ex = compositeExpressibilityOf(base, candidate as never)
+    expect(ex.ok).toBe(false)
+    expect(ex.blockers.some((b) => b.code === "field-not-expressible" && b.path === "intents")).toBe(true)
+  })
+})

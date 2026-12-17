@@ -1240,6 +1240,8 @@ export interface FullDigestResult {
   declareEnds: number
   /** 因行数上限被省略的"与 oracle 一致"决策点数（✗/~ 行永远全量保留） */
   omittedAligned: number
+  /** V3 compact 模式的全部省略点数；非 V3 不写此键。 */
+  omittedPoints?: number
   /**
    * P1-4（增量）：放行渲染的 switchHands / selectCard 行数（不计入 totalPoints）。
    * 无此类条目时省略 ⇒ 旧消费侧按"无"处理。
@@ -1264,7 +1266,14 @@ export interface FullDigestResult {
 export async function extractFullDigest(
   runDir: string,
   side: 0 | 1,
-  opts?: { maxLines?: number; evalSuffix?: string; evidence?: ReflectEvidenceMode; label?: string },
+  opts?: {
+    maxLines?: number
+    evalSuffix?: string
+    evidence?: ReflectEvidenceMode
+    label?: string
+    /** V3 专用硬上限选点；缺省保持旧版“保护异常行、均匀抽常规行”行为。 */
+    v3Compact?: { extremeGameDirs?: ReadonlySet<string> }
+  },
 ): Promise<FullDigestResult> {
   const traceName = side === 0 ? "plan_trace.json" : "plan_trace.side1.json"
   // 逐点 eval 读取门控（单一来源 = readsPointwiseEval）：oracle 才读逐点明细。
@@ -1279,7 +1288,7 @@ export async function extractFullDigest(
     .map((e) => e.name)
     .sort()
 
-  const rows: Array<{ aligned: boolean; line: string }> = []
+  const rows: Array<{ aligned: boolean; line: string; gameDir: string; round: number; fallback: boolean; thenMiss: boolean; threat: number; engineDelegated: boolean }> = []
   let totalPoints = 0, blunders = 0, divergences = 0, fallbacks = 0, thenMissPoints = 0, declareEnds = 0
   let switchHandsPoints = 0, selectCardPoints = 0
 
@@ -1353,13 +1362,39 @@ export async function extractFullDigest(
       // appendInfoFlowToRows 同位置、同渲染函数；无 infoFlow 键 ⇒ 空串 ⇒ 行逐字节退化）
       const infoFlow = formatInfoFlow(e.infoFlow, renderSide)
       if (infoFlow !== "") line += ` | ${infoFlow}`
-      rows.push({ aligned, line })
+      rows.push({
+        aligned,
+        line,
+        gameDir: g,
+        round: e.turn,
+        fallback: e.fallbackUsed === true && !engineDelegated,
+        thenMiss: thenMiss.length > 0,
+        threat: e.threat?.lethal === true ? 1 : (e.threat?.lethalP ?? 0),
+        engineDelegated,
+      })
     }
   }
 
   let omittedAligned = 0
+  let omittedPoints: number | undefined
   let lines: string[]
-  if (rows.length > maxLines) {
+  if (opts?.v3Compact !== undefined && rows.length > maxLines) {
+    // V3 使用硬上限和高信息密度评分；旧路径仍保留下方逐字相同的异常保护 + 均匀抽样。
+    // R1/R2、fallback、thenMiss、高斩杀威胁与极端指标切片所在局优先，时序只用于同分稳定排序。
+    const scored = rows.map((row, index) => ({
+      index,
+      score: (row.fallback ? 120 : 0)
+        + (row.thenMiss ? 110 : 0)
+        + (row.threat >= 1 ? 105 : row.threat >= 0.5 ? 90 : 0)
+        + (row.round === 1 ? 60 : row.round === 2 ? 45 : 0)
+        + (opts?.v3Compact?.extremeGameDirs?.has(row.gameDir) ? 35 : 0)
+        - (row.engineDelegated ? 40 : 0),
+    }))
+    const keep = new Set(scored.sort((a, b) => b.score - a.score || a.index - b.index).slice(0, maxLines).map((row) => row.index))
+    omittedAligned = rows.filter((row, index) => row.aligned && !keep.has(index)).length
+    omittedPoints = rows.length - keep.size
+    lines = rows.filter((_, index) => keep.has(index)).map((row) => row.line)
+  } else if (rows.length > maxLines) {
     const alignedIdx = rows.map((r, i) => (r.aligned ? i : -1)).filter((i) => i >= 0)
     const room = Math.max(0, maxLines - (rows.length - alignedIdx.length))
     const keepAligned = new Set<number>()
@@ -1371,10 +1406,12 @@ export async function extractFullDigest(
     omittedAligned = alignedIdx.length - keepAligned.size
     lines = rows.filter((r, i) => !r.aligned || keepAligned.has(i)).map((r) => r.line)
   } else {
+    if (opts?.v3Compact !== undefined) omittedPoints = 0
     lines = rows.map((r) => r.line)
   }
   return {
     lines, totalPoints, blunders, divergences, fallbacks, thenMissPoints, declareEnds, omittedAligned,
+    ...(omittedPoints !== undefined ? { omittedPoints } : {}),
     // P1-4 增量键：无对应条目时省略（旧消费侧读取形状不变）
     ...(switchHandsPoints > 0 ? { switchHandsPoints } : {}),
     ...(selectCardPoints > 0 ? { selectCardPoints } : {}),

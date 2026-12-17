@@ -14,7 +14,15 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import { describe, expect, it } from "vitest"
-import { isKnownPlanField, resolvePlanField, type PlanFieldContext, type PbViewState } from "./fields.js"
+import {
+  BOOLEAN_FIELD_PATTERNS,
+  isBooleanPlanField,
+  isKnownPlanField,
+  resolvePlanField,
+  strictFieldType,
+  type PlanFieldContext,
+  type PbViewState,
+} from "./fields.js"
 import { evaluateWhenAll, evaluateWhenCondition } from "./fields.js"
 import type { SimpleWhenConditionV1, WhenConditionV1 } from "./game-plan-v1.js"
 
@@ -791,5 +799,38 @@ describe("plan field: self.canActAgainThisTurn（D1 行动窗口下界）", () =
   it("骰池为空 ⇒ false（余骰可达性下界）", () => {
     const ctx = ctxWithTempo({ dice: [], selfEnded: false, oppEnded: false })
     expect(resolvePlanField("self.canActAgainThisTurn", ctx)).toBe(false)
+  })
+})
+
+describe("字段类型公开接口（2026-11 从 validate.ts 提炼）", () => {
+  it("BOOLEAN_FIELD_PATTERNS 冻结：同进程 push/splice 不能改变旧校验器与新组件的行为", () => {
+    expect(Object.isFrozen(BOOLEAN_FIELD_PATTERNS)).toBe(true)
+    const before = BOOLEAN_FIELD_PATTERNS.length
+    expect(() => {
+      ;(BOOLEAN_FIELD_PATTERNS as unknown as RegExp[]).push(/^self\.active\.hp$/)
+    }).toThrow(TypeError)
+    expect(() => {
+      ;(BOOLEAN_FIELD_PATTERNS as unknown as RegExp[]).splice(0, 1)
+    }).toThrow(TypeError)
+    expect(BOOLEAN_FIELD_PATTERNS).toHaveLength(before)
+    // 表本身不受污染：hp 仍是 number，而不是被"加进去"的 boolean
+    expect(isBooleanPlanField("self.active.hp")).toBe(false)
+    expect(strictFieldType("self.active.hp")).toBe("number")
+  })
+
+  it("strictFieldType 覆盖三类字段（boolean / number / string）", () => {
+    expect(strictFieldType("round")).toBe("number")
+    expect(strictFieldType("dice.total")).toBe("number")
+    expect(strictFieldType("self.characters.1602.hp")).toBe("number")
+    expect(strictFieldType("self.characters.1602.alive")).toBe("boolean")
+    expect(strictFieldType("hand.hasCard.321006")).toBe("boolean")
+    expect(strictFieldType("plan.flag.charged")).toBe("boolean")
+    expect(strictFieldType("self.firstMoverThisRound")).toBe("boolean")
+    expect(strictFieldType("self.canActAgainThisTurn")).toBe("boolean")
+    expect(strictFieldType("self.canAfford.12091.withinTunings.2")).toBe("boolean")
+    expect(strictFieldType("phase")).toBe("string")
+    expect(strictFieldType("self.lastActionCase")).toBe("string")
+    expect(strictFieldType("self.active.aura")).toBe("string")
+    expect(strictFieldType("opponent.active.element")).toBe("string")
   })
 })

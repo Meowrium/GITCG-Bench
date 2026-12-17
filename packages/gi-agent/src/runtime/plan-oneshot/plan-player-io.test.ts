@@ -2883,3 +2883,178 @@ describe("t21：action stateSignature 取权威 RPC 状态（F1 方案 A）", ()
     expect(unmatched.map((e) => e.seq)).toEqual([])
   }, 180000)
 })
+
+// ── WP1：V3 显式 opt-in（跨层防截胡 + 分层意图键）────────────────────────────
+// 缺省 = 旧行为逐字节不变（同一 fixture 不传开关的那一臂即回归基线）。
+describe("WP1 evolutionV3：跨层防截胡 + 分层意图键（显式 opt-in）", () => {
+  /** general 带一个活跃意图（局部规则 = useSkill），single 一条**无锚点** floor 规则（调和） */
+  const v3Plans = () => {
+    const general = {
+      ...makePlan({
+        planId: "ge0000000001",
+        context: { deckCode: DECK0, opponent: { kind: "unknown_deck" } },
+        opening: { chooseActive: [], mulligan: [], reroll: [] },
+        rules: [{ priority: 50, then: { action_case: "declareEnd" as const }, reason: "general floor" }],
+        fallback: { policy: "conservative" as const },
+      }),
+      version: "GamePlanV2" as const,
+      intents: [{
+        id: "open",
+        entry_priority: 100,
+        entry_when: [],
+        rules: [{ priority: 1, then: { action_case: "useSkill" as const }, reason: "general 意图：先开技能" }],
+        next: [],
+      }],
+    } as unknown as GamePlanV1
+    const single = makePlan({
+      planId: "si0000000001",
+      context: { deckCode: DECK0, opponent: { kind: "known_deck", deckCode: DECK1 } },
+      opening: { chooseActive: [], mulligan: [], reroll: [] },
+      rules: [{ priority: 500, then: { action_case: "elementalTuning" as const }, reason: "single 无锚点：调和" }],
+      fallback: { policy: "declare_end" as const },
+    })
+    return { general, single }
+  }
+
+  const layeredIo = (evolutionV3: boolean): PlanPlayerIO => {
+    const { general, single } = v3Plans()
+    return new PlanPlayerIO({
+      side: 0,
+      plan: general,
+      single: { plan: single, label: "hongniu" },
+      evolutionV3,
+      gameData: data,
+      trace: {
+        planId: general.planId,
+        parentPlanId: null,
+        side: 0,
+        opponentPolicy: "baseline",
+        routing: "single:hongniu",
+        portfolioId: "pf0000000000",
+      },
+    })
+  }
+
+  it("缺省：Single 无锚点规则整层前置，抢在 General 活跃意图之前（旧行为基线）", async () => {
+    const io = layeredIo(false)
+    const chosen = await actOnce(io, ["useSkill", "elementalTuning", "declareEnd"])
+    expect(chosen).toBe(1) // elementalTuning
+    const trace = io.getTraceFile()
+    expect(trace.entries.find((e) => e.method === "action")?.matchedRule).toMatchObject({
+      scope: "global", priority: 500, layer: "single", layerLabel: "hongniu",
+    })
+    expect(trace.summary.perRuleHits).toEqual({ "single:hongniu:global:500": 1 })
+  })
+
+  it("V3：General 活跃意图序列不再被 Single 无锚点规则截胡（同一 fixture，仅换开关）", async () => {
+    const io = layeredIo(true)
+    const chosen = await actOnce(io, ["useSkill", "elementalTuning", "declareEnd"])
+    expect(chosen).toBe(0) // useSkill = general 意图局部规则
+    const trace = io.getTraceFile()
+    expect(trace.entries.find((e) => e.method === "action")?.matchedRule).toMatchObject({
+      scope: "global", priority: 1, layer: "general", intentId: "open",
+    })
+    // 分层意图键（与 collectRuleKeys({ evolutionV3: true }) 同源）
+    expect(trace.summary.perRuleHits).toEqual({ "general:intent:open:global:1": 1 })
+  })
+
+  it("V3：thenMiss 的意图键同样带归属层前缀；缺省保持无前缀", async () => {
+    const { general } = v3Plans()
+    // general-only 层化链：意图局部规则先求值，候选里没有 useSkill ⇒ 零命中并落 thenMiss
+    const make = (evolutionV3: boolean) => new PlanPlayerIO({
+      side: 0,
+      layered: true,
+      plan: general,
+      evolutionV3,
+      gameData: data,
+      trace: { planId: general.planId, parentPlanId: null, side: 0, opponentPolicy: "baseline" },
+    })
+    const legacy = make(false)
+    await actOnce(legacy, ["elementalTuning", "declareEnd"])
+    expect(legacy.getTraceFile().summary.perRuleThenMiss).toEqual({ "intent:open:global:1": 1 })
+
+    const v3 = make(true)
+    await actOnce(v3, ["elementalTuning", "declareEnd"])
+    expect(v3.getTraceFile().summary.perRuleThenMiss).toEqual({ "general:intent:open:global:1": 1 })
+  })
+
+  it("V3：Single 层的意图局部规则键带 single:<label>: 前缀", async () => {
+    const single = {
+      ...makePlan({
+        planId: "si0000000001",
+        context: { deckCode: DECK0, opponent: { kind: "known_deck", deckCode: DECK1 } },
+        opening: { chooseActive: [], mulligan: [], reroll: [] },
+        rules: [{ priority: 500, then: { action_case: "declareEnd" as const }, reason: "single floor" }],
+        fallback: { policy: "declare_end" as const },
+      }),
+      version: "GamePlanV2" as const,
+      intents: [{
+        id: "switch",
+        entry_priority: 100,
+        entry_when: [],
+        rules: [{ priority: 2, then: { action_case: "elementalTuning" as const }, reason: "single 意图" }],
+        next: [],
+      }],
+    } as unknown as GamePlanV1
+    const general = makePlan({
+      planId: "ge0000000001",
+      context: { deckCode: DECK0, opponent: { kind: "unknown_deck" } },
+      opening: { chooseActive: [], mulligan: [], reroll: [] },
+      rules: [{ priority: 50, then: { action_case: "declareEnd" as const }, reason: "general floor" }],
+      fallback: { policy: "conservative" as const },
+    })
+    const io = new PlanPlayerIO({
+      side: 0,
+      plan: general,
+      single: { plan: single, label: "hongniu" },
+      evolutionV3: true,
+      gameData: data,
+      trace: { planId: general.planId, parentPlanId: null, side: 0, opponentPolicy: "baseline", routing: "single:hongniu", portfolioId: "pf0000000000" },
+    })
+    const chosen = await actOnce(io, ["useSkill", "elementalTuning", "declareEnd"])
+    expect(chosen).toBe(1)
+    expect(io.getTraceFile().summary.perRuleHits).toEqual({ "single:hongniu:intent:switch:global:2": 1 })
+  })
+
+  it("V3：显式 insertBefore 仍精确生效（锚在 General floor 之前）", async () => {
+    const { general, single } = v3Plans()
+    const anchoredSingle = { ...single, rules: [{ priority: 7, insertBefore: "global:50", then: { action_case: "elementalTuning" as const }, reason: "anchored" }] }
+    const io = new PlanPlayerIO({
+      side: 0,
+      plan: general,
+      single: { plan: anchoredSingle, label: "hongniu" },
+      evolutionV3: true,
+      gameData: data,
+      trace: { planId: general.planId, parentPlanId: null, side: 0, opponentPolicy: "baseline", routing: "single:hongniu", portfolioId: "pf0000000000" },
+    })
+    // general 意图 useSkill 仍先命中（head 未被破坏），锚点规则不抢它
+    expect(await actOnce(io, ["useSkill", "elementalTuning", "declareEnd"])).toBe(0)
+    expect(io.getTraceFile().summary.perRuleHits).toEqual({ "general:intent:open:global:1": 1 })
+  })
+
+  it("mode='independent'：只运行 Single 自包含链，完全不退回 General", async () => {
+    const { general } = v3Plans()
+    const indepSingle = {
+      ...makePlan({
+        planId: "si0000000009",
+        context: { deckCode: DECK0, opponent: { kind: "known_deck", deckCode: DECK1 } },
+        opening: { chooseActive: [{ characterDefId: 1104, reason: "independent opener" }], mulligan: [], reroll: [] },
+        rules: [{ priority: 500, then: { action_case: "declareEnd" as const }, reason: "independent floor only" }],
+        fallback: { policy: "declare_end" as const },
+      }),
+      version: "GamePlanV2" as const,
+      intents: [],
+    } as unknown as GamePlanV1
+    const io = new PlanPlayerIO({
+      side: 0,
+      plan: general,
+      single: { plan: indepSingle, label: "indep", mode: "independent" },
+      evolutionV3: true,
+      gameData: data,
+      trace: { planId: general.planId, parentPlanId: null, side: 0, opponentPolicy: "baseline", routing: "single:indep", portfolioId: "pf0000000000" },
+    })
+    // general 的意图（useSkill）与 floor 均不得被执行，只命中 independent Single 的 declareEnd (index 2)
+    expect(await actOnce(io, ["useSkill", "elementalTuning", "declareEnd"])).toBe(2)
+    expect(io.getTraceFile().summary.perRuleHits).toEqual({ "single:indep:global:500": 1 })
+  })
+})

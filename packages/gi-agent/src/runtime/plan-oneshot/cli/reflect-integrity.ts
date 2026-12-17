@@ -94,6 +94,21 @@ export interface ScopedReviewCoverage {
   note: string
 }
 
+/** V3 快环只把异常证据纳入 verdict 必填域；常规命中与良性落空不在此函数输入中。 */
+export function v3EvidenceRuleRefsOf(input: {
+  readonly constraintByRule?: unknown
+  readonly perRuleThenMissDisabled?: unknown
+  readonly thenMissBudget?: unknown
+  readonly evalPerRule?: unknown
+}): Set<string> {
+  const refs = new Set<string>()
+  for (const value of [input.constraintByRule, input.perRuleThenMissDisabled, input.thenMissBudget, input.evalPerRule]) {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) continue
+    for (const ref of Object.keys(value)) refs.add(ref)
+  }
+  return refs
+}
+
 function compactRefs(refs: readonly string[]): string {
   const shown = refs.slice(0, 12)
   return `${shown.join(", ")}${refs.length > shown.length ? `, … +${refs.length - shown.length} more` : ""}`

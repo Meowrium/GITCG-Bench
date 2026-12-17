@@ -94,6 +94,14 @@ describe("F9 plan:author 旗标解析", () => {
     expect(b.seed).toBe(7)
   })
 
+  it("--evolution-v3 的缺省轮次是 9（不是 one-shot 的 1）；显式 --turns 仍可覆盖", () => {
+    const V3 = [...MINIMAL, "--evolution-v3", "--strategy-form", "v2", "--sequence-fields", "on", "--option-sequences", "off"]
+    expect(parseAuthorArgs(V3).turns).toBe(9)
+    expect(parseAuthorArgs([...V3, "--turns", "12"]).turns).toBe(12)
+    // 下限仍是 3（route_compare → draft → final）
+    throwsWith(() => parseAuthorArgs([...V3, "--turns", "2"]), "--turns >= 3")
+  })
+
   it("未知旗标报错（实验开关拼错 = 静默跑成对照臂）", () => {
     throwsWith(() => parseAuthorArgs([...MINIMAL, "--decison-discipline", "cf"]), "unknown flag: --decison-discipline")
     throwsWith(() => parseAuthorArgs([...MINIMAL, "--stratgy-form", "v2"]), "unknown flag: --stratgy-form")

@@ -29,6 +29,7 @@ import getData from "@gi-tcg/data"
 import { CURRENT_VERSION } from "@gi-tcg/core"
 import { staticDecode, staticEncode } from "@gi-tcg/assets-manager"
 import { createModuleResolver, availableModuleKinds, formatPerMethodDecisions, formatReflectPerMethodLine, MAX_MODULE_CHARS } from "./modules.js"
+import { RepositoryAuthorAssets } from "../repository-author-assets.js"
 import type { ResolvedPortfolio } from "../portfolio.js"
 import type { GamePlanV1 } from "../game-plan-v1.js"
 
@@ -265,6 +266,31 @@ describe("modules 注册表", () => {
     // author 模式请求 reflect 专属模块 = 未知
     const [m2] = await resolve([{ kind: "rule_drilldown", id: "global:10" }])
     expect(m2.content).toContain("unknown module kind")
+  })
+
+  // WP1：模块开放限制（denyKinds）是 V3 臂唯一的拒开面。正反两向都钉：
+  // 显式 deny 时必须给出「本臂关闭」而不是 unknown（否则模型会改写法重试），
+  // 未 deny 时行为与旧解析器逐字等价（默认路径零变）。
+  it("denyKinds：被拒开的 kind 返回显式关闭说明，不落到 unknown 分支", async () => {
+    const reason = "V3 反思臂不开放执行模拟或外部估值模块"
+    const resolve = createModuleResolver("reflect", {}, { denyKinds: ["plan_simulate", "cf_simulate"], denyNote: reason })
+    const served = await resolve([{ kind: "plan_simulate" }, { kind: "cf_simulate", id: "game-1@3" }])
+    expect(served[0].content).toContain("is closed in this arm")
+    expect(served[0].content).toContain(reason)
+    expect(served[0].content).not.toContain("unknown module kind")
+    expect(served[1].content).toContain("is closed in this arm")
+    // 无 denyNote ⇒ 仍给显式关闭说明（不静默收空）
+    const bare = createModuleResolver("reflect", {}, { denyKinds: ["plan_simulate"] })
+    const [m] = await bare([{ kind: "plan_simulate" }])
+    expect(m.content).toBe("(module kind plan_simulate is closed in this arm)")
+  })
+
+  it("denyKinds 缺省/空数组时与旧解析器同形（默认路径零变）", async () => {
+    const [undefinedOpts] = await createModuleResolver("reflect")([{ kind: "plan_simulate" }])
+    const [emptyOpts] = await createModuleResolver("reflect", {}, { denyKinds: [] })([{ kind: "plan_simulate" }])
+    // 未 deny ⇒ 仍走原实现（缺语料/上下文 ⇒ notFound 文案），两种写法逐字同源
+    expect(undefinedOpts.content).toBe(emptyOpts.content)
+    expect(undefinedOpts.content).not.toContain("is closed in this arm")
   })
 
   it("非法 id：card_detail 的非数字 id 返回未找到", async () => {
@@ -961,5 +987,27 @@ describe("逐局渲染视角（trace.side 优先；alternateFirstPlayer 交替�
     const hitOfGame = (game: string) => hits.find((l) => l.startsWith(`[${game} `))!
     expect(hitOfGame("game-0001")).toContain("hand 2[311502,311503] | opp hand 0")
     expect(hitOfGame("game-0002")).toContain("hand 0 | opp hand 2")
+  })
+
+  it("RepositoryAuthorAssets(v4.0.0) 可离线响应 character_detail:1104 与 card_detail", async () => {
+    const dir = await writeRunDir([{ game: "game-0001", side: 0 }])
+    const resolve = createModuleResolver("reflect", {
+      runDir: dir,
+      side: 0,
+      evidence: "engine-only",
+      assets: new RepositoryAuthorAssets("v4.0.0"),
+      gameData: getData("v4.0.0"),
+    })
+    const served = await resolve([
+      { kind: "character_detail", id: 1104 },
+      { kind: "card_detail", id: 322007 },
+    ])
+    expect(served).toHaveLength(2)
+    expect(served[0]!.content).toContain("1104")
+    expect(served[0]!.content).toContain("重云")
+    expect(served[0]!.content).not.toContain("not found")
+    expect(served[0]!.content).not.toContain("not iterable")
+    expect(served[1]!.content).toContain("322007")
+    expect(served[1]!.content).not.toContain("not found")
   })
 })

@@ -189,14 +189,13 @@ import { readFile, readdir } from "node:fs/promises"
 import { join } from "node:path"
 import type { DeckConfig, GameData } from "@gi-tcg/core"
 import { DEFAULT_ASSETS_MANAGER } from "@gi-tcg/assets-manager"
-import { PbDiceType } from "@gi-tcg/typings"
+import { diceToReroll, peekRerollIntent } from "./tactical-reroll.js"
+import { tacticalFacts } from "./tactical-field-context.js"
 import {
   evaluateWhenAll,
   evaluateWhenAny,
   evaluateWhenCondition,
   cardCountMapOf,
-  DICE_TYPE_BY_ELEMENT,
-  type ElementName,
   type PbViewState,
 } from "./fields.js"
 import type { PlanFieldContext } from "./fields.js"
@@ -213,8 +212,8 @@ import {
 import type { AnyGamePlanV1V2, IntentTransitionReasonV2, PlanIntentV2 } from "./game-plan-v2.js"
 import type { PlanTraceEntry, PlanTraceFile } from "./trace.js"
 import { revealedOppCardDefIdsOf } from "./trace.js"
-import { formatRuleKey, intentLocalRulesOf, parseRuleKey, type RuleKeyParts, type RuleKeyPlanView } from "./rule-key.js"
-import { combinedChain, type ChainLayerSpec, type ChainOrderedRule, type ChainScopedRule } from "./rule-chain.js"
+import { formatRuleKey, intentLocalRulesOf, parseRuleKey, type RuleKeyParts, type RuleKeyPlanView, type RuleLayer } from "./rule-key.js"
+import { attributionOfOrdered, combinedChain, type ChainLayerSpec, type ChainOrderedRule, type ChainScopedRule } from "./rule-chain.js"
 import {
   buildIntentIndex,
   emptyIntentSlot,
@@ -271,6 +270,7 @@ function isReplayOpeningMethod(method: string): method is ReplayOpeningMethod {
 }
 
 export interface ReplayPoint {
+  gameVersion?: string
   game: string
   seq: number
   round: number
@@ -313,6 +313,19 @@ export interface ReplayPoint {
    *   （`PatchAssertion.attribution = "static"`）。
    */
   traceRule?: string | null
+  /**
+   * **V4 结束阶段投影快照**（增量可选键）：执行期在该决策点算出的
+   * `EndPhaseEngineSnapshot`（trace 条目 `entry.endPhaseSnapshot`，由 PlanPlayerIO 只在
+   * **引用了 `endPhase.*` 的 action 查询**上落键）。
+   *
+   * 为什么存快照而不是回放侧重算：引擎臂要跑真引擎（异步 + 需要认证克隆），回放侧没有那个
+   * 上下文；存下运行时的结论才能保证**同点复用**、且与执行期逐字节一致。
+   *
+   * 降级口径（与 F1/F2/F6 同列的"下界"不同，这里是**未知**）：旧语料无该键 / 该点未引用
+   * `endPhase.*` ⇒ **不注入** `ctx.endPhaseSnapshot` ⇒ `endPhase.*` 求值为 `undefined`
+   * （条件恒假），**绝不**用静态上界假装成精确值。
+   */
+  endPhaseSnapshot?: import("./end-phase-engine.js").EndPhaseEngineSnapshot
   /**
    * GamePlanV2：该点是否 `no_valid_action`（trace fallbackPolicy 判据）。
    * 执行期该路径**不**递增 per-entry 计数（§4.2 E），回放据此对齐（可选增量字段）。
@@ -475,8 +488,9 @@ function zeroOpeningCounts(): Record<ReplayOpeningMethod, number> {
  * `exposeState(trace.side, …)` 回填视角同源）；非法 / 缺失（旧产物、手工语料）⇒ **不落
  * 键**，消费侧回落 `corpus.side` ⇒ 形状与读数逐字节不变。
  */
-function traceSideKeyOf(trace: PlanTraceFile): { side?: 0 | 1 } {
-  return trace.side === 0 || trace.side === 1 ? { side: trace.side } : {}
+function traceViewKeysOf(trace: PlanTraceFile): Pick<ReplayPoint, "side" | "gameVersion"> {
+  return { ...(trace.side === 0 || trace.side === 1 ? { side: trace.side } : {}),
+    ...(trace.gameVersion ? { gameVersion: trace.gameVersion } : {}) }
 }
 
 /**
@@ -640,9 +654,9 @@ export async function loadReplayCorpus(
           turn: e.turn,
           state,
           method,
-          // 执舵侧（action 点与 opening 点同一来源 = traceSideKeyOf）：trace.side 是文件级
+          // 执舵侧（action 点与 opening 点同一来源 = traceViewKeysOf）：trace.side 是文件级
           // 单一值（同一局所有条目同侧）；非法/缺失时缺省，消费侧回落 corpus.side（旧产物兼容）
-          ...traceSideKeyOf(trace),
+          ...traceViewKeysOf(trace),
           candidateCount: e.candidateCount,
           blunder: ev?.isBlunder,
           gap: ev?.visitGap,
@@ -681,7 +695,7 @@ export async function loadReplayCorpus(
         // 视角错配修复批（2026-09-21）：action 点与 opening 点同一来源（该局执舵侧）落
         // `side` ⇒ 命中矩阵 / pointKeys / whenTrueRefs / 意图状态机 / 逐 op 归因 diff 在
         // 交替局上不再 self/opponent 反转。缺省（trace 无 side）⇒ 消费侧回落 corpus.side。
-        ...traceSideKeyOf(trace),
+        ...traceViewKeysOf(trace),
         blunder: ev?.isBlunder,
         gap: ev?.visitGap,
         oracleBest: ev?.oracleBest,
@@ -690,6 +704,8 @@ export async function loadReplayCorpus(
         ...(e.fallbackPolicy === "no_valid_action" ? { noValidAction: true } : {}),
         // L1-10（F6）：整局计数的两个输入（action 点与 opening 点同口径；旧语料 ⇒ 键省略）
         ...gameCounterKeysOf(e, oppSide),
+        // V4：结束阶段投影快照（增量可选键；旧语料 / 未引用 endPhase.* ⇒ 键省略 ⇒ 字段 unknown）
+        ...(e.endPhaseSnapshot !== undefined ? { endPhaseSnapshot: e.endPhaseSnapshot } : {}),
       })
     }
   }
@@ -708,10 +724,21 @@ export async function loadReplayCorpus(
 /** 回放链输入：general 必填；single 为路由命中的层（缺省 = general-only）；layered 为 portfolio 上下文恒 true 标志 */
 export interface ReplayChainInput {
   general: AnyGamePlanV1V2
-  /** 路由命中的 single 层（有 → 组合链；无 → general-only） */
-  single?: { plan: AnyGamePlanV1V2; label: string } | null
+  /** 路由命中的 single 层（有 → 组合链或独立链；无 → general-only） */
+  single?: { plan: AnyGamePlanV1V2; label: string; mode?: "overlay" | "independent" } | null
   /** portfolio 上下文恒 true：general-only 组同样带 general: 前缀（任务 0 口径）；纯旧单树 = false（键无前缀） */
   layered?: boolean
+  /**
+   * **V3 显式 opt-in**（WP1；缺省 `false` = 旧行为逐字节不变）。true 时：
+   * 1. 跨层防截胡：`combinedChain` 把 Single 无锚点 floor 规则排到 General head 之后；
+   * 2. 分层意图键：意图局部规则/脚本步的键带归属层前缀
+   *    （`general:intent:<id>:…` / `single:<label>:intent:<id>:…`）。
+   *
+   * ⚠️ 必须与**产出该 trace 的执行期开关同值**（`PlanPlayerIOOptions.evolutionV3`）：
+   * 两侧不一致时键面读的是同一批计划但拼出的键不同，于是命中矩阵对不上
+   * `perRuleHits`（表现是"键能解析但恒零命中"，不是报错）。
+   */
+  evolutionV3?: boolean
 }
 
 /** 回放侧的逐层意图视图（trace §4.4 的 intent 结构；P1 增量，供 mesh/回放交叉核对） */
@@ -746,6 +773,9 @@ function intentsOfPlan(plan: unknown): PlanIntentV2[] | undefined {
  */
 function chainSpecsOf(input: ReplayChainInput): ChainLayerSpec[] {
   if (input.single) {
+    if (input.single.mode === "independent") {
+      return [{ plan: input.single.plan, layer: "single", layerLabel: input.single.label }]
+    }
     return [
       { plan: input.single.plan, layer: "single", layerLabel: input.single.label },
       { plan: input.general, layer: "general" },
@@ -906,6 +936,11 @@ function buildLayerContexts(
       // trace 不记录该计数；回放按 0 求值（引用该字段的规则读数偏保守，见文件头注记）
       actionsTakenThisTurn: 0,
       gameData,
+      endPhaseFacts: tacticalFacts(gameData, point.gameVersion),
+      // V4：执行期快照优先（引擎臂 = 认证克隆上真跑的读数）。**没有快照就不注入** ——
+      // 于是 `endPhase.*` 走静态臂（上界）或直接 `undefined`，由
+      // `projectedHpIsExact` 区分精度；绝不把上界当精确值。
+      ...(point.endPhaseSnapshot !== undefined ? { endPhaseSnapshot: point.endPhaseSnapshot } : {}),
       opponentDeckCards,
       // F1/F2：静态回放恒"从未置位 / 回合首动"（下界口径，见文件头注记）；
       // F3 实体字段不需额外状态（直接读 state），故此处无降级。
@@ -942,16 +977,22 @@ function specsWithActivePhase(specs: readonly ChainLayerSpec[], ctxs: readonly P
   return specs.map((spec, i) => ({ ...spec, activePhase: ctxs[i]?.phaseId ?? null }))
 }
 
-export function ruleKeyOf(rule: ChainScopedRule): string {
+/**
+ * 链内一条规则的归因键（回放侧单一拼键出口）。`layerOverride`（WP1）：
+ * V3 下意图局部规则/脚本步取其**归属层**（`general` / `single:<label>`），
+ * 于是与执行期同一把键（`ruleKeyOf` 的 plan-player-io 版本同源）。
+ */
+export function ruleKeyOf(rule: ChainScopedRule, layerOverride?: { layer?: RuleLayer; layerLabel?: string }): string {
   // 拼键统一走 rule-key.ts（phaseId 在 combinedChain 构造时对 phase 规则必设；
   // 层标注带层前缀，portfolio 上下文与执行期键逐字节一致）
   return formatRuleKey({
     scope: rule.scope,
     priority: rule.priority,
     phaseId: rule.phaseId ?? null,
-    layer: rule.layer,
-    layerLabel: rule.layerLabel,
-    // intent 局部规则（§4.4）：layer = "intent" + intentId ⇒ `intent:<id>:global:<p>`
+    layer: layerOverride !== undefined ? layerOverride.layer : rule.layer,
+    layerLabel: layerOverride !== undefined ? layerOverride.layerLabel : rule.layerLabel,
+    // intent 局部规则（§4.4）：layer = "intent" + intentId ⇒ `intent:<id>:global:<p>`；
+    // V3 下 layer = 归属层 ⇒ `general:intent:<id>:global:<p>`
     intentId: rule.intentId,
   })
 }
@@ -1019,17 +1060,21 @@ function layerPartsOf(spec: ChainLayerSpec): Pick<RuleKeyParts, "layer" | "layer
  */
 export function oppEstimateGatedRuleKeysOf(input: ReplayChainInput): string[] {
   const out = new Set<string>()
+  const evolutionV3 = input.evolutionV3 === true
   for (const spec of chainSpecsOf(input)) {
     // global + phase：**逐层**走 combinedChain（层标注与 ruleKeyOf 同源；activePhase 缺省 =
     // 全部 phases 的声明集口径 ⇒ 覆盖"该规则在任何决策点上都被闸住"的全集），
     // 顺序 = 层内 priority 序（与命中矩阵同序）
-    for (const { rule } of combinedChain([spec])) {
-      if (isOppEstimateGated(rule.when)) out.add(ruleKeyOf(rule))
+    for (const item of combinedChain([spec], { evolutionV3 })) {
+      if (isOppEstimateGated(item.rule.when)) out.add(ruleKeyOf(item.rule, attributionOfOrdered(item)))
     }
     // 意图局部规则不进 combinedChain（`localRules` 是逐决策点的量）⇒ 直接走 canonical 键。
     // 结构视图转换：ChainLayerSpec.plan 是更小的 ChainPlanView（只有 rules/phases），
-    // 而 intentLocalRulesOf 只读 `intents` 键。
-    for (const { rule, ref } of intentLocalRulesOf(spec.plan as unknown as RuleKeyPlanView)) {
+    // 而 intentLocalRulesOf 只读 `intents` 键。WP1：V3 下键与层前缀叠加（同一开关）。
+    const intentOwner = evolutionV3 && spec.layer !== undefined
+      ? (spec.layer === "general" ? { kind: "general" as const } : { kind: "single" as const, label: spec.layerLabel ?? "" })
+      : undefined
+    for (const { rule, ref } of intentLocalRulesOf(spec.plan as unknown as RuleKeyPlanView, intentOwner, { evolutionV3 })) {
       if (isOppEstimateGated(rule.when)) out.add(ref)
     }
     const opening = (spec.plan as { opening?: Record<string, unknown> }).opening
@@ -1068,7 +1113,7 @@ function walkChain(input: ReplayChainInput, corpus: ReplayCorpus, gameData: Game
       const cacheKey = JSON.stringify(pointSpecs.map((s) => s.activePhase ?? null))
       let ordered = chainCache.get(cacheKey)
       if (ordered === undefined) {
-        ordered = combinedChain(pointSpecs)
+        ordered = combinedChain(pointSpecs, { evolutionV3: input.evolutionV3 === true })
         chainCache.set(cacheKey, ordered)
       }
       return { ordered, ctxs, intents: [] }
@@ -1124,7 +1169,7 @@ function walkChain(input: ReplayChainInput, corpus: ReplayCorpus, gameData: Game
       const local = localRules[i]
       return local === null ? spec : { ...spec, localRules: local.rules, intentId: local.intentId }
     })
-    out.push({ ordered: combinedChain(pointSpecs), ctxs, intents })
+    out.push({ ordered: combinedChain(pointSpecs, { evolutionV3: input.evolutionV3 === true }), ctxs, intents })
   }
   return out
 }
@@ -1145,8 +1190,9 @@ export function replayChainIntentViews(input: ReplayChainInput, corpus: ReplayCo
 
 /** 本点首条 when 全真的规则键（层 ctx 由 layerIndex 绑定） */
 function firstHitKey(view: PointChainView): string | null {
-  for (const { rule, layerIndex } of view.ordered) {
-    if (evaluateWhenAll(rule.when, view.ctxs[layerIndex])) return ruleKeyOf(rule)
+  for (const item of view.ordered) {
+    const { rule, layerIndex } = item
+    if (evaluateWhenAll(rule.when, view.ctxs[layerIndex])) return ruleKeyOf(rule, attributionOfOrdered(item))
   }
   return null
 }
@@ -1155,7 +1201,7 @@ function firstHitKey(view: PointChainView): string | null {
 function whenTrueKeysOf(view: PointChainView): string[] {
   return view.ordered
     .filter(({ rule, layerIndex }) => evaluateWhenAll(rule.when, view.ctxs[layerIndex]))
-    .map(({ rule }) => ruleKeyOf(rule))
+    .map((item) => ruleKeyOf(item.rule, attributionOfOrdered(item)))
 }
 
 /**
@@ -1232,21 +1278,32 @@ export function diagnoseZeroHitConjuncts(
 ): ZeroHitRuleDiagnostic[] {
   if (targetKeys.size === 0 || corpus.points.length === 0) return []
   const specs = chainSpecsOf(input)
-  const declared = combinedChain(specs)
+  const evolutionV3 = input.evolutionV3 === true
+  const declared = combinedChain(specs, { evolutionV3 })
   const seen = new Set<string>()
   const targets: Array<{ ruleKey: string; rule: { when?: WhenConditionV1[] }; layerIndex: number; intentId?: string }> = []
-  for (const { rule, layerIndex } of declared) {
-    const key = ruleKeyOf(rule)
+  for (const item of declared) {
+    const { rule, layerIndex } = item
+    const key = ruleKeyOf(rule, attributionOfOrdered(item))
     if (!targetKeys.has(key) || seen.has(key)) continue
     seen.add(key)
     targets.push({ ruleKey: key, rule, layerIndex })
   }
   for (const [layerIndex, spec] of specs.entries()) {
+    // WP1：V3 下意图局部键带归属层前缀（与执行期 / 命中矩阵同一开关）
+    const intentOwner = evolutionV3 && spec.layer !== undefined
+      ? (spec.layer === "general" ? { kind: "general" as const } : { kind: "single" as const, label: spec.layerLabel ?? "" })
+      : undefined
+    const ownerParts = intentOwner === undefined
+      ? { layer: "intent" as const }
+      : intentOwner.kind === "general"
+        ? { layer: "general" as const }
+        : { layer: "single" as const, layerLabel: intentOwner.label }
     for (const intent of intentsOfPlan(spec.plan) ?? []) {
       const intentId = typeof intent.id === "string" && intent.id !== "" ? intent.id : null
       if (intentId === null) continue
       for (const rule of intent.rules ?? []) {
-        const key = formatRuleKey({ scope: "global", priority: rule.priority, layer: "intent", intentId })
+        const key = formatRuleKey({ scope: "global", priority: rule.priority, ...ownerParts, intentId })
         if (!targetKeys.has(key) || seen.has(key)) continue
         seen.add(key)
         targets.push({ ruleKey: key, rule, layerIndex, intentId })
@@ -1511,6 +1568,7 @@ function openingFieldContextOf(
     phaseId: null,
     actionsTakenThisTurn: 0,
     gameData,
+    endPhaseFacts: tacticalFacts(gameData, point.gameVersion),
     opponentDeckCards,
     gameFlags: REPLAY_NO_FLAGS,
     turnFlags: REPLAY_NO_FLAGS,
@@ -1637,17 +1695,7 @@ function rerollDecisionOf(
   if (dice.length === 0) return { read: { ok: false, reason: "no dice in the archived signature" }, matched: false }
   for (const rule of rules) {
     if (!evaluateWhenAll(rule.when, ctx)) continue
-    const keepTypes = new Set<number>([PbDiceType.UNSPECIFIED, PbDiceType.OMNI])
-    for (const el of rule.keepElements ?? []) {
-      const t = DICE_TYPE_BY_ELEMENT[el as ElementName | "omni"]
-      if (t !== undefined) keepTypes.add(t)
-    }
-    const finalReroll = dice.filter((d) => !keepTypes.has(d))
-    let keptCount = dice.length - finalReroll.length
-    while (rule.minKeep !== undefined && keptCount < rule.minKeep && finalReroll.length > 0) {
-      finalReroll.shift()
-      keptCount++
-    }
+    const finalReroll = diceToReroll(rule, dice)
     return { read: { ok: true, value: `reroll:${[...finalReroll].sort((a, b) => a - b).join(",")}` }, matched: true }
   }
   // 所有层都未命中时保留全部骰面，与执行期 chooseRerollDice 一致。
@@ -1667,31 +1715,42 @@ function openingLayerDecisionOf(
   return rerollDecisionOf(entries as RerollRuleV1[], point, side, ctx)
 }
 
-function openingDecisionOf(
-  section: OpeningSectionName,
-  entries: readonly unknown[],
-  point: ReplayPoint,
-  side: 0 | 1,
-  ctx: PlanFieldContext,
-): OpeningDecisionRead {
-  return openingLayerDecisionOf(section, entries, point, side, ctx).read
-}
-
 /** 与执行期一致：Single 未命中才继续求值 General；两层共用实际对手牌表上下文 */
 function openingChainDecisionOf(
   section: OpeningSectionName,
   input: ReplayChainInput,
   point: ReplayPoint,
   side: 0 | 1,
-  gameData: GameData,
+  ctx: PlanFieldContext,
 ): OpeningDecisionRead {
-  const ctx = openingFieldContextOf(point, side, gameData, opponentDeckCardsOfPlan(input.single?.plan ?? input.general))
   let fallback: OpeningDecisionRead = {
     ok: true,
     value: section === "chooseActive" ? "engine-first" : section === "mulligan" ? "toss:" : "reroll:",
   }
-  for (const spec of chainSpecsOf(input)) {
-    const entries = (spec.plan.opening?.[section] ?? []) as readonly unknown[]
+  const layers = input.single
+    ? input.single.mode === "independent"
+      ? [input.single]
+      : [input.single, { plan: input.general }]
+    : [{ plan: input.general }]
+  if (section === "chooseActive" && point.state.roundNumber > 0) for (const { plan } of layers) {
+    const rules = plan.onDefeatChooseActive?.map(rule => ({ ...rule, characterDefId: rule.targetDefId }))
+    if (!rules?.length) continue
+    const result = chooseActiveDecisionOf(rules, point, side, ctx)
+    if (!result.read.ok || result.matched) return result.read
+  }
+  if (section === "reroll" && layers.some(({ plan }) => plan.opening?.reroll?.some(rule => rule.intentIds))) {
+    // An isolated later-round opening signature does not carry the prior runtime intent slots.
+    if (point.state.roundNumber > 1) return { ok: false, reason: "intent-scoped reroll requires prior layer slots" }
+    for (const { plan } of layers) {
+      const phaseId = plan.phases?.find(phase => evaluateWhenAll(phase.when, ctx))?.phaseId ?? null
+      const intent = peekRerollIntent(intentsOfPlan(plan), null, { ...ctx, phaseId, actionsTakenThisTurn: ctx.actionsTakenThisTurn + 1 })
+      const rules = plan.opening?.reroll?.filter(rule => intent !== null && rule.intentIds?.includes(intent)) ?? []
+      const result = rerollDecisionOf(rules, point, side, ctx)
+      if (!result.read.ok || result.matched) return result.read
+    }
+  }
+  for (const spec of layers) {
+    const entries = section === "reroll" ? (spec.plan.opening?.reroll ?? []).filter(rule => !rule.intentIds) : (spec.plan.opening?.[section] ?? [])
     const result = openingLayerDecisionOf(section, entries, point, side, ctx)
     if (!result.read.ok || result.matched) return result.read
     fallback = result.read
@@ -1764,13 +1823,10 @@ export function openingReplayDiff(
   const maxSamples = opts?.maxSamples ?? 6
   const unmeasuredCounts = new Map<string, number>()
   for (const input of inputs) {
-    // 计划可以省略 opening（author 产物与 validate 都允许）：缺省按空树处理，避免求值崩溃
-    const baseOpening = input.basePlan.opening ?? {}
-    const nextOpening = input.nextPlan.opening ?? {}
-    // 对手牌表（hasCardP 口径）按树取数：两棵树声明的对手可能不同（如 revise 不可改 context，
-    // 但 general/single 层可各自声明）⇒ 分别求值，不共享
-    const baseDecks = opponentDeckCardsOfPlan(input.basePlan)
-    const nextDecks = opponentDeckCardsOfPlan(input.nextPlan)
+    const baseChain = input.baseChain ?? { general: input.basePlan }
+    const nextChain = input.nextChain ?? { general: input.nextPlan }
+    const baseDecks = opponentDeckCardsOfPlan(baseChain.single?.plan ?? baseChain.general)
+    const nextDecks = opponentDeckCardsOfPlan(nextChain.single?.plan ?? nextChain.general)
     const dropped = input.corpus.diagnostics?.opening
     for (const section of ["chooseActive", "mulligan", "reroll"] as const) {
       if (!dropped) continue
@@ -1783,18 +1839,12 @@ export function openingReplayDiff(
       const section = OPENING_SECTION_BY_METHOD[method]
       sections[section].total++
       const side = point.side ?? input.corpus.side
-      const baseCtx = openingFieldContextOf(point, side, gameData, baseDecks)
-      const nextCtx = openingFieldContextOf(point, side, gameData, nextDecks)
-      const before = input.baseChain
-        ? openingChainDecisionOf(section, input.baseChain, point, side, gameData)
-        : openingDecisionOf(section, (baseOpening[section] ?? []) as readonly unknown[], point, side, baseCtx)
+      const before = openingChainDecisionOf(section, baseChain, point, side, openingFieldContextOf(point, side, gameData, baseDecks))
       if (!before.ok) {
         unmeasuredCounts.set(before.reason, (unmeasuredCounts.get(before.reason) ?? 0) + 1)
         continue
       }
-      const after = input.nextChain
-        ? openingChainDecisionOf(section, input.nextChain, point, side, gameData)
-        : openingDecisionOf(section, (nextOpening[section] ?? []) as readonly unknown[], point, side, nextCtx)
+      const after = openingChainDecisionOf(section, nextChain, point, side, openingFieldContextOf(point, side, gameData, nextDecks))
       if (!after.ok) {
         unmeasuredCounts.set(after.reason, (unmeasuredCounts.get(after.reason) ?? 0) + 1)
         continue
@@ -1935,6 +1985,8 @@ function verifyAssertionsCore(
    * 输出与旧实现逐字节一致。
    */
   estimateGated?: ReadonlySet<string>,
+  /** WP1：true ⇒ ruleRef 允许**分层意图键**（`general:intent:<id>:…`），否则该 op 会被跳过 */
+  evolutionV3 = false,
 ): PatchAssertion[] {
   // 语料级归因可用性：blunder 点全部带执行期归因 ⇒ targetPoints=0 的判定可信
   const blunderPoints = corpus.points.filter((p) => p.blunder === true)
@@ -1944,8 +1996,9 @@ function verifyAssertionsCore(
   for (const [opIndex, op] of ops.entries()) {
     if ((op.op !== "revise" && op.op !== "remove") || !op.ruleRef) continue
     // 层定位：ruleRef 经 parseRuleKey 解析（单树 = 无前缀；portfolio = 带层前缀
-    // general:… / single:<label>:…）；不是合法规则键（fallback/add: 合成 ref）跳过
-    if (!parseRuleKey(op.ruleRef) || op.ruleRef.startsWith("add:")) continue
+    // general:… / single:<label>:…；V3 = 还可带意图前缀 general:intent:<id>:global:<p>）；
+    // 不是合法规则键（fallback/add: 合成 ref）跳过
+    if (!parseRuleKey(op.ruleRef, evolutionV3 ? { evolutionV3: true } : undefined) || op.ruleRef.startsWith("add:")) continue
     // 目标点集（审计 F1）：有执行期归因的点按执行期归因判归属——**不再**回看静态
     // baseKeys（否则 thenMiss 点会被错记到"when 为真但 then 未命中"的规则头上）；
     // 只有缺执行期归因的点才回落 baseKeys。
@@ -2026,10 +2079,20 @@ export function verifyPatchAssertions(
   basePlan: AnyGamePlanV1V2,
   nextPlan: AnyGamePlanV1V2,
   gameData: GameData,
+  opts?: { evolutionV3?: boolean },
 ): PatchAssertion[] {
+  const evolutionV3 = opts?.evolutionV3 === true
+  const v3 = evolutionV3 ? { evolutionV3: true as const } : {}
   const baseKeys = replayPointKeys(basePlan, corpus, gameData)
   const nextKeys = replayPointKeys(nextPlan, corpus, gameData)
-  return verifyAssertionsCore(ops, corpus, baseKeys, nextKeys, estimateGatedSetOf({ general: basePlan }, { general: nextPlan }))
+  return verifyAssertionsCore(
+    ops,
+    corpus,
+    baseKeys,
+    nextKeys,
+    estimateGatedSetOf({ general: basePlan, ...v3 }, { general: nextPlan, ...v3 }),
+    evolutionV3,
+  )
 }
 
 /** 路径 A：两棵树的被闸规则键并集（逐 op 断言的 note 用；空集 = 无 estimate 引用） */
@@ -2047,7 +2110,9 @@ export function verifyChainPatchAssertions(
 ): PatchAssertion[] {
   const baseKeys = replayChainPointKeys(baseInput, corpus, gameData)
   const nextKeys = replayChainPointKeys(nextInput, corpus, gameData)
-  return verifyAssertionsCore(ops, corpus, baseKeys, nextKeys, estimateGatedSetOf(baseInput, nextInput))
+  // WP1：两个链输入任一开了 V3 就接受分层意图 ruleRef（同一份语料两臂应当同开关）
+  const evolutionV3 = baseInput.evolutionV3 === true || nextInput.evolutionV3 === true
+  return verifyAssertionsCore(ops, corpus, baseKeys, nextKeys, estimateGatedSetOf(baseInput, nextInput), evolutionV3)
 }
 
 /**
@@ -2055,7 +2120,7 @@ export function verifyChainPatchAssertions(
  */
 export interface PortfolioPlanTarget {
   general: AnyGamePlanV1V2
-  singles: Array<{ label: string; plan: AnyGamePlanV1V2 }>
+  singles: Array<{ label: string; plan: AnyGamePlanV1V2; mode?: "overlay" | "independent" }>
 }
 
 /**
@@ -2070,12 +2135,25 @@ export function openingLayerPlanOf(target: PortfolioPlanTarget, group: Portfolio
 /** 按本组路由构造回放链输入（routing 优先取 trace 的 routing；无则用 singleLabel 提示；否则 general-only 层化链） */
 export function portfolioChainInputOf(target: PortfolioPlanTarget, group: PortfolioReplayGroupInput): ReplayChainInput {
   const routing = group.corpus.routing ?? (group.singleLabel ? (`single:${group.singleLabel}` as const) : undefined)
+  // WP1：group 的 evolutionV3 透传进链输入 ⇒ 所有经本函数取链的内部 helper 自动同源
+  const v3 = group.evolutionV3 === true ? { evolutionV3: true as const } : {}
   if (routing !== undefined && routing.startsWith("single:")) {
     const label = routing.slice("single:".length)
     const single = target.singles.find((s) => s.label === label)
-    if (single) return { general: target.general, single: { plan: single.plan, label: single.label }, layered: true }
+    if (single) {
+      return {
+        general: target.general,
+        single: {
+          plan: single.plan,
+          label: single.label,
+          ...(single.mode !== undefined && single.mode !== "overlay" ? { mode: single.mode } : {}),
+        },
+        layered: true,
+        ...v3,
+      }
+    }
   }
-  return { general: target.general, layered: true }
+  return { general: target.general, layered: true, ...v3 }
 }
 
 /**
@@ -2097,9 +2175,11 @@ export function verifyPortfolioPatchAssertions(
     nextKeysByGroup.set(group.label, replayChainPointKeys(portfolioChainInputOf(next, group), group.corpus, gameData))
   }
   const out: PatchAssertion[] = []
+  // WP1：组里任一开了 V3 就接受分层意图 ruleRef（层与意图两段前缀），否则该 op 被跳过
+  const evolutionV3 = groups.some((g) => g.evolutionV3 === true)
   for (const [opIndex, op] of ops.entries()) {
     if ((op.op !== "revise" && op.op !== "remove") || !op.ruleRef) continue
-    if (!parseRuleKey(op.ruleRef) || op.ruleRef.startsWith("add:")) continue
+    if (!parseRuleKey(op.ruleRef, evolutionV3 ? { evolutionV3: true } : undefined) || op.ruleRef.startsWith("add:")) continue
     let n = 0
     let stillMatched = 0
     let nowFallback = 0
@@ -2175,6 +2255,15 @@ export interface PortfolioReplayGroupInput {
   corpus: ReplayCorpus
   /** 本组路由到的 single label（缺省 = general-only；trace 已带 routing 时以 trace 为准） */
   singleLabel?: string
+  /**
+   * **V3 显式 opt-in**（WP1；缺省 `false`）：本组回放链按 V3 口径构造——跨层防截胡 +
+   * 分层意图键。由 `portfolioChainInputOf` 透传进 `ReplayChainInput.evolutionV3`，
+   * 因此 `replayPortfolio` / `openingLayerPlanOf` / `verifyPortfolioPatchAssertions`
+   * 等**全部经由该函数取链输入**的内部 helper 自动同源，无需逐个加参。
+   *
+   * ⚠️ 必须与产出该组 trace 的执行期开关同值（`PlanPlayerIOOptions.evolutionV3`）。
+   */
+  evolutionV3?: boolean
 }
 
 /**

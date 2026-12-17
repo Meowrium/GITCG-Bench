@@ -309,6 +309,8 @@ describe("openingReplayDiff：逐节求值（变与不变）", () => {
       expect(diffOf(corpus, keepPyro, minKeep).reroll.changed).toBe(1)
       expect(diffOf(corpus, keepPyro, minKeep).samples[0]).toContain("reroll [2] → reroll []")
       expect(diffOf(corpus, minKeep, minKeep).reroll.changed).toBe(0)
+      const bucket = planWithOpening({ reroll: [{ buckets: [{ kind: "element", element: "hydro", count: 2 }], reason: "one hydro and one omni" }] })
+      expect(diffOf(corpus, bucket, keepHydro).reroll).toEqual({ total: 1, measured: 1, changed: 0, dropped: 0 })
       // 无规则 = 引擎默认策略（保留存活角色元素 + 万能）；与命中规则不同 ⇒ changed
       expect(diffOf(corpus, planWithOpening({ reroll: [] }), keepPyro).reroll.changed).toBe(1)
     } finally {

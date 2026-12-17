@@ -27,6 +27,7 @@ import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { autoRepairPlan, computePlanId, normalizePlanNumericFields, validateGamePlan } from "./validate.js"
 import type { GamePlanV1 } from "./game-plan-v1.js"
+import type { DecisionRuleV1 } from "./game-plan-v1.js"
 import type { GamePlanV2, PlanIntentV2 } from "./game-plan-v2.js"
 
 const CTX = { deck: { characters: [1605], cards: [322008] } }
@@ -653,5 +654,252 @@ describe("-07 提示示例与校验同一口径（intent-script.md Example 1）"
     const r = validateGamePlan(plan, { deck: { characters: [1605, 2203], cards: [322008] } })
     expect(r.issues).toEqual([])
     expect(r.ok).toBe(true)
+  })
+})
+
+describe("strictV2IntentGuards (Strategy 1)", () => {
+  const strictOpts = { intentsRequireV2: true, strictV2IntentGuards: true } as const
+
+  it("default (strictV2IntentGuards omitted/false) keeps legacy V2 compatibility", () => {
+    const plan = baseV2()
+    plan.context = { deckCode: "code", opponent: { kind: "unknown_deck" } }
+    plan.intents = [
+      {
+        id: "convert_unguarded",
+        kind: "convert",
+        entry_when: [{ field: "opponent.active.aura", op: "==", value: "cryo" }],
+        entry_priority: 80,
+        rules: [
+          { priority: 10, when: [{ field: "opp.threat.lethal", op: "==", value: false }], then: { action_case: "switchActive", target: 1605 }, reason: "sw" },
+          { priority: 5, when: [], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "na" },
+        ],
+      },
+    ]
+    const legacy = validateGamePlan(plan, CTX)
+    expect(legacy.ok).toBe(true)
+    const explicitOff = validateGamePlan(plan, CTX, { strictV2IntentGuards: false })
+    expect(explicitOff.ok).toBe(true)
+  })
+
+  it("G1: blocks offensive switchActive without dice gate (even with opp.threat.lethal == false) and allows dice-gated + defensive switches", () => {
+    const blocked = baseV2()
+    blocked.intents = [
+      {
+        id: "convert_line",
+        kind: "convert",
+        entry_when: [{ field: "opponent.active.aura", op: "==", value: "pyro" }],
+        entry_priority: 80,
+        rules: [
+          {
+            priority: 10,
+            when: [{ field: "opp.threat.lethal", op: "==", value: false }],
+            then: { action_case: "switchActive", target: 1605 },
+            reason: "unguarded offensive switch",
+          },
+        ],
+      },
+    ]
+    const resBlocked = validateGamePlan(blocked, CTX, strictOpts)
+    expect(resBlocked.ok).toBe(false)
+    expect(resBlocked.issues).toEqual([
+      expect.objectContaining({ path: "intents[0].rules[0].then", repairable: true }),
+    ])
+    expect(resBlocked.issues[0]!.message).toContain("strictV2IntentGuards(G1)")
+
+    const allowed = baseV2()
+    allowed.intents = [
+      {
+        id: "convert_gated",
+        kind: "convert",
+        entry_when: [{ field: "opponent.active.aura", op: "==", value: "pyro" }],
+        entry_priority: 90,
+        rules: [
+          {
+            priority: 10,
+            when: [{ field: "dice.total", op: ">=", value: 4 }],
+            then: { action_case: "switchActive", target: 1605 },
+            reason: "dice-gated switch",
+          },
+        ],
+      },
+      {
+        id: "survive_kind",
+        kind: "survive",
+        entry_when: [{ field: "round", op: ">=", value: 1 }],
+        entry_priority: 80,
+        rules: [
+          { priority: 10, when: [], then: { action_case: "switchActive", target: 1605 }, reason: "survive kind" },
+        ],
+      },
+      {
+        id: "pivot_hp_threat",
+        kind: "pivot",
+        entry_when: [{ field: "round", op: ">=", value: 2 }],
+        entry_priority: 70,
+        rules: [
+          { priority: 20, when: [{ field: "self.active.hp", op: "<=", value: 3 }], then: { action_case: "switchActive", target: 1605 }, reason: "low hp" },
+          { priority: 10, when: [{ field: "opp.threat.lethal", op: "==", value: true }], then: { action_case: "switchActive", target: 1605 }, reason: "lethal threat" },
+        ],
+      },
+    ]
+    const resAllowed = validateGamePlan(allowed, CTX, strictOpts)
+    expect(resAllowed.issues).toEqual([])
+    expect(resAllowed.ok).toBe(true)
+  })
+
+  it("G1: dice.total >= 1 is zero-selectivity for a payable switch (P4a's judgement) and does not satisfy the gate", () => {
+    // 回归：旧实现把 `dice.total >= 1` 当成有效闸 ⇒ G1 通过，而 fields-lint 的 P4a 又判
+    // 「zero selectivity — safe to delete the condition」⇒ 两条阻断规则互相拆台，作者在
+    // 「加闸 / 删闸」之间来回改也永远无法同时满足。
+    const makePlan = (when: DecisionRuleV1["when"]) => {
+      const p = baseV2()
+      p.intents = [
+        {
+          id: "convert_trivial",
+          kind: "convert",
+          entry_when: [{ field: "opponent.active.aura", op: "==", value: "pyro" }],
+          entry_priority: 80,
+          rules: [{ priority: 10, when, then: { action_case: "switchActive", target: 1605 }, reason: "switch" }],
+        },
+      ]
+      return p
+    }
+    const trivialGates: DecisionRuleV1["when"][] = [
+      [{ field: "dice.total", op: ">=", value: 1 }],
+      [{ field: "dice.total", op: ">", value: 0 }],
+    ]
+    for (const when of trivialGates) {
+      const res = validateGamePlan(makePlan(when), CTX, strictOpts)
+      expect(res.ok).toBe(false)
+      expect(res.issues).toEqual([expect.objectContaining({ path: "intents[0].rules[0].then", repairable: true })])
+      expect(res.issues[0]!.message).toContain("strictV2IntentGuards(G1)")
+      // 文案点名「dice.total >= 1 不算」并给出可执行替代，模型才知道往哪改
+      expect(res.issues[0]!.message).toContain("dice.total >= 1")
+      expect(res.issues[0]!.message).toContain("selectivity")
+    }
+    // 反例：有预留语义的阈值仍是有效闸（换人 1 骰 + 后续动作预算）
+    const reservation = validateGamePlan(makePlan([{ field: "dice.total", op: ">=", value: 2 }]), CTX, strictOpts)
+    expect(reservation.issues).toEqual([])
+    expect(reservation.ok).toBe(true)
+    // 反例：元素闸对换人不是恒真（换人可用任意骰）
+    const elementGate = validateGamePlan(makePlan([{ field: "dice.electro", op: ">=", value: 1 }]), CTX, strictOpts)
+    expect(elementGate.issues).toEqual([])
+    expect(elementGate.ok).toBe(true)
+  })
+
+  it("G2: blocks generic normal_attack catch-all without synergy and allows summon/aura/prefer_reaction/kills/damage_min", () => {
+    const blocked = baseV2()
+    blocked.intents = [
+      {
+        id: "broad_na",
+        kind: "setup",
+        entry_when: [{ field: "round", op: ">=", value: 1 }],
+        entry_priority: 80,
+        rules: [
+          {
+            priority: 10,
+            when: [{ field: "dice.total", op: ">=", value: 3 }],
+            then: { action_case: "useSkill", skill_type: "normal_attack" },
+            reason: "generic na catch-all",
+          },
+        ],
+      },
+    ]
+    const resBlocked = validateGamePlan(blocked, CTX, strictOpts)
+    expect(resBlocked.ok).toBe(false)
+    expect(resBlocked.issues).toEqual([
+      expect.objectContaining({ path: "intents[0].rules[0].then", repairable: true }),
+    ])
+    expect(resBlocked.issues[0]!.message).toContain("strictV2IntentGuards(G2)")
+
+    const allowed = baseV2()
+    allowed.intents = [
+      {
+        id: "summon_synergy_na",
+        kind: "convert",
+        entry_when: [{ field: "self.summons.count", op: ">=", value: 1 }],
+        entry_priority: 90,
+        rules: [{ priority: 10, when: [], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "na w/ summon" }],
+      },
+      {
+        id: "aura_synergy_na",
+        kind: "convert",
+        entry_when: [{ field: "opponent.active.aura", op: "==", value: "hydro" }],
+        entry_priority: 80,
+        rules: [{ priority: 10, when: [], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "na w/ aura" }],
+      },
+      {
+        id: "targeted_na",
+        kind: "burst",
+        entry_when: [{ field: "round", op: ">=", value: 2 }],
+        entry_priority: 70,
+        rules: [
+          { priority: 30, when: [], then: { action_case: "useSkill", skill_type: "normal_attack", prefer_reaction: ["Melt"] }, reason: "rxn" },
+          { priority: 20, when: [], then: { action_case: "useSkill", skill_type: "normal_attack", kills: true }, reason: "kill" },
+          { priority: 10, when: [], then: { action_case: "useSkill", skill_type: "normal_attack", damage_min: 3 }, reason: "dmg" },
+        ],
+      },
+    ]
+    const resAllowed = validateGamePlan(allowed, CTX, strictOpts)
+    expect(resAllowed.issues).toEqual([])
+    expect(resAllowed.ok).toBe(true)
+  })
+
+  it("G3: blocks unknown_deck conservative plan missing unconditional declareEnd in global rules[], allows known_deck or when present", () => {
+    const blocked = baseV2()
+    blocked.context = { deckCode: "code", opponent: { kind: "unknown_deck" } }
+    const resBlocked = validateGamePlan(blocked, CTX, strictOpts)
+    expect(resBlocked.ok).toBe(false)
+    expect(resBlocked.issues).toEqual([
+      expect.objectContaining({ path: "rules", repairable: true }),
+    ])
+    expect(resBlocked.issues[0]!.message).toContain("strictV2IntentGuards(G3)")
+
+    const withEnd = baseV2()
+    withEnd.context = { deckCode: "code", opponent: { kind: "unknown_deck" } }
+    withEnd.rules = [
+      ...withEnd.rules,
+      { priority: 1, when: [], then: { action_case: "declareEnd" }, reason: "terminal end" },
+    ]
+    expect(validateGamePlan(withEnd, CTX, strictOpts).ok).toBe(true)
+
+    const knownDeck = baseV2()
+    knownDeck.context = { deckCode: "code", opponent: { kind: "known_deck", deckCode: "opp" } }
+    expect(validateGamePlan(knownDeck, CTX, strictOpts).ok).toBe(true)
+  })
+
+  it("G4: emits non-blocking warning when script has burst step without local or global burst rule backup", () => {
+    const plan = baseV2()
+    plan.intents = [
+      {
+        id: "script_burst",
+        kind: "burst",
+        entry_when: [{ field: "self.active.energy", op: ">=", value: 2 }],
+        entry_priority: 80,
+        rules: [],
+        script: {
+          after_exhausted: "restart",
+          steps: [
+            {
+              id: "fire_burst",
+              checkpoint: [{ field: "self.active.energy", op: ">=", value: 2 }],
+              then: { action_case: "useSkill", skill_type: "burst" },
+              reason: "burst step",
+            },
+          ],
+        },
+        horizon: { max: 2 },
+      },
+    ]
+    const res = validateGamePlan(plan, CTX, { ...strictOpts, optionSequences: true })
+    expect(res.ok).toBe(true)
+    expect(res.issues).toEqual([])
+    expect(res.warnings).toContainEqual(
+      expect.objectContaining({
+        path: "intents[0].script",
+        repairable: false,
+        message: expect.stringContaining("strictV2IntentGuards(G4)"),
+      }),
+    )
   })
 })

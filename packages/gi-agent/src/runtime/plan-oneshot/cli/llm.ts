@@ -32,6 +32,7 @@
 import { readFileSync, existsSync } from "node:fs"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
+import { budgetLedgerFromEnv, transcriptUsage, type BudgetCallRequest, type BudgetLedger, type BudgetReservation } from "../evolution/v3-budget.js"
 
 /**
  * 缺省时从包目录 .env 加载（不覆盖已有环境变量）。
@@ -160,6 +161,8 @@ export interface HarnessChatMessage {
 }
 
 export interface LlmCallOptions {
+  /** Explicit per-run credentials and ledger for in-process population operators. Never consult dotenv when bound. */
+  binding?: { readonly baseUrl: string; readonly apiKey: string; readonly ledger: BudgetLedger }
   system?: string
   user?: string
   /** 多轮对话：存在时直接作为 messages 发出，system/user 被忽略 */
@@ -168,7 +171,7 @@ export interface LlmCallOptions {
   singleRequest?: boolean
   timeoutMs?: number
   /** Counts each transport dispatch, including failed requests and reconnects. */
-  onRequest?: () => void
+  onRequest?: (reservationId: string | null) => void
   model?: string
   /** 推理模型结构化输出需要大 maxTokens（findings §3），默认 32768 */
   maxTokens?: number
@@ -220,7 +223,7 @@ export interface LlmCallResult {
 }
 
 /** 读取 SSE 流式响应，累积 content / reasoning_content / refusal（网关在末块给 usage 时一并捕获） */
-export async function readSseStream(resp: Response, visibleContentOnly = false): Promise<{ content: string; reasoningContent: string; finishReason?: string; refusal?: string; usage?: Record<string, unknown> }> {
+export async function readSseStream(resp: Response, visibleContentOnly = false): Promise<{ content: string; reasoningContent: string; finishReason?: string; refusal?: string; usage?: Record<string, unknown>; model?: string }> {
   if (!resp.body) throw new Error("streaming response has no body")
   const reader = resp.body.getReader()
   const decoder = new TextDecoder()
@@ -228,24 +231,30 @@ export async function readSseStream(resp: Response, visibleContentOnly = false):
   let content = ""
   let reasoning = ""
   let refusal = ""
+  let sawDone = false
   let finishReason: string | undefined
   let usage: Record<string, unknown> | undefined
+  /** 响应侧 model（SSE 块里的 model 字段；用于付费隔离：可能与请求 alias 不同） */
+  let responseModel: string | undefined
   for (;;) {
     const { done, value } = await reader.read()
-    if (done) break
-    buf += decoder.decode(value, { stream: true })
+    if (done && buf === "") break
+    // Handle a valid final data line even if the provider omits its trailing newline.
+    buf += done ? `${decoder.decode()}\n` : decoder.decode(value, { stream: true })
     let idx: number
     while ((idx = buf.indexOf("\n")) >= 0) {
       const line = buf.slice(0, idx).trim()
       buf = buf.slice(idx + 1)
       if (!line.startsWith("data:")) continue
       const payload = line.slice(5).trim()
-      if (payload === "[DONE]") continue
+      if (payload === "[DONE]") { sawDone = true; continue }
       try {
         const chunk = JSON.parse(payload) as {
+          model?: string
           choices?: Array<{ delta?: { content?: string; reasoning_content?: string; reasoning?: string; refusal?: string }; finish_reason?: string }>
           usage?: Record<string, unknown>
         }
+        if (responseModel === undefined && typeof chunk.model === "string" && chunk.model !== "") responseModel = chunk.model
         const ch = chunk.choices?.[0]
         if (ch?.delta?.content) content += ch.delta.content
         // 推理字段名不统一：智谱官方/edgefn 走 reasoning_content，OpenRouter 走 reasoning
@@ -264,14 +273,126 @@ export async function readSseStream(resp: Response, visibleContentOnly = false):
       }
     }
   }
-  return { content, reasoningContent: reasoning, finishReason, ...(refusal !== "" ? { refusal } : {}), usage }
+  // A clean HTTP EOF is not a completed SSE response: proxies may end mid-generation.
+  if (!sawDone && finishReason === undefined) throw new Error("stream ended without a terminal event")
+  return { content, reasoningContent: reasoning, finishReason, ...(refusal !== "" ? { refusal } : {}), usage, ...(responseModel !== undefined ? { model: responseModel } : {}) }
+}
+
+/**
+ * 预算拒绝（**发请求之前**抛出）：`reason` 是台账的机器可读原因（call/token/cny 上限、
+ * 白名单、缺单价、非法请求），`detail` 是给日志/回注的中文-英文混排说明。
+ */
+export class LlmBudgetRefusedError extends Error {
+  readonly reason: string
+
+  constructor(reason: string, detail: string) {
+    super(`[v3-budget] request refused before dispatch (${reason}): ${detail}`)
+    this.name = "LlmBudgetRefusedError"
+    this.reason = reason
+  }
+}
+
+/**
+ * 真实 HTTP 派发的预算包装（`GI_V3_BUDGET_DIR` 未设置时 `budget === null` ⇒ 直接派发，
+ * 零额外开销、零行为变化）：
+ * - 先 `reserveCall`：**超限/白名单不满足 ⇒ 抛错，fetch 根本不会被调用**；
+ * - 派发抛错 ⇒ 该次预留按失败核销（保守计入），异常原样上抛（交给外层重试逻辑决定）。
+ */
+async function dispatchWithBudget(
+  budget: BudgetLedger | null,
+  request: BudgetCallRequest,
+  dispatch: (reservationId: string | null) => Promise<Response>,
+): Promise<{ resp: Response; reservationId: string | null }> {
+  if (budget === null) return { resp: await dispatch(null), reservationId: null }
+  let reserved: BudgetReservation
+  try {
+    const outcome = await budget.reserveCall(request)
+    if (!outcome.ok) throw new LlmBudgetRefusedError(outcome.reason, outcome.detail)
+    reserved = outcome
+  } catch (error) {
+    if (error instanceof LlmBudgetRefusedError) throw error
+    // 台账不可用（未初始化 / 损坏 / 等锁超时）不是网络抖动：**不重试**，直接判预算拒绝
+    throw new LlmBudgetRefusedError("ledger-error", error instanceof Error ? error.message : String(error))
+  }
+  try {
+    return { resp: await dispatch(reserved.reservationId), reservationId: reserved.reservationId }
+  } catch (error) {
+    await closeBudgetReservation(() => budget.failCall(reserved.reservationId, "dispatch failed", "dispatch"))
+    throw error
+  }
+}
+
+/**
+ * 台账记账**绝不能毁掉已经拿到的响应**：记账失败只告警（预留保持 open，仍是保守占额，
+ * 编排器可用 `reapStaleReservations` 收尾），不把成功响应变成异常。
+ */
+async function closeBudgetReservation(action: () => Promise<unknown>): Promise<void> {
+  try {
+    await action()
+  } catch (error) {
+    console.warn(`[v3-budget] ledger bookkeeping failed (reservation left open, budget stays committed): ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+/**
+ * 响应模型未获授权 / 无法验证（付费隔离）：这次调用**已经派发**，账单按保守口径记入，
+ * 但结果不得采纳，也**绝不重试**（重试可能被网关换到另一个模型，继续产生费用）。
+ */
+export class LlmModelNotAuthorizedError extends Error {
+  readonly reason: string
+  readonly responseModel: string | null
+
+  constructor(reason: string, detail: string, responseModel: string | null) {
+    super(`[v3-budget] response model rejected (${reason}): ${detail}`)
+    this.name = "LlmModelNotAuthorizedError"
+    this.reason = reason
+    this.responseModel = responseModel
+  }
+}
+
+/**
+ * 只读预检响应模型是否被授权（不记账）。
+ * 台账不可用 ⇒ 保守拒绝（无法证明账单落在授权模型上），而不是当成通过。
+ */
+async function responseModelAuthorization(
+  budget: BudgetLedger | null,
+  responseModel: string | null,
+): Promise<{ ok: true } | { ok: false; reason: string; detail: string }> {
+  if (budget === null) return { ok: true }
+  try {
+    return await budget.responseModelAuthorization(responseModel)
+  } catch (error) {
+    return {
+      ok: false,
+      reason: "model-unverifiable",
+      detail: `ledger unavailable, so the billed model cannot be verified: ${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
+}
+
+/** 用响应里的 usage 核销；缺 usage 时台账侧走保守口径（不退还预留）。同时登记响应模型供付费审计 */
+async function settleBudget(
+  budget: BudgetLedger | null,
+  reservationId: string | null,
+  usage: unknown,
+  responseModel?: string | null,
+): Promise<void> {
+  if (budget === null || reservationId === null) return
+  await closeBudgetReservation(() => budget.settleCall(reservationId, usage, responseModel === undefined ? {} : { responseModel }))
+}
+
+async function httpResponseError(resp: Response, budgeted: boolean): Promise<Error> {
+  if (!budgeted) return new Error(`LLM API ${resp.status}: ${(await resp.text()).slice(0, 300)}`)
+  // Never copy an unauthenticated provider error body to a V3 transcript or retry log.
+  await resp.body?.cancel().catch(() => undefined)
+  return new Error(`LLM API ${resp.status}`)
 }
 
 export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResult> {
-  loadDotEnvFallback()
-  const apiKey = process.env.OPENAI_API_KEY ?? ""
-  const baseUrl = (process.env.OPENAI_BASE_URL ?? "").replace(/\/+$/, "")
-  const model = opts.model ?? process.env.OPENAI_MODEL ?? ""
+  if (!opts.binding) loadDotEnvFallback()
+  const apiKey = (opts.binding ? opts.binding.apiKey : process.env.OPENAI_API_KEY) ?? ""
+  const baseUrl = ((opts.binding ? opts.binding.baseUrl : process.env.OPENAI_BASE_URL) ?? "").replace(/\/+$/, "")
+  const model = opts.model ?? (opts.binding ? "" : process.env.OPENAI_MODEL) ?? ""
   if (!apiKey || !baseUrl || !model) {
     throw new Error("OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL required (environment variables or packages/gi-agent/.env)")
   }
@@ -283,18 +404,26 @@ export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResul
   // max_completion_tokens（同 qwen 系），思考开关为 thinking.type=enabled/disabled
   // （2026-09-22 实测 /chat/completions 接受；enable_thinking 形态不发）
   const isMimo = model.toLowerCase().includes("mimo")
+  const messages = opts.messages ?? [
+    { role: "system", content: opts.system ?? "" },
+    { role: "user", content: opts.user ?? "" },
+  ]
+  // 实发输出上限（与 body 里的 max_tokens / max_completion_tokens 同值；预算按它预留）
+  const maxOutputTokens = opts.maxTokens ?? (opts.binding ? undefined : envMaxTokens(model)) ?? 32768
+  // V3 预算台账：`GI_V3_BUDGET_DIR` 未设置 ⇒ null（非 V3 进程零开销、行为与改动前逐字节一致）
+  const budget = opts.binding?.ledger ?? budgetLedgerFromEnv()
+  // input token 上界估计的原文（**按消息逐条**交给台账：framing 余量按消息条数计；
+  // 台账用 UTF-8 字节数 + framing 作保守界，中文/emoji 不会被 string.length 低估）
+  const budgetInputMessages = messages.map((message) => message.content)
   const body = JSON.stringify({
     model,
-    messages: opts.messages ?? [
-      { role: "system", content: opts.system ?? "" },
-      { role: "user", content: opts.user ?? "" },
-    ],
+    messages,
     // 输出上限参数名按供应商分叉：qwen 系（DashScope/Aliyun maas 兼容端点）与 mimo 系
     // （Xiaomi MiMo）只认 max_completion_tokens，max_tokens 被忽略（长推理会被平台默认值截断）；
     // GLM/DeepSeek 系认 max_tokens。数值优先级：opts.maxTokens > env（resolveMaxTokens 同链）。
     ...(model.toLowerCase().includes("qwen") || isMimo
-      ? { max_completion_tokens: opts.maxTokens ?? envMaxTokens(model) ?? 32768 }
-      : { max_tokens: opts.maxTokens ?? envMaxTokens(model) ?? 32768 }),
+      ? { max_completion_tokens: maxOutputTokens }
+      : { max_tokens: maxOutputTokens }),
     temperature: opts.temperature ?? 0.2,
     ...(opts.seed !== undefined ? { seed: opts.seed } : {}),
     // thinking=false/undefined → 显式关（MiniMax 等不关会烧穿预算）；thinking=true → 显式开
@@ -314,27 +443,52 @@ export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResul
 
   // 推理模型 + 大 prompt 响应慢：默认 20 分钟超时（LLM_TIMEOUT_MS 可覆盖，GLM 长推理建议 3600000）；网络错误 / 429 / 5xx 退避重试
   // （502 "server is busy" 风暴实测可持续 8 分钟以上，8 次尝试 + 240s 上限 ≈ 16 分钟耐心）
+  //
+  // V3 预算（opt-in）：**每次真实派发**（含重试）先预留「input 上界 + max output + 一次 call」；
+  // 超限 ⇒ 在 fetch 之前抛 LlmBudgetRefusedError（不重试、不发请求）。成功响应对应的预留
+  // 一直带到正文读完，按 usage 核销（缺 usage ⇒ 台账保守不退）。
   let resp: Response | null = null
   let lastErr: unknown = null
+  /** 当前成功响应对应的预留（没启用台账时恒 null） */
+  let reservationId: string | null = null
+  let dispatchCount = 0
+  let previousReservation: string | null = null
+  const send = () => dispatchWithBudget(budget, {
+    model, endpoint: baseUrl, inputMessages: budgetInputMessages, maxOutputTokens, attempt: dispatchCount,
+    ...(previousReservation === null ? {} : { retryOf: previousReservation }),
+  }, (id) => {
+    previousReservation = id
+    dispatchCount++
+    opts.onRequest?.(id)
+    return fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}`, ...(opts.stream ? { Accept: "text/event-stream" } : {}) },
+      body,
+      ...(opts.singleRequest || budget !== null ? { redirect: "error" as const } : {}),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? (Number(process.env.LLM_TIMEOUT_MS) || 1_200_000)),
+    })
+  })
   for (let attempt = 0; attempt < 8; attempt++) {
     try {
-      opts.onRequest?.()
-      resp = await fetch(`${baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${apiKey}`,
-          ...(opts.stream ? { "Accept": "text/event-stream" } : {}),
-        },
-        body,
-        ...(opts.singleRequest ? { redirect: "error" as const } : {}),
-        signal: AbortSignal.timeout(opts.timeoutMs ?? (Number(process.env.LLM_TIMEOUT_MS) || 1_200_000)),
-      })
+      const dispatched = await send()
+      resp = dispatched.resp
+      reservationId = dispatched.reservationId
       if (resp.ok || (resp.status !== 429 && resp.status < 500)) break
-      lastErr = new Error(`LLM API ${resp.status}: ${(await resp.text()).slice(0, 300)}`)
+      // Close before consuming the error body: resp.text() can itself be interrupted.
+      if (budget !== null && reservationId !== null) {
+        const failedReservation = reservationId
+        const failedStatus = resp.status
+        await closeBudgetReservation(() => budget.failCall(failedReservation, `HTTP ${failedStatus} (retryable attempt ${attempt + 1})`, "http"))
+        reservationId = null
+      }
+      lastErr = await httpResponseError(resp, budget !== null)
       resp = null
     } catch (e) {
+      // 预算拒绝不重试：重试只会再被拒一次，且模型调用额度是真实预算
+      if (e instanceof LlmBudgetRefusedError) throw e
       lastErr = e
+      resp = null
+      reservationId = null
     }
     if (opts.singleRequest) break
     const backoffMs = Math.min(15_000 * 2 ** attempt, 240_000)
@@ -345,52 +499,122 @@ export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResul
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr))
   }
   if (!resp.ok) {
-    throw new Error(`LLM API ${resp.status}: ${(await resp.text()).slice(0, 300)}`)
+    if (budget !== null && reservationId !== null) {
+      const failedReservation = reservationId
+      const failedStatus = resp.status
+      await closeBudgetReservation(() => budget.failCall(failedReservation, `HTTP ${failedStatus}`, "http"))
+      reservationId = null
+    }
+    throw await httpResponseError(resp, budget !== null)
   }
-  if (opts.stream) {
-    // 流式读取也可能中途被网关掐断（NGHTTP2_INTERNAL_ERROR）：同样退避重试
+  if (opts.stream && !(resp.headers.get("content-type") ?? "").toLowerCase().includes("application/json")) {
+    // 流式读取也可能中途被网关掐断（NGHTTP2_INTERNAL_ERROR）：同样退避重试。
+    // 预算口径：首派已有一笔预留；**重连 = 新派发 ⇒ 新预留**，旧预留按失败/丢弃核销。
     let emptyResult: LlmCallResult | null = null
+    /** 响应模型未授权：已经派发/计费，但结果不可采纳；不允许走重试（换模会产生新费用） */
+    let modelRejection: { reason: string; detail: string; responseModel: string | null } | null = null
     for (let attempt = 0; attempt < 5; attempt++) {
+      let emptyContent = false
+      let emptyUsage: unknown
       try {
-        const { content, reasoningContent, finishReason, refusal, usage } = await readSseStream(resp, opts.visibleContentOnly)
-        const result: LlmCallResult = { content, reasoningContent, model, usage, ...(finishReason !== undefined ? { finishReason } : {}), ...(refusal !== undefined ? { refusal } : {}) }
+        const { content, reasoningContent, finishReason, refusal, usage, model: responseModel } = await readSseStream(resp, opts.visibleContentOnly)
+        const result: LlmCallResult = { content, reasoningContent, model, usage: budget ? transcriptUsage(usage) : usage, ...(finishReason !== undefined ? { finishReason } : {}), ...(refusal !== undefined ? { refusal } : {}) }
         // 拒答也算「有响应」：只带 refusal 的流不该被当成空响应反复重连 5 次
+        // 付费隔离优先于「空正文重连」：未授权模型的结果一律不采纳、不重试（先记账再停）
+        const authorization = await responseModelAuthorization(budget, responseModel ?? null)
+        if (!authorization.ok) {
+          await settleBudget(budget, reservationId, usage, responseModel ?? null)
+          reservationId = null
+          modelRejection = { reason: authorization.reason, detail: authorization.detail, responseModel: responseModel ?? null }
+          break
+        }
         if (!opts.visibleContentOnly && !content && !reasoningContent && !refusal) {
+          emptyContent = true
+          emptyUsage = usage
           emptyResult = result
           throw new Error(`LLM stream returned empty content (finish_reason=${finishReason ?? "unknown"}) — response completeness is unknown`)
         }
+        // 正常收尾：按真实 usage 核销；缺 usage ⇒ 台账走保守口径（不退还预留）
+        await settleBudget(budget, reservationId, usage, responseModel ?? null)
+        reservationId = null
         return result
       } catch (e) {
+        if (e instanceof LlmModelNotAuthorizedError) throw e
         lastErr = e
+        // 这次派发没有可用产物：空正文 = 丢弃（有 usage 就按实际计费），其余 = 失败
+        if (budget !== null && reservationId !== null) {
+          const failedReservation = reservationId
+          if (emptyContent) await closeBudgetReservation(() => budget.discardCall(failedReservation, "stream returned empty content", emptyUsage))
+          else await closeBudgetReservation(() => budget.failCall(failedReservation, "stream read failed", "stream-read"))
+          reservationId = null
+        }
         if (opts.singleRequest || attempt >= 4) break
         // 重新发起同一请求（流已损坏，必须重连）
         const backoffMs = 15_000 * 2 ** attempt
         console.warn(`LLM 流式读取失败（第 ${attempt + 1} 次），${backoffMs / 1000}s 后重试: ${String(e).slice(0, 200)}`)
         await new Promise((r) => setTimeout(r, backoffMs))
-        opts.onRequest?.()
-      resp = await fetch(`${baseUrl}/chat/completions`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${apiKey}`,
-            "Accept": "text/event-stream",
-          },
-          body,
-          signal: AbortSignal.timeout(opts.timeoutMs ?? (Number(process.env.LLM_TIMEOUT_MS) || 1_200_000)),
-        })
+        const redispatched = await send()
+        resp = redispatched.resp
+        reservationId = redispatched.reservationId
         if (!resp.ok) {
-          throw new Error(`LLM API ${resp.status}: ${(await resp.text()).slice(0, 300)}`)
+          if (budget !== null && reservationId !== null) {
+            const failedReservation = reservationId
+            const failedStatus = resp.status
+            await closeBudgetReservation(() => budget.failCall(failedReservation, `HTTP ${failedStatus} (stream reconnect)`, "http"))
+            reservationId = null
+          }
+          throw await httpResponseError(resp, budget !== null)
         }
       }
+    }
+    if (modelRejection !== null) {
+      throw new LlmModelNotAuthorizedError(modelRejection.reason, modelRejection.detail, modelRejection.responseModel)
     }
     if (emptyResult) return emptyResult
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr))
   }
-  const data = await resp.json() as {
+  type NonStreamResponseData = {
+    model?: string
     choices?: Array<{ message?: { content?: string; reasoning_content?: string; reasoning?: string; refusal?: string | null }; finish_reason?: string | null }>
     usage?: Record<string, unknown>
   }
-  const choice = data.choices?.[0]
+  let data: NonStreamResponseData | null = null
+  // 非流式正文也可能在长思考后断流（terminated / ECONNRESET / socket error）。
+  // 与流式重连同口径：旧预留先核销，下一次真实派发重新预留；singleRequest 不重试。
+  // 若调用方声明 stream 但离线端点仍返回 application/json，也走这条兼容路径。
+  for (let attempt = 0; attempt < 5 && data === null; attempt++) {
+    try {
+      const decoded: unknown = await resp.json()
+      if (decoded === null || typeof decoded !== "object" || Array.isArray(decoded)) throw new Error("invalid JSON response envelope")
+      data = decoded as NonStreamResponseData
+    } catch (error) {
+      lastErr = error
+      if (budget !== null && reservationId !== null) {
+        const failedReservation = reservationId
+        await closeBudgetReservation(() => budget.failCall(failedReservation, "invalid JSON response body", "json-read"))
+        reservationId = null
+      }
+      if (opts.singleRequest || attempt >= 4) break
+      const backoffMs = 15_000 * 2 ** attempt
+      console.warn(`LLM 非流式正文读取失败（第 ${attempt + 1} 次），${backoffMs / 1000}s 后重试: ${String(error).slice(0, 200)}`)
+      await new Promise((r) => setTimeout(r, backoffMs))
+      const redispatched = await send()
+      resp = redispatched.resp
+      reservationId = redispatched.reservationId
+      if (!resp.ok) {
+        if (budget !== null && reservationId !== null) {
+          const failedReservation = reservationId
+          const failedStatus = resp.status
+          await closeBudgetReservation(() => budget.failCall(failedReservation, `HTTP ${failedStatus} (JSON reconnect)`, "http"))
+          reservationId = null
+        }
+        throw await httpResponseError(resp, budget !== null)
+      }
+    }
+  }
+  if (data === null) throw lastErr instanceof Error ? lastErr : new Error(String(lastErr))
+  const responseData = data as NonStreamResponseData
+  const choice = responseData.choices?.[0]
   const content = choice?.message?.content ?? ""
   // 同流式：reasoning_content / reasoning 字段名双兼容（OpenRouter 用 reasoning）
   const reasoningContent = opts.visibleContentOnly ? "" : (choice?.message?.reasoning_content ?? choice?.message?.reasoning ?? "")
@@ -398,8 +622,20 @@ export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResul
   const refusal = typeof choice?.message?.refusal === "string" && choice.message.refusal.trim() !== "" ? choice.message.refusal : undefined
   // finish_reason 只认非空字符串：null / "" 保持未知，不落成字面上的 "null" 桶
   const finishReason = typeof choice?.finish_reason === "string" && choice.finish_reason !== "" ? choice.finish_reason : undefined
+  // 付费隔离：响应 model 不在授权集（或有计费硬限却完全不给 model）⇒ 结果不采纳、不重试；
+  // 已派发的这次按台账保守口径计费后再抛（宁可明确停，也不为未授权的替代模型付费）。
+  const responseModel = typeof responseData.model === "string" ? responseData.model : null
+  const authorization = await responseModelAuthorization(budget, responseModel)
+  if (!authorization.ok) {
+    await settleBudget(budget, reservationId, responseData.usage, responseModel)
+    reservationId = null
+    throw new LlmModelNotAuthorizedError(authorization.reason, authorization.detail, responseModel)
+  }
   // 空响应也交给 agent-loop 分类；finish_reason / usage 缺省保持未知，不伪造成 stop 或 0。
-  return { content, reasoningContent, model, usage: data.usage, ...(finishReason !== undefined ? { finishReason } : {}), ...(refusal !== undefined ? { refusal } : {}) }
+  // 预算：读到完整正文后按 usage 核销（缺 usage ⇒ 台账保守不退预留）。
+  await settleBudget(budget, reservationId, responseData.usage, responseModel)
+  reservationId = null
+  return { content, reasoningContent, model, usage: budget ? transcriptUsage(responseData.usage) : responseData.usage, ...(finishReason !== undefined ? { finishReason } : {}), ...(refusal !== undefined ? { refusal } : {}) }
 }
 
 /**

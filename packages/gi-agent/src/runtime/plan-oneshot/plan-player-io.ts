@@ -77,7 +77,6 @@ import {
   DICE_TYPE_BY_ELEMENT,
   ELEMENT_NAMES,
   elementOfCharacterDefId,
-  type ElementName,
 } from "./fields.js"
 import {
   buildSkillTypeIndex,
@@ -93,7 +92,7 @@ import {
   type RpcAction,
   type ActionMatchContext,
 } from "./action-match.js"
-import { PlanTraceCollector, sigHashOf, isOppRevealedPlay, diceTypeNameOf, sameDefIdMultiset, type PlanTraceFile, type PlanTraceMeta, type PlanTraceEntry, type InfoFlowItem, type InfoFlowArea, type DecisionView } from "./trace.js"
+import { PlanTraceCollector, sigHashOf, isOppRevealedPlay, diceTypeNameOf, sameDefIdMultiset, type PlanTraceFile, type PlanTraceMeta, type PlanTraceEntry, type InfoFlowItem, type InfoFlowArea, type DecisionView, type TacticalGuardTrace, type TacticalSolverTrace } from "./trace.js"
 import type { ChanceEventSpec, ChanceNodeV1 } from "./chance-node.js"
 import {
   executeChance,
@@ -104,7 +103,7 @@ import {
 } from "./chance-executor.js"
 import type { DrawModelInput } from "./chance-models.js"
 import { formatRuleKey, type RuleLayer } from "./rule-key.js"
-import { combinedChain, type ChainLayerSpec, type ChainScopedRule } from "./rule-chain.js"
+import { attributionOfOrdered, combinedChain, type ChainLayerSpec, type ChainScopedRule } from "./rule-chain.js"
 import {
   afterExhaustedModeOf,
   buildIntentIndex,
@@ -128,6 +127,31 @@ import { demandOf, effectiveDamage, planSpend, type SpendCandidate, type SpendIn
 import { ismctsSearch } from "../../mcts/ismcts.js"
 import { hpLeaf } from "../../mcts/heuristic-leaf.js"
 import type { GameState } from "@gi-tcg/core"
+import {
+  PLAN_BOUNDARY_SNAPSHOTS_SCHEMA,
+  serializeBoundaryRuntimeState,
+  type PlanBoundaryLayerSnapshot,
+  type PlanBoundaryOwnHandObservation,
+  type PlanBoundarySliceAt,
+  type PlanBoundarySnapshotEntry,
+  type PlanBoundarySnapshotsFile,
+} from "./boundary-snapshots.js"
+import { diceToReroll, peekRerollIntent } from "./tactical-reroll.js"
+import { resolveHandPolicy } from "./tactical-hand-policy.js"
+import { tacticalFacts } from "./tactical-field-context.js"
+import { cachedEndPhaseSnapshot, planNeedsEndPhase, type EndPhaseEngineSnapshot } from "./end-phase-engine.js"
+import { guardCardDefId, isGuardedPlay, isImmediateDiceProducerPlay, spendsGeneratedDie, evaluateCardGuard } from "./tactical-card-guard.js"
+import { diceProbeAfterDetailed, diceProbeAfterRelaxed } from "./tactical-dice-slate.js"
+import { DEFAULT_LOCAL_SEARCH_PER_GAME, runLocalSearch, type LocalSearchActionCandidate, type LocalSearchTrace } from "./local-search.js"
+import type { LocalSearchV1 } from "./game-plan-v1.js"
+import { previewLethal } from "./tactical-preview-lethal.js"
+import { openTrustedEndPhaseClone, ownSlateOf } from "./tactical-public-engine.js"
+import { settleCertifiedCloneEndPhase } from "./end-phase-settlement.js"
+import { openCandidateActionClone, proofPaths, proofRpcMatch, sameProofAction } from "./tactical-proof-rpc.js"
+import { computeForcedLoss, computeTacticalLethalDetailed, tacticalBudgetOf, type LockedCard, type TacticalTraceStep } from "./turn-solver.js"
+import { resolveTurnSolverOptions, type TurnSolverOptions } from "./evolution/turn-solver-config.js"
+import { createIntentExprSnapshot } from "./expression/v2-context.js"
+import type { PlanExprLayerKey } from "./expression/types.js"
 
 export interface PlanPlayerIOOptions {
   side: 0 | 1
@@ -139,7 +163,7 @@ export interface PlanPlayerIOOptions {
    * 才下探 General），fallback 归末层（本选项是 General 层，见类头注的 D2）；
    * trace 条目带 layer="single" / layerLabel=label 标注
    */
-  single?: { plan: AnyGamePlanV1V2; label: string }
+  single?: { plan: AnyGamePlanV1V2; label: string; mode?: "overlay" | "independent" }
   /**
    * 层化键模式（任务 0 口径修正）：portfolio 批跑恒开启——即便路由未命中
    * single（general-only），所有条目也带 layer="general" 标注、汇总键带
@@ -195,6 +219,49 @@ export interface PlanPlayerIOOptions {
    * 本规划器不依赖内部 `GameState` 通道（只读暴露视图），故无需 `attachGameContext`。
    */
   spendGate?: SpendGateConfig
+  turnSolver?: TurnSolverOptions
+  /** Opt-in zero-omniscience relaxed heuristic guard for immediate dice-producer plays (330002 / woven resonance). */
+  relaxedDiceGuard?: boolean
+  /**
+   * 边界快照 sidecar（`plan_boundary_snapshots.json`，**缺省 false = 完全关闭**）：
+   * true 时在 `notify()` 的 `round-end`（回合切换清零前）与 `round-action-start`（清零后）
+   * 仅记录玩家视角签名、运行期状态与 V2 瞬时意图快照，不改变任何决策、trace 或状态机。
+   */
+  captureBoundarySnapshots?: boolean
+  /**
+   * **V3 显式 opt-in**（WP1；缺省 `false` = 旧行为逐字节不变）。true 时启用两项
+   * 「基础契约」改动，只影响 Single 层与意图键面，单树/无意图计划零 delta：
+   * 1. **跨层防截胡**：`combinedChain` 把 Single 层**无 `insertBefore`** 的 floor 规则
+   *    排到 General head（脚本步 + 意图局部规则）**之后**、General floor 之前，
+   *    而不是整体抢在 General 链之前（旧 D1=A 层主序）；
+   * 2. **分层意图键**：意图局部规则 / 脚本步的归因键（`matchedRule` / `thenMiss` /
+   *    `perRuleHits`）带归属层前缀 `general:intent:<id>:…` /
+   *    `single:<label>:intent:<id>:…`，与 `collectRuleKeys(..., { evolutionV3: true })`
+   *    同源（两层同名意图不再跨层碰撞）。
+   *
+   * ⚠️ 必须与下游消费侧**同值**：`ReplayChainInput.evolutionV3`（plan-replay）、
+   * reflect 的 `parsePlanPatchCommand` / `applyPlanPatch`、以及同一对局里对手侧的 IO
+   * （若两侧共用一个 trace/verdict 键面）。开关不一致不报错，表现是「键能解析但被判
+   * 未知 ruleRef / 恒零命中」。
+   */
+  evolutionV3?: boolean
+  /**
+   * **V3 opt-in 的己方手牌观察轨迹**（缺省 `false` = 完全关闭，产物逐字节不变）。
+   *
+   * true 时在 `notify()` 里累积本侧手牌事件（起手 / 起手换牌换入换出 / 摸牌 / 造牌入手），
+   * 并把轨迹挂到边界快照条目的 `runtime.ownHandObservation` 上（载荷与完整性判据见
+   * `boundary-snapshots.ts` 的 `PlanBoundaryOwnHandObservation`）。
+   *
+   * **视角合法性**：只读本侧 `player[side].handCard`——`exposeState` 对非本人把
+   * `definitionId` 置 0（core/src/io.ts:485-486）⇒ 对手隐藏手牌在本侧视角里没有 defId，
+   * 本开关**不可能**读到或持久化对手隐藏手牌。
+   *
+   * **依赖 `captureBoundarySnapshots === true`**：轨迹的落盘载体就是边界 sidecar，两者
+   * 都开才有效果；只开本开关不落任何文件、不产生任何读写。
+   *
+   * 纯观察：不进 `planStateSignature`、不改变任何决策 / trace 条目 / 状态机。
+   */
+  captureOwnHandObservation?: boolean
 }
 
 type IndexedAction = { action: RpcAction; index: number }
@@ -445,6 +512,257 @@ function buildInfoFlowWhoIndex(state: PbViewState): ReadonlyMap<number, 0 | 1> {
   return index
 }
 
+// ── V3 opt-in：己方手牌观察轨迹 ─────────────────────────────────────────────
+
+/**
+ * 己方手牌观察器（`captureOwnHandObservation` 的实现；载荷定义见
+ * `boundary-snapshots.ts` 的 `PlanBoundaryOwnHandObservation`）。
+ *
+ * ## 只读本侧手牌
+ *
+ * 唯一数据源 = `notify` 送达的 `PbViewState`（本侧视角）与同一拍的 mutation 流。
+ * 本类**从不**读 `player[1-side].handCard`：那一路在本侧视角里已经是脱敏后的 0，
+ * 读它既无信息也可能被误解为"对手手牌"。这条纪律由构造（只取 `player[side]`）保证。
+ *
+ * ## 完整性（`complete`）——`false` 的证据门槛
+ *
+ * `complete = true` 要求两个条件，都只能"由有变无"，不会回退：
+ * 1. **`seeded`**：本侧手牌在**任何手牌事件之前**被观察过一次，且这次观察发生在
+ *    回合 0（开局三节所在的回合）。起手手牌就是这次观察的读数 ⇒ `opening`。
+ *    若首个 state 已在回合 ≥ 1（错过开局）或首个 state 就没有 `handCard` 数组
+ *    ⇒ 记 `seeded-late` 原因，`complete` 永久 false。
+ * 2. **`noGap`**：每次手牌流入都有对应 mutation 被本类看到。缺口来源：
+ *    - `notify` 之前就发生的变动（同上，`seeded-late`）；
+ *    - mutation 流被中间设备消费掉（本类看到 state 的手牌张数变化但没看到对应
+ *      `move`/`create` 事件）⇒ 置 `unobserved-hand-change`。
+ *
+ * 第 2 条的实现：每拍把「本侧手牌 defId 多重集」与「本类累计推断出的手牌多重集」比对，
+ * 不一致即置缺口。这是**可证伪**的：多退少补都对不上，就说明有事件没看到。
+ *
+ * ## 幂等
+ *
+ * `observeState` 每拍调用；同一 `id` 的手牌实体不会被重复计入手牌事件流（`opening`
+ * 只取首次）。`snapshot()` 可重复调用，返回冻结副本。
+ */
+class OwnHandObserver {
+  /** 起手手牌（首次可见，按引擎手牌序） */
+  private opening: number[] | null = null
+  /** 起手换牌换入（事件序，含副本） */
+  private readonly mulliganDrawn: number[] = []
+  /** 起手换牌换出（事件序，含副本） */
+  private readonly mulliganReturned: number[] = []
+  /** 摸牌（事件序，含副本） */
+  private readonly drawn: number[] = []
+  /** 造牌入手（事件序，含副本） */
+  private readonly created: number[] = []
+  /** 缺口原因（一旦置入永不移除；顺序 = 首次发现顺序） */
+  private readonly missingReasons: string[] = []
+  /**
+   * "起手窗口"是否仍开着：开局发牌到起手换牌决策之前的这段。
+   *
+   * 为什么要这个窗口：引擎**先**送来一个手牌为空的 state（未发牌），随后把起手手牌
+   * 以 `moveEntity` pile→hand（reason=draw）逐张送进来。若把这些事件记成 `drawn`，
+   * 就会得到 `opening: []` + `drawn: [五张起手]`——`seen` 仍对，但 `opening` 这个
+   * 字段名撒谎。把窗口内的流入记进 `opening` 才符合语义（起手手牌），且对账恒等式
+   * `expected = opening − 换出 + 后续流入` 仍然成立（因为 opening 自己长了）。
+   *
+   * 关闭时机：进入起手换牌窗口（`isMulliganWindow`）或已到回合 ≥ 1。
+   */
+  private openingWindowOpen = true
+  /** 本侧手牌实体的 defId（id → defId），用于对账与事件归属 */
+  private readonly handEntityDefId = new Map<number, number>()
+  /** 已作为"流入事件"记账过的实体 id（防重复计入） */
+  private readonly countedInflow = new Set<number>()
+
+  constructor(private readonly side: 0 | 1) {}
+
+  private markGap(reason: string): void {
+    if (!this.missingReasons.includes(reason)) this.missingReasons.push(reason)
+  }
+
+  /** 本侧手牌 defId（引擎手牌序） */
+  private ownHandDefIds(state: PbViewState): number[] | null {
+    const player = state.player[this.side]
+    if (player === undefined) return null
+    if (!Array.isArray(player.handCard)) return null
+    return player.handCard.map((card) => (typeof card?.definitionId === "number" ? card.definitionId : 0))
+  }
+
+  /**
+   * 更新本侧手牌快照（每拍调用一次；`state` 是本侧视角）。
+   *
+   * 首拍：确立 `opening`。回合 ≥ 1 时记 `seeded-late`（错过开局 ⇒ 永不完整）。
+   * 后续拍：对账——引擎手牌多重集必须等于「opening − 换出 + 流入」的多重集，
+   * 不等即有未观察到的手牌变动。
+   */
+  observeState(state: PbViewState): void {
+    // 回合 ≥ 1 意味着起手与换牌都已结束 ⇒ 起手窗口关闭（此后的流入都是真摸牌）
+    if (state.roundNumber >= 1) this.openingWindowOpen = false
+    const current = this.ownHandDefIds(state)
+    if (current === null) {
+      if (this.opening === null) this.markGap("hand-card-field-unavailable")
+      else this.markGap("unobserved-hand-change")
+      return
+    }
+    // 维护实体 → defId 索引（用于 mutation 侧的归属判定）
+    const player = state.player[this.side]
+    for (const card of player?.handCard ?? []) {
+      if (typeof card?.id === "number" && typeof card.definitionId === "number") {
+        this.handEntityDefId.set(card.id, card.definitionId)
+      }
+    }
+    if (this.opening === null) {
+      if (state.roundNumber === 0 || state.roundNumber === 1) {
+        // 回合 1 时若本拍正是开局三节之后、首个回合开始之前，起手手牌仍未被动作改变；
+        // 但**不能**据此认定完整——只要已进入回合 1 就有回合内的摸牌风险。
+        // 判定：只有回合 0 才允许完整（回合 1 起记 seeded-late 但保留读数）。
+        if (state.roundNumber === 0) {
+          this.opening = current
+        } else {
+          this.opening = current
+          this.markGap("seeded-late(opening-hand-not-observed-in-round-0)")
+        }
+      } else {
+        this.opening = current
+        this.markGap("seeded-late(opening-hand-not-observed-in-round-0)")
+      }
+      return
+    }
+    // 对账：期望 = opening − 换出 + 换入 + 摸牌 + 造牌（多重集）
+    const expected = this.expectedHandMultiset()
+    if (!sameDefIdMultisetForObserver(expected, current)) {
+      this.markGap("unobserved-hand-change")
+    }
+  }
+
+  /** 按已记账事件推出"此刻手牌应有哪些 defId"（多重集） */
+  private expectedHandMultiset(): number[] {
+    const out: number[] = [...(this.opening ?? [])]
+    const remove = (defId: number): void => {
+      const index = out.indexOf(defId)
+      if (index >= 0) out.splice(index, 1)
+      else this.markGap("mulligan-returned-not-in-hand")
+    }
+    for (const defId of this.mulliganReturned) remove(defId)
+    out.push(...this.mulliganDrawn, ...this.drawn, ...this.created)
+    return out
+  }
+
+  /**
+   * `moveEntity` 记账（本侧、hand↔pile、reason 白名单）。
+   *
+   * 分桶（单一通道，避免与 `handSwapIn/Out` 缓冲重复计数）：
+   * - pile→hand 且 `reason === "switch"` 且在起手换牌窗口 ⇒ `mulliganDrawn`；
+   * - pile→hand 其它（draw / steal / 造牌流转）⇒ `drawn`；
+   * - hand→pile（任何 reason：switch / undraw / …）⇒ `mulliganReturned`（离手事件，
+   *   参与对账；起手换牌是主要来源，字段注释已按此口径写明）。
+   *
+   * `defId === 0` 在本侧手牌通道说明事件无法归属（引擎只对**非本人**置 0）⇒ 记缺口，
+   * 不把 0 当有效牌。
+   */
+  observeMove(input: {
+    fromWho: number
+    fromWhere: number
+    toWho: number
+    toWhere: number
+    definitionId: number | undefined
+    reason: string | null
+    isMulliganWindow: boolean
+  }): void {
+    if (input.fromWho !== this.side) return
+    const intoHand = input.fromWhere === PbEntityArea.PILE && input.toWhere === PbEntityArea.HAND
+    const outOfHand = input.fromWhere === PbEntityArea.HAND && input.toWhere === PbEntityArea.PILE
+    if (!intoHand && !outOfHand) return
+    const defId = input.definitionId ?? 0
+    if (defId <= 0) {
+      this.markGap("unattributable-hand-move(defId-0)")
+      return
+    }
+    if (outOfHand) {
+      // 起手窗口内的离手（理论上不发生）也照常见证：窗口一关就按换出记账
+      this.mulliganReturned.push(defId)
+      return
+    }
+    if (input.reason === "switch" && input.isMulliganWindow) {
+      // 换牌窗口一经到达，起手（发牌）阶段即结束
+      this.openingWindowOpen = false
+      this.mulliganDrawn.push(defId)
+      return
+    }
+    if (this.openingWindowOpen) {
+      // 发牌阶段的牌堆→手牌 = 起手手牌本体，不是"后续摸牌"
+      if (this.opening === null) this.opening = []
+      this.opening.push(defId)
+      return
+    }
+    this.drawn.push(defId)
+  }
+
+  /** `createEntity` 记账：本侧 hand 区的造牌入手 */
+  observeCreate(input: {
+    who: number
+    where: number
+    entityId: number | undefined
+    definitionId: number | undefined
+  }): void {
+    if (input.who !== this.side) return
+    if (input.where !== PbEntityArea.HAND) return
+    const entityId = input.entityId
+    if (entityId !== undefined) {
+      if (this.countedInflow.has(entityId)) return
+      this.countedInflow.add(entityId)
+    }
+    const defId = input.definitionId ?? 0
+    if (defId <= 0) {
+      this.markGap("unattributable-hand-create(defId-0)")
+      return
+    }
+    if (this.openingWindowOpen) {
+      // 发牌阶段若以 createEntity 造牌入手，同样属于起手手牌
+      if (this.opening === null) this.opening = []
+      this.opening.push(defId)
+      return
+    }
+    this.created.push(defId)
+  }
+
+  /** 是否已观察（用于判断"该局有没有该键"） */
+  get started(): boolean {
+    return this.opening !== null
+  }
+
+  /** 生成快照（冻结副本；`seen = opening ∪ mulliganDrawn ∪ drawn ∪ created` 去重升序） */
+  snapshot(): PlanBoundaryOwnHandObservation {
+    const seen = new Set<number>()
+    for (const defId of this.opening ?? []) if (defId > 0) seen.add(defId)
+    for (const defId of this.mulliganDrawn) if (defId > 0) seen.add(defId)
+    for (const defId of this.drawn) if (defId > 0) seen.add(defId)
+    for (const defId of this.created) if (defId > 0) seen.add(defId)
+    const missingReasons = [...this.missingReasons]
+    if (this.opening === null) missingReasons.push("no-observation")
+    return Object.freeze({
+      schema: "own-hand-observation/1" as const,
+      opening: Object.freeze([...(this.opening ?? [])]) as unknown as readonly number[],
+      mulliganDrawn: Object.freeze([...this.mulliganDrawn]) as unknown as readonly number[],
+      mulliganReturned: Object.freeze([...this.mulliganReturned]) as unknown as readonly number[],
+      drawn: Object.freeze([...this.drawn]) as unknown as readonly number[],
+      created: Object.freeze([...this.created]) as unknown as readonly number[],
+      seenDefIds: Object.freeze([...seen].sort((a, b) => a - b)) as unknown as readonly number[],
+      complete: missingReasons.length === 0 && this.opening !== null,
+      missingReasons: Object.freeze(missingReasons) as unknown as readonly string[],
+      eventCount: this.mulliganDrawn.length + this.mulliganReturned.length + this.drawn.length + this.created.length,
+    })
+  }
+}
+
+/** defId 多重集相等（观察器对账用；顺序无关、逐副本） */
+function sameDefIdMultisetForObserver(a: readonly number[], b: readonly number[]): boolean {
+  if (a.length !== b.length) return false
+  const sa = [...a].sort((x, y) => x - y)
+  const sb = [...b].sort((x, y) => x - y)
+  return sa.every((v, i) => v === sb[i])
+}
+
 /**
  * P2-8（2026-09-19 机制传递审计 §4）：**中层 switchHands 隔离**的 trace note
  * （英文、单一来源；进 trace entries[].notes，organizer 证据包的 `notes:` 通道会渲染）。
@@ -607,6 +925,18 @@ function isViewCharacterLike(value: unknown): value is ViewCharacterLike {
     && typeof e.type === "number" && typeof e.definitionId === "number")
 }
 
+const skillIndexes = new WeakMap<GameData, ReturnType<typeof buildSkillTypeIndex>>()
+const endPhasePlans = new WeakMap<AnyGamePlanV1V2, boolean>()
+function readsEndPhase(plan: AnyGamePlanV1V2): boolean {
+  const prior = endPhasePlans.get(plan)
+  if (prior !== undefined) return prior
+  try {
+    const needs = planNeedsEndPhase(plan)
+    endPhasePlans.set(plan, needs)
+    return needs
+  } catch { return false } // Invalid external plans still follow the RPC exception policy.
+}
+
 export class PlanPlayerIO implements PlayerIO {
   private readonly side: 0 | 1
   private readonly plan: AnyGamePlanV1V2
@@ -627,22 +957,39 @@ export class PlanPlayerIO implements PlayerIO {
    */
   private pendingChance: { trace: ChanceTraceRecord; node: Parameters<typeof executeChance>[0]["node"] } | null = null
   /** 组合模式的 Single 层（null = 旧单树模式） */
-  private readonly single: { plan: AnyGamePlanV1V2; label: string } | null
+  private readonly single: { plan: AnyGamePlanV1V2; label: string; mode?: "overlay" | "independent" } | null
   /** 层化键模式（options.layered；portfolio 批跑恒 true，见 options 注） */
   private readonly layered: boolean
   /** 组合链的层定义（层主序固定：[single?, general]，或旧单树单层） */
   private readonly layerDefs: readonly IntentLayerDef[]
   /** 任一层的计划声明了非空 intents（false ⇒ 意图通路整体 no-op = V1 旧代码路径） */
   private readonly hasIntentLayer: boolean
+  private readonly hasHandPolicy: boolean
+  private readonly needsEndPhase: boolean
+  private endPhaseSnapshot?: EndPhaseEngineSnapshot
   private readonly gameData: GameData
   private readonly skillTypeIndex: ReadonlyMap<number, "normal_attack" | "elemental_skill" | "burst">
   private readonly fallbackBaseline: PolicyLike | null
   private readonly opponentDeckCards: ReadonlyMap<number, number> | undefined
   /** opp.estimate.* 的揭示跟踪器（注入了对手明牌表才存在；opp-estimate.ts） */
-  private readonly oppEstimateTracker: OpponentEstimateTracker | undefined
+  private oppEstimateTracker: OpponentEstimateTracker | undefined
   private readonly collector: PlanTraceCollector
   /** lean 签名模式（默认 full）：true = 条目以 sigHash 指针代替整份 stateSignature */
   private readonly leanTrace: boolean
+  /** 是否记录回合边界 sidecar（缺省 false = 完全关闭，逐字节不变） */
+  private readonly captureBoundarySnapshots: boolean
+  /** WP1：V3 显式 opt-in（缺省 false ⇒ 链序与归因键逐字节等于旧实现） */
+  private readonly evolutionV3: boolean
+  private readonly tracePortfolioId: string | undefined
+  private readonly traceGameVersion: PlanTraceMeta["gameVersion"]
+  private readonly traceSeed: number | undefined
+  private readonly capturedBoundaries = new Set<string>()
+  private readonly boundarySnapshots: PlanBoundarySnapshotEntry[] = []
+  /**
+   * V3 opt-in 的己方手牌观察器（`captureOwnHandObservation` 且边界 sidecar 开启时存在；
+   * 缺省 undefined ⇒ 一个字节都不多记，旧产物逐字节不变）。
+   */
+  private readonly ownHandObserver: OwnHandObserver | undefined
 
   private latestState: PbViewState | undefined
   private turnKey = ""
@@ -681,6 +1028,16 @@ export class PlanPlayerIO implements PlayerIO {
   // ── 剩余回合资源规划器（spend-planner）P2 的状态（2026-10-03）────────────
   /** 生效配置（缺省 enabled=false ⇒ 执行期零行为 delta）；只读暴露视图，无需内部 state 通道 */
   private readonly spendGate: ResolvedSpendGateConfig
+  private readonly turnSolver: TurnSolverOptions
+  private readonly relaxedDiceGuard: boolean
+  private shadow = false
+  private tacticalReading?: TacticalSolverTrace
+  private diceGuardReading?: TacticalGuardTrace[]
+  private localSearchReading?: LocalSearchTrace
+  private localSearchesUsed = 0
+  private pendingProof?: { target: number; targetKind: "character" | "team"; round: number; locked: readonly LockedCard[]; continuations: readonly (readonly TacticalTraceStep[])[] }
+  private shadowUncertain = false
+  private shadowRule: PlanTraceEntry["matchedRule"] = null
   /**
    * P3：计划树引用的全部卡牌 defId（调和弃牌优先级②的判据）。
    * **懒构建 + 一次缓存**（`undefined` = 还没构建）；只在 `spendGate.enabled` 的第一次
@@ -788,18 +1145,24 @@ export class PlanPlayerIO implements PlayerIO {
     this.plan = options.plan
     this.single = options.single ?? null
     this.layered = options.layered === true
-    // 层主序在构造期定型（D1=A：single 整体先于 general；旧单树 = 单层无层标注）
+    // 层主序在构造期定型（D1=A：single 整体先于 general；independent 模式只含 single 层；旧单树 = 单层无层标注）
     this.layerDefs = this.single !== null
-      ? [
-          { plan: this.single.plan, layer: "single", layerLabel: this.single.label, slotKey: `single:${this.single.label}` },
-          { plan: this.plan, layer: "general", slotKey: "general" },
-        ]
+      ? this.single.mode === "independent"
+        ? [{ plan: this.single.plan, layer: "single", layerLabel: this.single.label, slotKey: `single:${this.single.label}` }]
+        : [
+            { plan: this.single.plan, layer: "single", layerLabel: this.single.label, slotKey: `single:${this.single.label}` },
+            { plan: this.plan, layer: "general", slotKey: "general" },
+          ]
       : this.layered
         ? [{ plan: this.plan, layer: "general", slotKey: "general" }]
         : [{ plan: this.plan, slotKey: "" }]
     this.hasIntentLayer = this.layerDefs.some((d) => (intentsOf(d.plan)?.length ?? 0) > 0)
+    this.needsEndPhase = this.layerDefs.some(d => readsEndPhase(d.plan))
+    this.hasHandPolicy = this.layerDefs.some(d => d.plan.handPolicy !== undefined || intentsOf(d.plan)?.some(node => node.handPolicy !== undefined))
     this.gameData = options.gameData
-    this.skillTypeIndex = buildSkillTypeIndex(options.gameData)
+    const index = skillIndexes.get(options.gameData) ?? buildSkillTypeIndex(options.gameData)
+    skillIndexes.set(options.gameData, index)
+    this.skillTypeIndex = index
     // D2（2026-10-26 修订）：fallback 归**末层**——组合模式 = General，general-only = General，
     // 旧单树 = 唯一计划；Single 的 fallback 不遮蔽它（用例见 plan-player-io.test.ts 两层组合一节）
     this.fallbackBaseline = this.fallbackPlan().fallback.policy === "baseline"
@@ -813,6 +1176,15 @@ export class PlanPlayerIO implements PlayerIO {
     // 供给器取走缓冲 ⇒ 归属「上一决策点之后、本决策点之前」（口径见 trace.ts）
     this.collector = new PlanTraceCollector(options.trace, () => this.takeInfoFlow())
     this.leanTrace = options.traceSignatures === "lean"
+    this.captureBoundarySnapshots = options.captureBoundarySnapshots === true
+    this.evolutionV3 = options.evolutionV3 === true
+    // V3 opt-in 的己方手牌轨迹（依赖边界 sidecar 才有落盘载体）
+    this.ownHandObserver = options.captureOwnHandObservation === true && this.captureBoundarySnapshots
+      ? new OwnHandObserver(options.side)
+      : undefined
+    this.tracePortfolioId = options.trace.portfolioId
+    this.traceGameVersion = options.trace.gameVersion
+    this.traceSeed = options.trace.seed ?? undefined
     // 路线 A P0：生效门控配置（缺省 enabled=false；未注入内部 state 时静默降级）
     this.searchGate = resolveSearchGateConfig(options.searchGate)
     // 搜索随机源：显式派生值优先；否则从 trace.seed 走同一份完整派生清单
@@ -823,6 +1195,11 @@ export class PlanPlayerIO implements PlayerIO {
         : undefined)
     // spend-planner P2：生效规划器配置（缺省 enabled=false ⇒ 零行为 delta，§9 的参数表缺省）
     this.spendGate = resolveSpendGateConfig(options.spendGate)
+    this.turnSolver = resolveTurnSolverOptions(options.turnSolver)
+    this.relaxedDiceGuard = options.relaxedDiceGuard === true
+    if (this.turnSolver.enabled && (this.searchGate.enabled || this.spendGate.enabled || this.relaxedDiceGuard || options.fallbackBaselinePolicy !== undefined)) {
+      throw new Error("turnSolver cannot run alongside external search, spend overrides, relaxedDiceGuard, or a custom fallback")
+    }
   }
 
   /** fallback 的来源（D2 修订）：恒取**末层**——组合模式 = General，general-only 与旧单树同理；
@@ -848,6 +1225,7 @@ export class PlanPlayerIO implements PlayerIO {
     const state = notification.state
     if (!state) return
     this.latestState = state
+    this.endPhaseSnapshot = undefined
     // B8：回合首位行动者快照——**回合号**变化才记（行动窗切换不改写；见字段声明处注）
     const snapshot = roundFirstMoverSnapshotOf({
       roundNumber: state.roundNumber,
@@ -857,6 +1235,13 @@ export class PlanPlayerIO implements PlayerIO {
     if (snapshot !== null) {
       this.roundFirstMoverRound = state.roundNumber
       this.roundFirstMover = snapshot.roundFirstMover
+    }
+    // V3 opt-in：己方手牌轨迹——必须在**任何**手牌事件之前确立起手读数，
+    // 故位置在 mutation 捕获之后、边界捕获之前（mutation 已由 captureInfoFlow 记入观察器）。
+    this.ownHandObserver?.observeState(state)
+    // 边界 sidecar：round-end 必须在回合切换清零前捕获（phase === END 时 currentTurn 可能已切回 0）
+    if (this.captureBoundarySnapshots && state.roundNumber >= 1 && state.phase === PbPhaseType.END) {
+      this.captureBoundarySnapshot(state, "round-end")
     }
     const key = `${state.roundNumber}:${state.currentTurn}`
     if (key !== this.turnKey) {
@@ -877,6 +1262,10 @@ export class PlanPlayerIO implements PlayerIO {
       // 而回放只看得到本侧决策点 ⇒ 必须显式落键，不能只靠"前后两点键是否相同"推断。
       if (this.diceSpentThisTurn !== 0) this.diceSpentResetPending = true
       this.diceSpentThisTurn = 0
+    }
+    // 边界 sidecar：round-action-start 在回合切换清零之后捕获该回合首个 ACTION 快照
+    if (this.captureBoundarySnapshots && state.roundNumber >= 1 && state.phase === PbPhaseType.ACTION) {
+      this.captureBoundarySnapshot(state, "round-action-start")
     }
     if (state.winner !== undefined || state.phase === PbPhaseType.GAME_END) {
       this.finished = {
@@ -948,6 +1337,13 @@ export class PlanPlayerIO implements PlayerIO {
       this.infoFlowVarValues.set(infoFlowVarKey(entity.id, entity.variableName), entity.variableValue)
     }
     const area = INFO_FLOW_AREA_NAMES[v.where]
+    // V3 opt-in：本侧 hand 区的造牌入手也是一条"见过"通道（与 infoFlow 同一捕获点）
+    this.ownHandObserver?.observeCreate({
+      who: v.who === 1 ? 1 : 0,
+      where: v.where,
+      entityId: entity?.id,
+      definitionId: entity?.definitionId,
+    })
     this.pushInfoFlowItem({
       kind: "create",
       who: v.who === 1 ? 1 : 0,
@@ -1006,6 +1402,18 @@ export class PlanPlayerIO implements PlayerIO {
         this.handSwapIn.push(defId)
       }
     }
+    // V3 opt-in：本侧手牌流入/流出事件（观察器内部按 side、方向与 reason 分桶；
+    // 与上面的 handSwapIn/Out 缓冲是**同一事实的两份读数**，不重复计数——观察器
+    // 按 reason === "switch" 单独记 mulliganDrawn，故这里不再另调一个入口）
+    this.ownHandObserver?.observeMove({
+      fromWho: v.fromWho === 1 ? 1 : 0,
+      fromWhere: v.fromWhere,
+      toWho: v.toWho === 1 ? 1 : 0,
+      toWhere: v.toWhere,
+      definitionId: v.entity?.definitionId,
+      reason: reason ?? null,
+      isMulliganWindow: this.pendingMulligan !== null,
+    })
     this.pushInfoFlowItem({
       kind: "move",
       who: v.fromWho === 1 ? 1 : 0,
@@ -1121,7 +1529,7 @@ export class PlanPlayerIO implements PlayerIO {
    */
   private stateSignatureForTrace(method: PlanTraceEntry["method"]): string | undefined {
     const fromView = this.sig()
-    if (method !== "action" || this.stateProvider === undefined) return fromView
+    if (this.turnSolver.enabled || method !== "action" || this.stateProvider === undefined) return fromView
     try {
       const authoritative = this.stateProvider()
       if (!authoritative || authoritative.phase !== "action") return fromView
@@ -1205,12 +1613,28 @@ export class PlanPlayerIO implements PlayerIO {
 
   /** 统一注入 stateSignature 后写入 collector（lean 模式改注 sigHash 指针） */
   private addTrace(entry: Parameters<PlanTraceCollector["add"]>[0]): void {
+    if (this.shadow) {
+      this.shadowRule = entry.matchedRule
+      this.shadowUncertain ||= entry.fallbackPolicy === "exception_default" || entry.fallbackPolicy === "no_valid_action" || !!entry.notes?.some(note => note.includes("exception"))
+      return
+    }
     // 1) 先结算上一决策点的起手换牌证据（换牌事件在"上一条目之后、本条目前"到达）
     this.flushMulliganEvidence()
     // 2) 决策时刻的可见读数（本人骰面 / 手牌 / 己方角色资源；lean 模式同样落 = 判读不依赖
     //    state log 反查）。remainingActions 只对 action 决策点有意义（见 decisionViewOf）。
     const view = this.decisionViewOf(entry.method === "action" ? entry.candidateCount : null)
-    const enriched = { ...(view !== undefined ? { decisionView: view } : {}), ...entry }
+    const chosenCard = entry.chosen?.cardDefId
+    // A probabilistic/failed shadow cannot authorize a veto; record its abstention on the card actually played.
+    if (entry.method === "action" && this.tacticalReading?.decision === "rule_chain" && entry.chosen?.actionCase === "playCard" &&
+        chosenCard !== undefined && guardCardDefId(chosenCard) && !entry.tacticalSolver && !this.tacticalReading.guards?.some(g => g.cardDefId === chosenCard && g.decision !== "block")) {
+      this.tacticalReading.guards = [...this.tacticalReading.guards ?? [], {cardDefId: chosenCard, decision: "abstain", reason: "unsupported-shadow", outcomes: 0}]
+    }
+    const enriched = { ...(view !== undefined ? { decisionView: view } : {}),
+      ...(this.needsEndPhase && this.endPhaseSnapshot && entry.method === "action" ? { endPhaseSnapshot: this.endPhaseSnapshot } : {}),
+      ...(entry.method === "action" && this.tacticalReading ? { tacticalSolver: this.tacticalReading } : {}),
+      ...(entry.method === "action" && this.diceGuardReading?.length ? { diceGuard: this.diceGuardReading } : {}),
+      ...(entry.method === "action" && this.localSearchReading ? { localSearch: this.localSearchReading } : {}),
+      ...entry }
     // 签名来源唯一：action 条目优先权威 RPC 状态（t21），其余沿用 latestState 视图。
     // full 与 lean 必须用**同一个**字符串（lean 只把它换成哈希指针），否则两种模式会
     // 指向不同状态来源（F1-DECISION §3 第 2 条）。
@@ -1342,6 +1766,72 @@ export class PlanPlayerIO implements PlayerIO {
     return this.collector.finalize(result, this.finished?.rounds ?? this.latestState?.roundNumber ?? 0)
   }
 
+  /** 对局结束后取回合边界快照 sidecar（未开启 captureBoundarySnapshots 时恒为 null） */
+  getBoundarySnapshotsFile(): PlanBoundarySnapshotsFile | null {
+    if (!this.captureBoundarySnapshots) return null
+    return {
+      schema: PLAN_BOUNDARY_SNAPSHOTS_SCHEMA,
+      side: this.side,
+      planId: this.plan.planId,
+      ...(this.tracePortfolioId !== undefined ? { portfolioId: this.tracePortfolioId } : {}),
+      ...(this.traceGameVersion !== undefined ? { gameVersion: this.traceGameVersion } : {}),
+      ...(this.traceSeed !== undefined ? { seed: this.traceSeed } : {}),
+      snapshots: this.boundarySnapshots.map((entry) => ({ ...entry })),
+    }
+  }
+
+  /** 只读记录边界暂停点快照（never-throw；不写 intentSlots、不推状态机） */
+  private captureBoundarySnapshot(state: PbViewState, at: PlanBoundarySliceAt): void {
+    const dedupeKey = `${state.roundNumber}:${at}`
+    if (this.capturedBoundaries.has(dedupeKey)) return
+    this.capturedBoundaries.add(dedupeKey)
+    try {
+      const stateSignature = planStateSignature(state)
+      const sigHash = sigHashOf(stateSignature)
+      const runtime = serializeBoundaryRuntimeState({
+        roundFirstMover: this.roundFirstMover,
+        actionsTakenThisTurn: this.actionsTakenThisTurn,
+        gameFlags: this.gameFlags,
+        turnFlags: this.turnFlags,
+        lastActionCase: this.lastActionCase,
+        skillUsedThisTurn: this.skillUsedThisTurn,
+        cardPlayedThisTurn: this.cardPlayedThisTurn,
+        diceSpentThisTurn: this.diceSpentThisTurn,
+        cardPlayedThisGame: this.cardPlayedThisGame,
+        tuningsThisGame: this.tuningsThisGame,
+        oppCardPlayedThisGame: this.oppCardPlayedThisGame,
+        opponentEstimate: this.oppEstimateSnapshot(state),
+        // V3 opt-in：己方手牌轨迹（未开启 ⇒ undefined ⇒ 键省略，旧 sidecar 逐字节不变）
+        ...(this.ownHandObserver !== undefined ? { ownHandObservation: this.ownHandObserver.snapshot() } : {}),
+      })
+      const layers: PlanBoundaryLayerSnapshot[] = this.layerDefs.map((spec) => {
+        const layer = spec.slotKey as PlanExprLayerKey
+        const activePhase = this.selectActivePhase(spec.plan, state)
+        const planIntents = intentsOf(spec.plan)
+        const rawSlot = this.intentSlots.get(spec.slotKey) ?? emptyIntentSlot()
+        const intent = createIntentExprSnapshot({ layer, slot: rawSlot, intents: planIntents })
+        return {
+          layer,
+          planId: spec.plan.planId,
+          planVersion: spec.plan.version === "GamePlanV2" ? "GamePlanV2" : "GamePlanV1",
+          phaseId: activePhase?.phaseId ?? null,
+          ...(intent !== undefined ? { intent } : {}),
+        }
+      })
+      this.boundarySnapshots.push({
+        round: state.roundNumber,
+        at,
+        side: this.side,
+        stateSignature,
+        sigHash,
+        runtime,
+        layers,
+      })
+    } catch {
+      // never-throw：边界采样失败不影响对局决策与确定性
+    }
+  }
+
   /**
    * 路线 A P0：内部对局上下文装配（与 `PolicyPlayerIO.attachGameContext` **同一约定**，
    * `SandboxRunner.runOne` 的 `attachGameContextIfSupported` 会 duck-type 调用本方法）。
@@ -1352,15 +1842,118 @@ export class PlanPlayerIO implements PlayerIO {
    * 纯读通道：不订阅 mutation、不改任何决策状态。
    */
   attachGameContext(context: { data: GameData; stateProvider: () => GameState }): void {
-    this.stateProvider = context.stateProvider
+    if (!this.turnSolver.enabled) this.stateProvider = context.stateProvider
+  }
+
+  /** Fork only player-observable decision memory. Never transfer the live game, seed, or collector. */
+  private forkShadow(): PlanPlayerIO {
+    const copy = new PlanPlayerIO({ side: this.side, plan: this.plan, single: this.single ?? undefined,
+      layered: this.layered, evolutionV3: this.evolutionV3, gameData: this.gameData,
+      opponentDeckCards: this.opponentDeckCards,
+      trace: { side: this.side, planId: this.plan.planId, parentPlanId: null, opponentPolicy: "shadow", gameVersion: this.traceGameVersion },
+    })
+    copy.shadow = true
+    copy.oppEstimateTracker = this.oppEstimateTracker?.copy()
+    copy.latestState = this.latestState
+    copy.turnKey = this.turnKey
+    copy.actionsTakenThisTurn = this.actionsTakenThisTurn
+    copy.roundFirstMover = this.roundFirstMover
+    copy.roundFirstMoverRound = this.roundFirstMoverRound
+    copy.lastActionCase = this.lastActionCase
+    copy.tuningsThisGame = this.tuningsThisGame
+    copy.diceSpentThisTurn = this.diceSpentThisTurn
+    copy.diceSpentResetPending = this.diceSpentResetPending
+    for (const [key, slot] of this.intentSlots) copy.intentSlots.set(key, { ...slot })
+    for (const id of this.gameFlags) copy.gameFlags.add(id)
+    for (const id of this.turnFlags) copy.turnFlags.add(id)
+    for (const id of this.skillUsedThisTurn) copy.skillUsedThisTurn.add(id)
+    for (const id of this.cardPlayedThisTurn) copy.cardPlayedThisTurn.add(id)
+    for (const [id, n] of this.cardPlayedThisGame) copy.cardPlayedThisGame.set(id, n)
+    for (const [id, n] of this.oppCardPlayedThisGame) copy.oppCardPlayedThisGame.set(id, n)
+    return copy
   }
 
   // ── action ─────────────────────────────────────────────────────────────
 
-  private async choosePlanAction(actions: readonly RpcAction[]): Promise<{
+  private async runCardGuardLoop(params: {
+    state: PbViewState
+    actions: readonly RpcAction[]
+    validActions: IndexedAction[]
+    validActionList: RpcAction[]
+    blocked: Set<number>
+    originalShadow: PlanPlayerIO
+    shadowRoot: PlanPlayerIO
+    shadowChoice: () => Promise<{ chosenActionIndex: number; usedDice: PbDiceType[] } | undefined>
+    predicate: (action: RpcAction) => boolean
+    probeFn: typeof diceProbeAfterDetailed
+    teamTerminal: boolean
+    nodesLeft: number
+    spendNode: () => boolean
+    proposal: (candidateIndex: number, rule?: PlanTraceEntry["matchedRule"]) => { candidateIndex?: number; proposedBy?: TacticalGuardTrace["proposedBy"] }
+  }): Promise<{ guards: TacticalGuardTrace[]; validActions: IndexedAction[]; validActionList: RpcAction[] }> {
+    const { state, actions, blocked, originalShadow, shadowRoot, shadowChoice, predicate, probeFn, teamTerminal, spendNode, proposal } = params
+    let { validActions, validActionList, nodesLeft } = params
+    let readUnknownRootPreview = false
+    const rootHasUncertainDraw = state.player[this.side].pileCard.length > 0 && actions.some(a => a.action?.$case === "playCard" && a.action.value.cardDefinitionId === 332004)
+    const guardActions = !rootHasUncertainDraw ? actions : actions.map(a => a.action?.$case !== "playCard" || a.action.value.cardDefinitionId !== 332004 ? a : ({
+      action: a.action, requiredCost: a.requiredCost, autoSelectedDice: a.autoSelectedDice, validity: a.validity, isFast: a.isFast,
+      get preview() { readUnknownRootPreview = true; return [] },
+    }))
+    let before = rootHasUncertainDraw ? originalShadow.forkShadow() : shadowRoot
+    const guards: TacticalGuardTrace[] = []
+    while (validActions.some(({ action }) => predicate(action))) {
+      const choice = before === shadowRoot ? await shadowChoice() : await before.choosePlanAction(guardActions, blocked)
+      if (!choice || before.shadowUncertain || readUnknownRootPreview) break
+      const action = actions[choice.chosenActionIndex]
+      if (!action || action.action?.$case !== "playCard" || !predicate(action)) break
+      const cardDefId = action.action.value.cardDefinitionId
+      const refusals = new Set<string>()
+      const guard = await evaluateCardGuard({ cardDefId,
+        teamTerminal,
+        retainsTurn: action.isFast || state.player[1 - this.side]?.declaredEnd === true,
+        storage: state.player[this.side].support.some(s => s.definitionId === 322008 || s.definitionId === 321011),
+        nodesLeft,
+        probe: async added => {
+          if (!spendNode()) return "unknown"
+          nodesLeft = Math.max(0, nodesLeft - 1)
+          let readUncertainPreview = false
+          const result = await probeFn(state, this.side, actions, action, added, this.gameData, this.traceGameVersion ?? undefined, {
+            onUncertainRead: () => { readUncertainPreview = true },
+          })
+          if (!result.ok) { refusals.add(result.refusal); return "unknown" }
+          const probe = result.surface
+          const branch = before.forkShadow()
+          branch.latestState = probe.state
+          const next = await branch.choosePlanAction(probe.actions)
+          if (branch.shadowUncertain) return "unknown"
+          const selected = probe.actions[next.chosenActionIndex]
+          if (readUncertainPreview || (selected?.action?.$case === "playCard" && selected.action.value.cardDefinitionId === 332004 && probe.state.player[this.side].pileCard.length > 0)) {
+            refusals.add("hidden-zone-preview"); return "unknown"
+          }
+          if (!selected || selected.validity !== ActionValidity.VALID) return "unknown"
+          if (selected.action?.$case === "declareEnd") return "stop"
+          return spendsGeneratedDie(selected, next.usedDice, probe.priorDice) ? "spend" : "unknown"
+        },
+      })
+      guards.push({ ...guard, ...(refusals.size ? { probeRefusals: [...refusals].sort() } : {}), ...proposal(choice.chosenActionIndex, before.shadowRule) })
+      if (guard.decision !== "block") break
+      const ignored = choice.chosenActionIndex
+      validActions = validActions.filter(item => item.index !== ignored)
+      validActionList = validActions.map(item => item.action)
+      blocked.add(ignored)
+      if (!validActions.some(({ action: a }) => predicate(a))) break
+      before = originalShadow.forkShadow()
+    }
+    return { guards, validActions, validActionList }
+  }
+
+  private async choosePlanAction(actions: readonly RpcAction[], blocked: Set<number> = new Set()): Promise<{
     chosenActionIndex: number
     usedDice: PbDiceType[]
   }> {
+    this.tacticalReading = undefined
+    this.diceGuardReading = undefined
+    this.localSearchReading = undefined
     const allActions: IndexedAction[] = actions.map((action, index) => ({ action, index }))
     const rawValidActions = allActions.filter(({ action }) => action.validity === ActionValidity.VALID)
     // L1-9：执行期**骰预算硬闸**（`GamePlanV1.budget.perTurn[]`，判定与过滤的唯一实现在
@@ -1368,11 +1961,11 @@ export class PlanPlayerIO implements PlayerIO {
     // 引用）且 `traceFields` 缺省** ⇒ 下面的一切（匹配 / 分类 / 搜索 / 规划器 / 兜底 /
     // trace 形状）逐字节不变。
     const budgetGate = this.diceBudgetGateOf(rawValidActions)
-    const validActions = budgetGate.pool
+    let validActions = blocked.size ? budgetGate.pool.filter(item => !blocked.has(item.index)) : budgetGate.pool
     // thenMiss 二分用的裸候选列表（每次决策只摊平一次，分类函数纯读）。
     // L1-9：基准 = **预算过滤后**的候选面（被闸滤掉的耗骰候选在这一拍对树而言就是"不存在"
     // ⇒ 归入 availability 良性桶，而不是 constraint 死规则桶）。
-    const validActionList: RpcAction[] = validActions.map(({ action }) => action)
+    let validActionList: RpcAction[] = validActions.map(({ action }) => action)
     // P1-5（2026-09-20）：**全量**裸候选（含 validity ≠ VALID 的假候选）——disabled 类
     // 判据（同 actionCase 候选全 DISABLED = 被控）只能从这里读，validActions 已把
     // DISABLED 过滤掉。同一次决策只摊平一次，分类函数纯读。**预算闸不参与本列表**
@@ -1408,6 +2001,11 @@ export class PlanPlayerIO implements PlayerIO {
     let intentBundle: IntentStepBundle | null = null
     try {
       const state = this.requireState()
+      if (this.needsEndPhase) {
+        try {
+          this.endPhaseSnapshot = await cachedEndPhaseSnapshot(state, this.side, this.gameData, { openClone: input => openTrustedEndPhaseClone({ ...input, ...(this.traceGameVersion ? { gameVersion: this.traceGameVersion } : {}) }) }, this.traceGameVersion)
+        } catch { this.endPhaseSnapshot = { status: "unknown", reason: "projection-error" } }
+      }
       // 1-based（含本次决策）；仅在动作真正被消费时提交计数，
       // 避免异常路径计数泄漏导致后续规则看到偏大值
       const actionsSoFar = this.actionsTakenThisTurn + 1
@@ -1440,7 +2038,171 @@ export class PlanPlayerIO implements PlayerIO {
 
       // A) 判定 → B) 边 → C) 多入口恢复（各层独立；stepIntent 是唯一构造点，
       // 与 plan-replay 静态回放同一实现）。任何异常 ⇒ 全部层指针置 null + note。
+      // A solver-free copy starts before stepIntent, so the root is advanced exactly once in each branch.
+      const wantsShadow = !layers.some(layer => layer.plan.chance !== undefined) && (
+        (this.turnSolver.enabled && (rawValidActions.some(({ action }) => isGuardedPlay(action)) || layers.some(layer => intentsOf(layer.plan)?.some(node => node.allowEarlyEndForInitiative)))) ||
+        (this.relaxedDiceGuard && !this.turnSolver.enabled && rawValidActions.some(({ action }) => isImmediateDiceProducerPlay(action)))
+      )
+      const originalShadow = wantsShadow ? this.forkShadow() : null
+      const shadowRoot = originalShadow?.forkShadow() ?? null
       intentBundle = this.runIntentStep(layers, layerCtxs)
+      // Apply the same hard exclusions to rule, script, search and fallback candidates.
+      const hand = this.hasHandPolicy ? resolveHandPolicy(layers.map((layer, i) => ({
+        global: layer.plan.handPolicy, ctx: layerCtxs[i],
+        active: intentsOf(layer.plan)?.find(node => node.id === intentBundle?.refs[i]?.intent?.id)?.handPolicy,
+      })), matchCtx) : null
+      if (hand) {
+        validActions = validActions.filter(({ action }) => hand.allows(action))
+        validActionList = validActions.map(({ action }) => action)
+      }
+
+      const commitTactical = (choice: IndexedAction, trace: TacticalSolverTrace, layerIndex: number) => {
+        const usedDice = [...choice.action.autoSelectedDice] as PbDiceType[]
+        this.actionsTakenThisTurn = actionsSoFar
+        this.noteIntentActionConsumed()
+        const { diceSpent, diceSpentReset } = this.recordChosenAction(choice.action, usedDice)
+        this.addTrace({ round: state.roundNumber, turn: state.currentTurn, method,
+          phaseId: layerPhaseIds[layerIndex] ?? null, candidateCount: validActions.length,
+          matchedRule: null, fallbackUsed: false, tacticalSolver: trace,
+          chosen: { ...summarizeAction(choice.action, matchCtx), diceSpent, ...(diceSpentReset ? { diceSpentReset: true as const } : {}) },
+          ...this.intentFieldsOf(intentBundle!, layerIndex), ...budgetGate.traceFields,
+          threat: this.threatSnapshot(), ...this.oppEstimateTraceFields(),
+        })
+        return { chosenActionIndex: choice.index, usedDice }
+      }
+      const budget = this.turnSolver.enabled ? tacticalBudgetOf(this.turnSolver) : undefined
+      const proposal = (candidateIndex: number, rule?: PlanTraceEntry["matchedRule"]) => ({ candidateIndex, ...(rule ? { proposedBy: {
+        scope: rule.scope, priority: rule.priority, ...(rule.layer ? { layer: rule.layer } : {}),
+        ...(rule.layerLabel ? { layerLabel: rule.layerLabel } : {}), ...(rule.intentId ? { intentId: rule.intentId } : {}),
+      } } : {}) })
+      const prior = this.pendingProof
+      this.pendingProof = undefined // No lock survives a real RPC without a fresh proof.
+      let nativeShadow: Awaited<ReturnType<PlanPlayerIO["choosePlanAction"]>> | undefined
+      const shadowChoice = async () => shadowRoot ? (nativeShadow ??= await shadowRoot.choosePlanAction(actions)) : undefined
+      if (budget) {
+        const reading: TacticalSolverTrace = { version: this.turnSolver.version, decision: "rule_chain", ...(prior ? { revalidation: "released" } : {}) }
+        this.tacticalReading = reading
+        const opp = state.player[1 - this.side]
+        const target = prior?.round === state.roundNumber && opp?.character.some(c => c.id === prior.target && !c.defeated) ? prior.target : undefined
+        try {
+          const eligible = validActions.some(({ action }) => action.action?.$case !== "declareEnd") || opp?.declaredEnd === true
+          if (eligible) {
+            const proofInput = { view: state, side: this.side, data: this.gameData, ...(this.traceGameVersion ? { gameVersion: this.traceGameVersion } : {}) }
+            const requested = shadowRoot && validActions.some(({ action }) => action.action?.$case === "playCard" && action.action.value.cardDefinitionId === 331802) ? await shadowChoice() : undefined
+            const proposed = requested && actions[requested.chosenActionIndex]?.action
+            const delayed = !shadowRoot?.shadowUncertain && proposed?.$case === "playCard" && proposed.value.cardDefinitionId === 331802
+            const continuations = target !== undefined ? prior?.continuations : undefined
+            const direct = previewLethal({ ...proofInput, candidates: validActions, budget, targetId: target })
+            if (direct && (!continuations || continuations.some(seq => seq.length === 1 && sameProofAction(seq[0], direct.trace.steps[0]))) &&
+              !(direct.trace.targetKind !== "team" && (delayed || (continuations && prior?.targetKind === "team")))) {
+              reading.proof = direct.trace
+              if (continuations) reading.revalidation = "confirmed"
+              if (delayed && requested && direct.trace.targetKind === "team") {
+                const guard = await evaluateCardGuard({ cardDefId: 331802, teamTerminal: true, retainsTurn: true, storage: false, nodesLeft: budget.remaining, probe: async () => "unknown" })
+                reading.guards = [{ ...guard, ...proposal(requested.chosenActionIndex, shadowRoot?.shadowRule) }]
+              }
+              return commitTactical(direct.choice, { ...reading, decision: "lethal" }, this.pickIntentLayer(intentBundle))
+            }
+            const opened = await openCandidateActionClone({ ...proofInput, actions })
+            if (opened.ok && (opened.certification.full || opened.certification.candidateChains)) {
+              const verifiedSlate = await ownSlateOf(opened.clone)
+              // Only roots with one current legal RPC match can be committed. On a later RPC
+              // try the surviving prior suffix(es), never use stale indices or unlock-and-tune a required card.
+              const roots = (verifiedSlate?.actions ?? []).filter(ref => validActions.filter(({ action }) => proofRpcMatch(action, ref)).length === 1)
+              const lockedInstances = new Set(target !== undefined ? prior?.locked.map(card => card.cardId) : [])
+              const allowed = continuations ? roots.filter(ref => continuations.some(seq => seq[0] && sameProofAction(seq[0], ref)) &&
+                !(ref.type === "elementalTuning" && ref.cardId !== null && lockedInstances.has(ref.cardId))) : roots
+              const targetKind = continuations && prior ? prior.targetKind : delayed ? "team" : "character"
+              const canSettle = opened.certification.full && state.player.every(p => p.pileCard?.length === 0) && opp?.handCard?.length === 0
+              const request = { clone: opened.clone, certification: opened.certification, budget, targetId: target, actions: allowed, restrictFutureHandActions: this.hasHandPolicy,
+                ...(canSettle ? { endPhase: { settle: (branch: Parameters<typeof settleCertifiedCloneEndPhase>[0]) => settleCertifiedCloneEndPhase(branch, this.traceGameVersion ?? undefined) } } : {}) }
+              let proof = await computeTacticalLethalDetailed({ ...request, targetKind })
+              // An unproved team kill cannot veto the delayed payoff, but a different, certified character kill still takes priority.
+              if (proof.status !== "proven" && delayed && !continuations && budget.remaining > 0 && opp?.character.filter(c => !c.defeated).length > 1) {
+                proof = await computeTacticalLethalDetailed({ ...request, targetKind: "character" })
+              }
+              reading.proof = proof.trace
+              if (proof.status === "proven") {
+                const proofLocks = resolveHandPolicy([], matchCtx, proof.lockedCards.map(card => card.cardId))
+                const live = validActions.filter(({ action }) => proofRpcMatch(action, proof.firstAction) && proofLocks.allows(action))
+                if (live.length === 1) {
+                  const paths = proofPaths(proof.steps, proof.branches)
+                  const suffixes = paths.map(path => path.slice(1))
+                  if (continuations && target === proof.targetInstanceId && paths.every(path => continuations.some(seq => seq.length === path.length && seq.every((step, i) => sameProofAction(step, path[i]))))) reading.revalidation = "confirmed"
+                  // If the opponent has choices, the suffix is conditional. Re-prove rather than blindly replaying it.
+                  if (proof.steps.length > 1 || proof.boundary === "all_responses_covered") {
+                    this.pendingProof = { target: proof.targetInstanceId, targetKind: proof.targetKind, round: state.roundNumber, locked: proof.lockedCards,
+                      continuations: suffixes.filter(seq => seq.length > 0) }
+                  }
+                  if (delayed && (proof.targetKind === "team" || opp?.character.filter(c => !c.defeated).length === 1) && live[0].index !== requested?.chosenActionIndex) {
+                    const guard = await evaluateCardGuard({ cardDefId: 331802, teamTerminal: true, retainsTurn: true, storage: false, nodesLeft: budget.remaining, probe: async () => "unknown" })
+                    reading.guards = [{ ...guard, ...proposal(requested!.chosenActionIndex, shadowRoot?.shadowRule) }]
+                  }
+                  return commitTactical(live[0], { ...reading, decision: "lethal" }, this.pickIntentLayer(intentBundle))
+                }
+                reading.proofStatus = "rpc-mismatch"
+              } else if (opened.certification.full && delayed && verifiedSlate && (opp?.declaredEnd || opened.certification.opponentOptions === "complete") && budget.remaining > 0) {
+                // A universal loss must cover the original legal slate, including moves the plan forbids.
+                // Different legal payments could lead to different futures. Require one interchangeable face and no generator card.
+                const ownActionsComplete = new Set(state.player[this.side].dice).size <= 1 &&
+                  state.player[this.side].handCard.every(c => c.definitionId === 331802) &&
+                  verifiedSlate.actions.length === rawValidActions.length && rawValidActions.every(({ action }) =>
+                    verifiedSlate.actions.filter(ref => proofRpcMatch(action, ref)).length === 1) &&
+                  verifiedSlate.actions.every(ref => rawValidActions.filter(({ action }) => proofRpcMatch(action, ref)).length === 1)
+                if (ownActionsComplete) reading.forcedLoss = (await computeForcedLoss({clone: opened.clone, budget, actions: verifiedSlate.actions,
+                  certification: {ownActionsComplete, opponentOptionsComplete: opened.certification.opponentOptions === "complete"}, endPhase: request.endPhase})).trace
+              }
+            } else {
+              reading.proofStatus = "uncertified-view"
+              reading.proofBlockers = opened.ok ? opened.certification.blockers : [opened.reason]
+            }
+          } else reading.proofStatus = "no-eligible-action"
+        } catch { reading.proofStatus = "engine-error" }
+      }
+      if (this.turnSolver.enabled && shadowRoot && state.player[1 - this.side]?.declaredEnd === false) {
+        const owner = intentBundle.refs.findIndex((ref, i) => ref?.intentVerdict?.verdict === "success" &&
+          intentsOf(layers[i].plan)?.some(node => node.id === ref.intentVerdict!.id && node.allowEarlyEndForInitiative === true))
+        const end = validActions.find(({ action }) => action.action?.$case === "declareEnd")
+        // Certify only unproductive tuning or explicitly nullified events. A switch, heal,
+        // attack, playable card or unknown public effect is not certified filler.
+        if (owner !== -1 && end && rawValidActions.every(({ action }) => action.action?.$case === "declareEnd" || action.action?.$case === "elementalTuning" || isEffectlessCandidate(action))) {
+          const tree = await shadowChoice()
+          if (tree && !shadowRoot.shadowUncertain && tree.chosenActionIndex !== end.index && shadowRoot.shadowRule?.scope !== "script") {
+            const selected = actions[tree.chosenActionIndex]
+            // A tuning may unlock a formerly unaffordable survival action or burst. Never preempt it on that slate.
+            if (isEffectlessCandidate(selected) || (selected.action?.$case === "elementalTuning" && !actions.some(a => a.validity === ActionValidity.NO_DICE))) {
+              return commitTactical(end, { ...this.tacticalReading, version: this.turnSolver.version, decision: "initiative", initiative: {
+                intentId: intentBundle.refs[owner]!.intentVerdict!.id, layer: layers[owner].slotKey || "general",
+              } }, owner)
+            }
+          }
+        }
+      }
+
+      if (this.turnSolver.enabled && shadowRoot && validActions.some(({ action }) => isGuardedPlay(action))) {
+        const guardBudget = budget!
+        if (guardBudget.nodesSpent === 0) guardBudget.spendNode()
+        const guarded = await this.runCardGuardLoop({
+          state, actions, validActions, validActionList, blocked, originalShadow: originalShadow!, shadowRoot, shadowChoice,
+          predicate: isGuardedPlay, probeFn: diceProbeAfterDetailed,
+          teamTerminal: this.tacticalReading?.forcedLoss?.status === "proven",
+          nodesLeft: guardBudget.remaining, spendNode: () => guardBudget.spendNode(), proposal,
+        })
+        validActions = guarded.validActions
+        validActionList = guarded.validActionList
+        if (guarded.guards.length) this.tacticalReading = { ...this.tacticalReading, version: this.turnSolver.version, decision: "rule_chain", guards: guarded.guards, nodesSpent: guardBudget.nodesSpent }
+      } else if (shadowRoot && this.relaxedDiceGuard && !this.turnSolver.enabled && validActions.some(({ action }) => isImmediateDiceProducerPlay(action))) {
+        let relaxedNodesLeft = 64
+        const guarded = await this.runCardGuardLoop({
+          state, actions, validActions, validActionList, blocked, originalShadow: originalShadow!, shadowRoot, shadowChoice,
+          predicate: isImmediateDiceProducerPlay, probeFn: diceProbeAfterRelaxed,
+          teamTerminal: false, nodesLeft: relaxedNodesLeft,
+          spendNode: () => { if (relaxedNodesLeft <= 0) return false; relaxedNodesLeft--; return true }, proposal,
+        })
+        validActions = guarded.validActions
+        validActionList = guarded.validActionList
+        if (guarded.guards.length) this.diceGuardReading = guarded.guards
+      }
 
       const specs: ChainLayerSpec[] = layers.map((spec, i) => {
         const local = intentBundle!.localRules[i]
@@ -1460,9 +2222,12 @@ export class PlanPlayerIO implements PlayerIO {
         }
       })
       // 组合链构造 + 规则→所属层 ctx 绑定（fallback/未命中条目的 phaseId = 首层 ctx 的 phaseId，现状口径）
+      // WP1：evolutionV3 时 Single 无锚点 floor 规则改排到 General head 之后（跨层防截胡）
       const effectivePhaseId = layerCtxs[0]?.phaseId ?? null
-      const ordered: Array<{ rule: ScopedRule; ctx: PlanFieldContext; layerIndex: number }> = combinedChain(specs)
-        .map(({ rule, layerIndex }) => ({ rule, ctx: layerCtxs[layerIndex], layerIndex }))
+      const ordered: Array<{ rule: ScopedRule; ctx: PlanFieldContext; layerIndex: number; intentOwner?: { layer: RuleLayer; layerLabel?: string } }> = combinedChain(specs, { evolutionV3: this.evolutionV3 })
+        // 逐项展开 item（不要重造对象）：`intentOwner` 是 V3 拼分层意图键的依据，丢掉它
+        // 会让归因键退回无前缀形态（trace/verdict 与 collectRuleKeys 不一致）。
+        .map((item) => ({ ...item, ctx: layerCtxs[item.layerIndex] }))
 
       const thenMiss: string[] = []
       // thenMiss 四分（2026-09-11 二分 / 2026-09-13 扩 preview-filtered / 2026-09-20 P1-5
@@ -1492,14 +2257,24 @@ export class PlanPlayerIO implements PlayerIO {
       // `diceBudgetGateOf` 的口径（未声明 `budget` / 无配额命中 / 打满但无可滤候选 ⇒ 与入参
       // 同一数组引用）⇒ 无闸的计划恒 false，本读数零额外开销、且不可能凭空产生。
       const budgetFilteredPool = budgetGate.pool !== rawValidActions
-      for (const { rule, ctx, layerIndex } of ordered) {
+      for (const orderedItem of ordered) {
+        const { rule, ctx, layerIndex } = orderedItem
+        // WP1：归因层标注（V3 下意图局部规则取其归属层，键因此带层前缀）——单一来源
+        // = rule-chain.ts 的 attributionOfOrdered（与 plan-replay 同源，不各推一份）
+        const attribution = attributionOfOrdered(orderedItem)
         // 中止后本决策点不再尝试该层的后续脚本步（同拍序列语义：abort 立即对后续脚本步生效）
         if (rule.scope === "script" && scriptDead[layerIndex] === true) continue
         if (!evaluateWhenAll(rule.when, ctx)) continue
         const matches = validActions.filter(({ action }) =>
           candidateMatchesSpec(rule.then, action, matchCtx, this.skillTypeIndex))
         if (matches.length === 0) {
-          const key = ruleKeyOf(rule)
+          // A proven tactical veto is not a missed rule condition, and does not consume/abort a script step.
+          if (blocked.size && [...blocked].some(i => candidateMatchesSpec(rule.then, actions[i], matchCtx, this.skillTypeIndex))) {
+            // Keep the persistent script cursor at this step; do not jump ahead to later steps this beat.
+            if (rule.scope === "script") scriptDead[layerIndex] = true
+            continue
+          }
+          const key = ruleKeyOf(rule, attribution)
           thenMiss.push(key)
           const kind = classifyThenMissKind(rule.then, validActionList, this.skillTypeIndex, matchCtx, allActionList)
           const subset = thenMissSubsetOf(kind)
@@ -1548,7 +2323,7 @@ export class PlanPlayerIO implements PlayerIO {
         }
         const best = matches
           .map((m) => ({ m, score: candidateTieBreakScore(rule.then, m.action, matchCtx) }))
-          .sort((a, b) => b.score - a.score || a.m.index - b.m.index)[0].m
+          .sort((a, b) => (hand?.compare(a.m.action, b.m.action) ?? 0) || b.score - a.score || a.m.index - b.m.index)[0].m
         // 剩余回合资源规划器（spend-planner P2）：**先于**门控搜索（§5.1 优先级）。
         // 规划器只在"树选了零值收尾动作（declareEnd / elementalTuning）而本拍另有**正值可付**
         // 动作"的窄集上接管（目标函数能证明树的选择劣），接管时**不跑搜索**——有证明的改写
@@ -1569,12 +2344,22 @@ export class PlanPlayerIO implements PlayerIO {
             method, round: state.roundNumber, validActions, matchCtx, treeFallback: false,
           })
           : { override: null }
+        const localSearchOverride = spend.override === null && gated.override === null
+          ? await this.applyLocalSearchIfTriggered({
+            fieldCtx: ctx,
+            validActions,
+            baseline: best,
+            isFallback: false,
+          })
+          : null
         const spendAbstain = this.spendAbstainNote(spend, gated)
         const chosenAction = spend.override !== null
           ? spend.override.action
           : gated.override !== null
             ? (validActions.find(({ index }) => index === gated.override!.index)?.action ?? best.action)
-            : best.action
+            : localSearchOverride !== null
+              ? localSearchOverride.action
+              : best.action
         // L1-9：本拍**回给引擎的骰子**（= 引擎随后逐枚扣减的那一份，三个改写路径各自的
         // 取数与原 return 表达式逐字相同，这里只是提前算一次）。用途 = `recordChosenAction`
         // 的 `diceSpentThisTurn` 累计（口径 = 净支出，见 `netDiceSpendOf`）。
@@ -1582,7 +2367,9 @@ export class PlanPlayerIO implements PlayerIO {
           ? (spend.override.action.autoSelectedDice as PbDiceType[])
           : gated.override !== null
             ? gated.override.usedDice
-            : (best.action.autoSelectedDice as PbDiceType[])
+            : localSearchOverride !== null
+              ? (localSearchOverride.action.autoSelectedDice as PbDiceType[])
+              : (best.action.autoSelectedDice as PbDiceType[])
         // E) 动作后簿记（§4.2）：与 actionsTakenThisTurn 同址提交——只有动作真正被
         // 消费才推进 per-entry 计数；`no_valid_action` 早退不经过这里（不计数）。
         this.actionsTakenThisTurn = actionsSoFar
@@ -1614,7 +2401,7 @@ export class PlanPlayerIO implements PlayerIO {
         // 路线 A P0：搜索改写了动作 ⇒ 该规则**没有真正执行**，故不置位（避免"旗标置了但动作没做"）。
         // spend-planner P2：规划器改写同理——`sets` / `setsTurn` **只在动作真的被执行时置位**
         // （§6 末条），两条改写路径共用同一判据。
-        const flagsSet = spend.override === null && gated.override === null
+        const flagsSet = spend.override === null && gated.override === null && localSearchOverride === null
           ? this.applyRuleFlags(rule)
           : undefined
         const intentFields = this.intentFieldsOf(intentBundle, layerIndex)
@@ -1637,9 +2424,12 @@ export class PlanPlayerIO implements PlayerIO {
             scope: rule.scope,
             priority: rule.priority,
             reason: rule.reason,
-            ...(rule.layer !== undefined ? { layer: rule.layer } : {}),
-            ...(rule.layerLabel !== undefined ? { layerLabel: rule.layerLabel } : {}),
-            // intent 局部规则（§4.4）：layer = "intent" + intentId ⇒ 键 `intent:<id>:global:<p>`
+            // WP1：V3 下意图局部规则记录**归属层**（general / single:<label>）⇒ 下游
+            // 全部经 formatRuleKey 的消费侧自动拼出分层意图键；缺省逐字节等于旧实现。
+            ...(attribution.layer !== undefined ? { layer: attribution.layer } : {}),
+            ...(attribution.layerLabel !== undefined ? { layerLabel: attribution.layerLabel } : {}),
+            // intent 局部规则（§4.4）：V3 下 layer = 归属层 + intentId ⇒ 键
+            // `general:intent:<id>:global:<p>`；旧口径 layer = "intent" ⇒ `intent:<id>:global:<p>`
             ...(rule.intentId !== undefined ? { intentId: rule.intentId } : {}),
             // 方案 B P1：脚本步 ⇒ 同键面上的步序（键 = `intent:<id>:script:<k>`）
             ...(rule.scope === "script" && rule.scriptStep !== undefined ? { scriptStep: rule.scriptStep } : {}),
@@ -1691,7 +2481,7 @@ export class PlanPlayerIO implements PlayerIO {
         })
         // B7-a ①：把本条目的规则键回填进**同一条** chance trace（与 trace `perRuleHits`
         // 同一个拼键口径，因此两处读数可对账）。
-        this.noteChanceFinalRuleKey(ruleKeyOf(rule))
+        this.noteChanceFinalRuleKey(ruleKeyOf(rule, attribution))
         // L1-9：返回的 `usedDice` 与簿记用的是**同一个变量**（口径单一来源，两个路径
         // 不可能分叉）。
         // B7-a：chance 接管用上面**同一次**求值（chanceIndex 已在 push 之前算好）。
@@ -1699,7 +2489,9 @@ export class PlanPlayerIO implements PlayerIO {
           ? { chosenActionIndex: spend.override.index, usedDice }
           : gated.override !== null
             ? { chosenActionIndex: gated.override.index, usedDice }
-            : { chosenActionIndex: chanceIndex ?? best.index, usedDice }
+            : localSearchOverride !== null
+              ? { chosenActionIndex: localSearchOverride.index, usedDice }
+              : { chosenActionIndex: chanceIndex ?? best.index, usedDice }
       }
 
       this.actionsTakenThisTurn = actionsSoFar
@@ -1712,6 +2504,14 @@ export class PlanPlayerIO implements PlayerIO {
       // fallbackPolicy 归因），再喂门；接管时只改 `chosen` 与返回下标，`fallbackUsed` /
       // `fallbackPolicy` 仍写树的结果。
       const nativeFallback = this.nativeFallbackSelection(allActions, validActions)
+      if (hand && nativeFallback.selected.action.action?.$case === "elementalTuning") {
+        // Preserve the baseline's chosen action family; rank only its legal discard alternatives.
+        const original = nativeFallback.selected
+        for (const item of validActions) {
+          if (item.action.action?.$case === "elementalTuning" && hand.compare(item.action, nativeFallback.selected.action) < 0) nativeFallback.selected = item
+        }
+        if (!nativeFallback.pool.includes(nativeFallback.selected)) nativeFallback.selected = original
+      }
       const spendFallback = this.runSpendPlanner({
         method,
         state,
@@ -1729,6 +2529,14 @@ export class PlanPlayerIO implements PlayerIO {
           method, round: state.roundNumber, validActions, matchCtx, treeFallback: true,
         })
         : { override: null }
+      const localSearchFallbackOverride = spendFallback.override === null && gatedFallback.override === null
+        ? await this.applyLocalSearchIfTriggered({
+          fieldCtx: this.fieldContext(state, effectivePhaseId),
+          validActions,
+          baseline: nativeFallback.selected,
+          isFallback: true,
+        })
+        : null
       const spendAbstainFallback = this.spendAbstainNote(spendFallback, gatedFallback)
       // 方案 B P1：全链未命中 ⇒ 既有兜底；脚本事件落条目级 `script` 键 + notes（§4.4）
       const fallbackLayer = this.pickIntentLayer(intentBundle)
@@ -1757,6 +2565,7 @@ export class PlanPlayerIO implements PlayerIO {
         gatedFallback.override,
         spendFallback,
         nativeFallback,
+        localSearchFallbackOverride,
       )
     } catch (e) {
       return this.applyActionFallback(method, allActions, validActions, null, [
@@ -1835,7 +2644,7 @@ export class PlanPlayerIO implements PlayerIO {
       this.pendingChance = null
       if (ctx !== undefined) this.fillActualChanceBranch(pending, ctx)
     }
-    const chance = (this.plan as { chance?: unknown }).chance
+    const chance = ((this.single?.mode === "independent" ? this.single.plan : this.plan) as { chance?: unknown }).chance
     if (chance === undefined || chance === null) return null
     if (ctx === undefined) return null
     const node = chance as ChanceNodeV1
@@ -2038,6 +2847,7 @@ export class PlanPlayerIO implements PlayerIO {
      * （旧行为逐字节不变）。
      */
     nativeChoice?: { selected: IndexedAction; pool: IndexedAction[] },
+    localSearchOverride: LocalSearchActionCandidate | null = null,
   ): { chosenActionIndex: number; usedDice: PbDiceType[] } {
     const policy = this.fallbackPlan().fallback.policy
     // c4（2026-09-19 P1）：无效化避让——第二腿排序与 validActions[0] 兜底只看"可用池"，
@@ -2058,7 +2868,9 @@ export class PlanPlayerIO implements PlayerIO {
         ? (fallbackPool.find(({ index }) => index === searchOverride.index)?.action
           ?? validActions.find(({ index }) => index === searchOverride.index)?.action
           ?? selected.action)
-        : selected.action
+        : localSearchOverride !== null
+          ? localSearchOverride.action
+          : selected.action
     // F2：fallback 选中的动作同样是"本侧本回合已执行的动作"——记录身份（但不置 flag）。
     // L1-9：同时推进本回合已花骰数——`usedDice` 与下面返回的是**同一个变量**（口径单一
     // 来源；三个改写路径的取数与原 return 表达式逐字相同，这里只是提前算一次）。
@@ -2066,7 +2878,9 @@ export class PlanPlayerIO implements PlayerIO {
       ? (spendPick.action.autoSelectedDice as PbDiceType[])
       : searchOverride !== null
         ? searchOverride.usedDice
-        : (selected.action.autoSelectedDice as PbDiceType[])
+        : localSearchOverride !== null
+          ? (localSearchOverride.action.autoSelectedDice as PbDiceType[])
+          : (selected.action.autoSelectedDice as PbDiceType[])
     // 兜底路径的净支出 / 窗口归零标记（返回值）——透传进本条目 `chosen`（与计数器同源）
     const { diceSpent, diceSpentReset } = this.recordChosenAction(takenAction, usedDice)
 
@@ -2119,9 +2933,47 @@ export class PlanPlayerIO implements PlayerIO {
     if (spendPick !== null) {
       return { chosenActionIndex: spendPick.index, usedDice }
     }
-    return searchOverride !== null
-      ? { chosenActionIndex: searchOverride.index, usedDice }
+    if (searchOverride !== null) {
+      return { chosenActionIndex: searchOverride.index, usedDice }
+    }
+    return localSearchOverride !== null
+      ? { chosenActionIndex: localSearchOverride.index, usedDice }
       : { chosenActionIndex: chanceIndex ?? selected.index, usedDice }
+  }
+
+  private resolveLocalSearchConfig(): LocalSearchV1 | undefined {
+    for (const layer of this.layerDefs) {
+      if (layer.plan.localSearch !== undefined) return layer.plan.localSearch
+    }
+    return undefined
+  }
+
+  private async applyLocalSearchIfTriggered(input: {
+    fieldCtx: PlanFieldContext
+    validActions: readonly IndexedAction[]
+    baseline: IndexedAction
+    isFallback: boolean
+  }): Promise<LocalSearchActionCandidate | null> {
+    const config = this.resolveLocalSearchConfig()
+    if (!config?.enabled || this.shadow || this.turnSolver.enabled || !this.latestState) return null
+    const cap = config.maxSearchesPerGame ?? DEFAULT_LOCAL_SEARCH_PER_GAME
+    if (this.localSearchesUsed >= cap) return null
+    const candidates: LocalSearchActionCandidate[] = input.validActions.map((a) => ({ index: a.index, action: a.action }))
+    const baselineCandidate: LocalSearchActionCandidate = { index: input.baseline.index, action: input.baseline.action }
+    const outcome = await runLocalSearch({
+      config,
+      view: this.latestState,
+      side: this.side,
+      data: this.gameData,
+      ...(this.traceGameVersion !== undefined ? { gameVersion: this.traceGameVersion } : {}),
+      fieldCtx: input.fieldCtx,
+      isFallback: input.isFallback,
+      validActions: candidates,
+      baseline: baselineCandidate,
+    })
+    if (outcome.trace.ran) this.localSearchesUsed++
+    this.localSearchReading = outcome.trace
+    return outcome.override
   }
 
   /**
@@ -2178,11 +3030,28 @@ export class PlanPlayerIO implements PlayerIO {
 
   private chooseActiveCharacter(candidateIds: readonly number[]): number {
     const method = "chooseActive" as const
+    const view = this.latestState
+    // Core calls chooseActive only at setup or when replacing a defeated active (including end phase).
+    const replacing = !!view && view.roundNumber > 0 && this.layerDefs.some(layer => layer.plan.onDefeatChooseActive !== undefined)
     try {
       const state = this.latestState
       if (state && candidateIds.length > 1) {
         const ctx = this.fieldContext(state)
         const self = state.player[this.side]
+        if (replacing) for (const layer of this.layerDefs) {
+          for (const [ruleIndex, rule] of (layer.plan.onDefeatChooseActive ?? []).entries()) {
+            if (!evaluateWhenAll(rule.when, ctx)) continue
+            const target = self?.character.find(c => !c.defeated && c.definitionId === rule.targetDefId && candidateIds.includes(c.id))
+            if (!target) continue
+            this.addTrace({
+              round: state.roundNumber, turn: state.currentTurn, method, phaseId: null, candidateCount: candidateIds.length,
+              matchedRule: null, fallbackUsed: false,
+              defeatReplacement: { source: "onDefeatChooseActive", ruleIndex, ...this.openingLayerTag(layer) },
+              chosen: { actionCase: "switchActive", targetDefId: target.definitionId },
+            })
+            return target.id
+          }
+        }
         for (const layer of this.layerDefs) {
           for (const rule of layer.plan.opening?.chooseActive ?? []) {
             if (!evaluateWhenAll(rule.when, ctx)) continue
@@ -2195,6 +3064,7 @@ export class PlanPlayerIO implements PlayerIO {
                 phaseId: null, candidateCount: candidateIds.length,
                 matchedRule: { scope: "opening", priority: 0, reason: rule.reason, ...this.openingLayerTag(layer) },
                 fallbackUsed: false,
+                ...(replacing ? { defeatReplacement: { source: "legacy_opening" as const } } : {}),
                 chosen: { actionCase: "switchActive", targetDefId: target.definitionId },
               })
               return target.id
@@ -2234,6 +3104,7 @@ export class PlanPlayerIO implements PlayerIO {
       matchedRule: null,
       fallbackUsed: !noDecisionSpace,
       fallbackPolicy: noDecisionSpace ? undefined : "first_candidate",
+      ...(replacing ? { defeatReplacement: { source: "first_candidate" as const } } : {}),
       ...(candidateDefIds !== undefined && candidateDefIds.length > 0 ? { candidateDefIds } : {}),
       ...(chosenNullReason !== undefined ? { chosenNullReason } : {}),
       chosen: chosenDefId !== undefined ? { actionCase: "switchActive", targetDefId: chosenDefId } : null,
@@ -2371,22 +3242,19 @@ export class PlanPlayerIO implements PlayerIO {
       const dice = (state?.player[this.side]?.dice ?? []) as PbDiceType[]
       if (state && dice.length > 0) {
         const ctx = this.fieldContext(state)
-        for (const layer of this.layerDefs) {
+        const scoped = this.layerDefs.some(layer => layer.plan.opening?.reroll?.some(rule => rule.intentIds !== undefined))
+        const predicted = new Map<string, string | null>()
+        if (scoped) for (const layer of this.layerDefs) {
+          const phase = this.selectActivePhase(layer.plan, state)?.phaseId ?? null
+          predicted.set(layer.slotKey, peekRerollIntent(intentsOf(layer.plan), this.intentSlots.get(layer.slotKey)?.currentIntentId ?? null, { ...ctx, phaseId: phase, actionsTakenThisTurn: ctx.actionsTakenThisTurn + 1 }))
+        }
+        // Try intent-specific choices in layer order before the independent roll-phase fallback.
+        for (const specific of scoped ? [true, false] : [false]) for (const layer of this.layerDefs) {
           for (const rule of layer.plan.opening?.reroll ?? []) {
+            if ((rule.intentIds !== undefined) !== specific) continue
+            if (specific && !rule.intentIds?.includes(predicted.get(layer.slotKey) ?? "")) continue
             if (!evaluateWhenAll(rule.when, ctx)) continue
-            const keepTypes = new Set<number>([PbDiceType.UNSPECIFIED, PbDiceType.OMNI])
-            for (const el of rule.keepElements) {
-              const t = DICE_TYPE_BY_ELEMENT[el as ElementName | "omni"]
-              if (t !== undefined) keepTypes.add(t)
-            }
-            const reroll = dice.filter((d) => !keepTypes.has(d as number))
-            let keptCount = dice.length - reroll.length
-            const finalReroll = [...reroll]
-            // minKeep 不足时按骰序补留
-            while (rule.minKeep !== undefined && keptCount < rule.minKeep && finalReroll.length > 0) {
-              finalReroll.shift()
-              keptCount++
-            }
+            const finalReroll = diceToReroll(rule, dice)
             this.addTrace({
               round: state.roundNumber, turn: state.currentTurn, method,
               phaseId: null, candidateCount: dice.length,
@@ -2571,6 +3439,10 @@ export class PlanPlayerIO implements PlayerIO {
           from: step.from,
           actions: slot.actionsSinceEntry,
           ...(step.entryPriority !== undefined ? { entryPriority: step.entryPriority } : {}),
+          // WP2 / V3 opt-in：意图视图的**层归属**（缺省不落键 ⇒ 旧 trace 逐字节不变）。
+          // 没有它，事后无法判断这条转移属于 general 还是 single，V3 的层 join 只能把
+          // 该局最后一条意图贴到每一层（跨层串扰）。
+          ...(this.evolutionV3 ? { layer: spec.slotKey as PlanExprLayerKey } : {}),
         }
         refs.push({
           intent,
@@ -2945,6 +3817,9 @@ export class PlanPlayerIO implements PlayerIO {
       ...(terminal.policy !== undefined ? { policy: terminal.policy } : {}),
       ...(id !== undefined ? { id } : {}),
       ...(seq.length > 1 ? { events: seq.map((e) => ({ ...e })) } : {}),
+      // WP2 / V3 opt-in：脚本事件的**层归属**（与 `intent.layer` 同一开关、同一取数点：
+      // 层槽位键 = `layerDefs[layerIndex].slotKey`；缺省不落键 ⇒ 旧 trace 逐字节不变）
+      ...(this.evolutionV3 ? { layer: this.layerDefs[layerIndex]?.slotKey as PlanExprLayerKey } : {}),
     }
   }
 
@@ -3049,10 +3924,11 @@ export class PlanPlayerIO implements PlayerIO {
   private sequenceFieldContext(): Pick<
     PlanFieldContext,
     "gameFlags" | "turnFlags" | "skillUsedThisTurn" | "cardPlayedThisTurn"
-      | "diceSpentThisTurn" | "roundFirstMover"
+      | "diceSpentThisTurn" | "roundFirstMover" | "endPhaseFacts" | "endPhaseSnapshot"
       | "cardPlayedThisGame" | "tuningsThisGame" | "oppCardPlayedThisGame"
   > & { lastActionCase?: string } {
     return {
+      ...(this.needsEndPhase ? { endPhaseSnapshot: this.endPhaseSnapshot ?? { status: "unknown" as const, reason: "not-at-action-boundary" }, endPhaseFacts: tacticalFacts(this.gameData, this.traceGameVersion) } : {}),
       // B8：回合首位行动者快照（undefined = 未建立；字段求值落 undefined ⇒ 条件恒假）
       roundFirstMover: this.roundFirstMover,
       gameFlags: this.gameFlags,
@@ -3303,17 +4179,24 @@ function matchSelectCardCandidate(
   return undefined
 }
 
-/** 与 trace perRuleHits / 反思 ruleRef 一致的规则键（组合模式带层前缀；拼键统一走 rule-key.ts） */
-function ruleKeyOf(rule: ScopedRule): string {
+/**
+ * 与 trace perRuleHits / 反思 ruleRef 一致的规则键（组合模式带层前缀；拼键统一走 rule-key.ts）。
+ *
+ * `layerOverride`（WP1）：V3 下意图局部规则的**归属层**覆盖——此时 `layer` 传
+ * `"general"` / `"single"` + `layerLabel`，拼键因此得到分层意图键
+ * `general:intent:<id>:…` / `single:<label>:intent:<id>:…`（与
+ * `collectRuleKeys(..., { evolutionV3: true })` 同源）。缺省 ⇒ 逐字节等于旧拼键。
+ */
+function ruleKeyOf(rule: ScopedRule, layerOverride?: { layer?: RuleLayer; layerLabel?: string }): string {
   return formatRuleKey({
     scope: rule.scope,
     // scope === "script" 时本字段的语义 = 步序（rule-chain 用 steps 数组下标填），
     // 拼出的键 = `intent:<id>:script:<k>`（见 rule-key.ts 的 script 形态注记）
     priority: rule.priority,
     phaseId: rule.phaseId ?? null,
-    layer: rule.layer,
-    layerLabel: rule.layerLabel,
-    // intent 局部规则（§4.4）：`intent:<id>:global:<p>`
+    layer: layerOverride !== undefined ? layerOverride.layer : rule.layer,
+    layerLabel: layerOverride !== undefined ? layerOverride.layerLabel : rule.layerLabel,
+    // intent 局部规则（§4.4）：`intent:<id>:global:<p>`；V3 下与层前缀叠加
     intentId: rule.intentId,
   })
 }

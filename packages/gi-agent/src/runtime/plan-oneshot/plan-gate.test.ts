@@ -24,6 +24,7 @@ import { describe, expect, it } from "vitest"
 import {
   GATE_DEFAULTS,
   assembleGateReport,
+  bootstrapClusteredPercentileCiOf,
   bootstrapPercentileCiOf,
   deriveGateEvidence,
   exitCodeOf,
@@ -387,6 +388,35 @@ describe("plan-gate 配对估计器（bootstrap 百分位 CI + 符号检验）",
     expect(noOp.exitCode).toBe(1)
     expect(noOp.adoptionBlocked).toBe(true)
     expect(noOp.guard).toBe("no-op")
+  })
+
+  it("clusterBySeed：按 raw seed 聚类重抽样对组内顺序不变，缺省不写 clusterBySeed 键", () => {
+    const legacy = pairedReadingOf(pairsOf(["l", "l", "l", "l"], ["w", "w", "l", "w"]))
+    expect("clusterBySeed" in legacy.method).toBe(false)
+
+    // 同 seed 下两个高度相关的座位（同赢同输）：聚类 CI 反映有效种子集群数，且与群内顺序无关
+    const buildPairs = (reverseOrder: boolean): GateSeedPairReading[] => {
+      const seeds = [101, 102, 103, 104, 105, 106]
+      const rows: GateSeedPairReading[] = []
+      for (const seed of seeds) {
+        const win = seed <= 104
+        const g0 = seedPairOf(
+          { seed, planSide: 0, winner: win ? 1 : 0, rounds: 5 },
+          { seed, planSide: 0, winner: win ? 0 : 1, rounds: 5 },
+        )
+        const g1 = seedPairOf(
+          { seed, planSide: 1, winner: win ? 0 : 1, rounds: 5 },
+          { seed, planSide: 1, winner: win ? 1 : 0, rounds: 5 },
+        )
+        rows.push(...(reverseOrder ? [g1, g0] : [g0, g1]))
+      }
+      return rows
+    }
+    const r1 = pairedReadingOf(buildPairs(false), { clusterBySeed: true, replicates: 400, seed: 42 })
+    const r2 = pairedReadingOf(buildPairs(true), { clusterBySeed: true, replicates: 400, seed: 42 })
+    expect(r1.method.clusterBySeed).toBe(true)
+    expect(r1.ci).toEqual(r2.ci)
+    expect(bootstrapClusteredPercentileCiOf([], 0.05)).toBeNull()
   })
 })
 

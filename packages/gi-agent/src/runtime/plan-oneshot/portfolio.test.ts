@@ -22,6 +22,7 @@ import { describe, expect, it } from "vitest"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DEFAULT_ASSETS_MANAGER } from "@gi-tcg/assets-manager"
 import {
   computePortfolioId,
   loadPortfolioWithValidation,
@@ -313,6 +314,71 @@ describe("loadPortfolioWithValidation", () => {
       writeFixtures(dir, manifest([{ opponentDeckCode: DECK1, label: "hongniu", planRef: "single.json" }]), genV2, singleMiss)
       const miss = await loadPortfolioWithValidation(join(dir, "portfolio.json"))
       expect(miss.warnings.some((w) => w.includes('insertBefore "intent:setup_oz:99"'))).toBe(true)
+    })
+  })
+})
+
+describe("PlanPortfolioV1 mode 扩展（overlay / independent / general）", () => {
+  it("computePortfolioId：overlay 缺省与显式相等；independent / generalRoutes 各自区分", () => {
+    const omitted = computePortfolioId({
+      generalId: "g-1",
+      singles: [{ label: "a", opponentDeckCode: DECK1, planId: "s-1" }],
+    })
+    const explicitOverlay = computePortfolioId({
+      generalId: "g-1",
+      singles: [{ label: "a", opponentDeckCode: DECK1, planId: "s-1", mode: "overlay" }],
+    })
+    const independent = computePortfolioId({
+      generalId: "g-1",
+      singles: [{ label: "a", opponentDeckCode: DECK1, planId: "s-1", mode: "independent" }],
+    })
+    const withGeneralRoute = computePortfolioId({
+      generalId: "g-1",
+      singles: [{ label: "a", opponentDeckCode: DECK1, planId: "s-1" }],
+      generalRoutes: [{ label: "gen-b", opponentDeckCode: DECK0 }],
+    })
+    expect(explicitOverlay).toBe(omitted)
+    expect(independent).not.toBe(omitted)
+    expect(withGeneralRoute).not.toBe(omitted)
+  })
+
+  it("loadPortfolioWithValidation：mode=general 不需要 planRef，带 planRef 则拒", async () => {
+    await withTempDir(async (dir) => {
+      writeJson(dir, "general.json", generalPlan())
+      writeJson(dir, "portfolio.json", manifest([{ opponentDeckCode: DECK1, label: "route-g", mode: "general" }]))
+      const { portfolio } = await loadPortfolioWithValidation(join(dir, "portfolio.json"))
+      expect(portfolio.singles).toEqual([])
+      expect(portfolio.generalRoutes).toEqual([{ label: "route-g", opponentDeckCode: DECK1 }])
+
+      writeFixtures(dir, manifest([{ opponentDeckCode: DECK1, label: "route-g", mode: "general", planRef: "single.json" }]))
+      await expect(loadPortfolioWithValidation(join(dir, "portfolio.json"))).rejects.toThrow(/不得同时提供 planRef/)
+    })
+  })
+
+  it("loadPortfolioWithValidation：mode=independent 禁 insertBefore 且要求非空 opening.chooseActive", async () => {
+    await withTempDir(async (dir) => {
+      const openerChar = DEFAULT_ASSETS_MANAGER.decode(DECK0).characters[0]!
+      const okIndep = {
+        ...singlePlan(),
+        opening: { chooseActive: [{ characterDefId: openerChar, reason: "independent opener" }], mulligan: [], reroll: [] },
+      }
+      writeFixtures(dir, manifest([{ opponentDeckCode: DECK1, label: "indep", mode: "independent", planRef: "single.json" }]), generalPlan(), okIndep)
+      const { portfolio } = await loadPortfolioWithValidation(join(dir, "portfolio.json"))
+      expect(portfolio.singles[0]?.mode).toBe("independent")
+
+      const withInsertBefore = {
+        ...okIndep,
+        rules: [{ priority: 5, insertBefore: "global:10", when: [], then: { action_case: "declareEnd" as const }, reason: "bad" }],
+      }
+      writeFixtures(dir, manifest([{ opponentDeckCode: DECK1, label: "indep", mode: "independent", planRef: "single.json" }]), generalPlan(), withInsertBefore)
+      await expect(loadPortfolioWithValidation(join(dir, "portfolio.json"))).rejects.toThrow(/insertBefore/)
+
+      const emptyOpener = {
+        ...okIndep,
+        opening: { chooseActive: [], mulligan: [], reroll: [] },
+      }
+      writeFixtures(dir, manifest([{ opponentDeckCode: DECK1, label: "indep", mode: "independent", planRef: "single.json" }]), generalPlan(), emptyOpener)
+      await expect(loadPortfolioWithValidation(join(dir, "portfolio.json"))).rejects.toThrow(/chooseActive/)
     })
   })
 })

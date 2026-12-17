@@ -95,10 +95,13 @@ describe("formatMeshSkeletonSection（合成骨架 → 段文本快照）", () =
     expect(convertLine).toContain("horizon max=2")
     expect(convertLine).toContain("conf 0.80")
     expect(convertLine).toContain("— why: R2:")
-    const ruleLine = lines.find((l) => l.includes("convert_cryo_hydro.rules[1]"))
-    expect(ruleLine).toBeDefined()
-    expect(ruleLine).toContain('when [self.active.defId == 1002 ∧ opponent.active.aura == "cryo"]')
-    expect(ruleLine).toContain("then {action_case=useSkill, skill_def_id=10022, damage_min=2}")
+    const useRuleLine = lines.find((l) => l.includes("convert_cryo_hydro.rules[0]"))
+    expect(useRuleLine).toBeDefined()
+    expect(useRuleLine).toContain('when [self.active.defId == 1002 ∧ opponent.active.aura == "cryo"]')
+    expect(useRuleLine).toContain("then {action_case=useSkill, skill_def_id=10022, damage_min=2}")
+    const switchRuleLine = lines.find((l) => l.includes("convert_cryo_hydro.rules[1]"))
+    expect(switchRuleLine).toBeDefined()
+    expect(switchRuleLine).toContain("then {action_case=switchActive, target=1002}")
     expect(text).toContain("- setup_1001 -> burst_1001 [priority 100] when [self.active.energy >= $self.active.maxEnergy]")
     expect(text).toContain('- setup_1001 -> convert_cryo_hydro [priority 90] when [opponent.active.aura == "cryo"]')
     expect(text).toContain("notes (what the deriver could NOT derive")
@@ -156,7 +159,10 @@ describe("author CLI 接线测试（源码级；防「写了但没接」）", ()
     expect(src).toContain("deriveMeshSkeleton(")
     expect(src).toContain("formatMeshSkeletonSection(meshOutput)")
     expect(src).toContain("${args.out}.mesh-skeleton.json")
-    expect(src).toContain('args.strategyForm === "v2"')
+    // V2 旧行为不变（v2 臂照旧推导/落旁档/注入），但 V3（`--evolution-v3`，显式 opt-in）
+    // **四臂统一关闭机械骨架**：门控必须同时要求 `!args.evolutionV3`，否则 V3 臂会重新
+    // 注入提前算好的步序与充能坡道，把「心算能力」测成「对骨架文本的复写能力」。
+    expect(src).toContain('if (!args.evolutionV3 && args.strategyForm === "v2") {')
     // P3 起 buildUserPrompt 多一个 `scriptSection` 实参（脚本骨架段，紧跟 mesh 段之后）。
     // 2026-11-23 路线对照（V2 首段）后拆成两态，两条都必须钉住：
     // ① **未启用对照**（默认：v1 / 短 run / --candidates）⇒ 骨架段照旧进首轮 user 消息
@@ -172,8 +178,9 @@ describe("author CLI 接线测试（源码级；防「写了但没接」）", ()
   it("strategyForm 必须透传到系统提示词构造与指令句（v1 缺省 = 今日形态）", () => {
     expect(src).toContain("strategyForm: args.strategyForm")
     // 方案 B：one-shot 的**实发**系统提示词必须带上 decisionClauses（2026-09-30 修复：
-    // 此前漏传 ⇒ `--decision-discipline on` 时旁档与实发不一致）与 optionSequences（P1/P2）
-    expect(src).toContain("authorSystemPrompt(args.compressionPrompt, args.sequenceFields, args.strategyForm, args.decisionClauses, args.optionSequences)")
+    // 此前漏传 ⇒ `--decision-discipline on` 时旁档与实发不一致）与 optionSequences（P1/P2），
+    // 以及演化形态开关 evolutionV3（`--evolution-v3` 的系统提示词变体；缺省 false = 旧形态）
+    expect(src).toContain("authorSystemPrompt(args.compressionPrompt, args.sequenceFields, args.strategyForm, args.decisionClauses, args.optionSequences, args.evolutionV3)")
     // 校验侧必须同源（只解析不接线 = off 臂静默放行脚本 / on 臂静默拒收）
     expect(src).toContain("optionSequences: args.optionSequences === \"on\"")
     // M4：起草 V2 的版本契约也必须同源接线（V1+intents 静默忽略 ⇒ hard issue 回注）

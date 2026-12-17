@@ -38,6 +38,7 @@
  * 缺省不传 = 逐字节不变（旧 config / 旧产物不受任何影响）。
  */
 
+import { reserveV3Output } from "./v3-output.js"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { CURRENT_VERSION, deriveGameSeeds, type DeckConfig, type GameData, type GameSeedDerivation, type PlayerIO, type Version } from "@gi-tcg/core"
@@ -46,6 +47,7 @@ import { DEFAULT_ASSETS_MANAGER } from "@gi-tcg/assets-manager"
 import { SandboxRunner } from "../../sandbox/runner.js"
 import type { SearchGateConfig } from "./search-gate.js"
 import type { SpendGateConfig } from "./spend-gate.js"
+import { parseTurnSolverOptions, type TurnSolverOptions } from "./evolution/turn-solver-config.js"
 import { PolicyPlayerIO } from "../io/policy-player-io.js"
 import { RandomPlayerIO } from "../io/random-player-io.js"
 import { BaselinePolicy } from "../policy/baseline-policy.js"
@@ -61,6 +63,8 @@ import { NnPlayerIO } from "../nn-bridge/nn-player-io.js"
 import { parseGameVersion } from "./version.js"
 
 export interface PlanBatchConfig {
+  evolutionV3?: boolean
+  opponentEvolutionV3?: boolean
   /** side 0 执舵的计划（alternateFirstPlayer 开启时奇数局执舵 side 1）；portfolio 模式下 = general 计划 */
   plan: AnyGamePlanV1V2
   /**
@@ -127,6 +131,9 @@ export interface PlanBatchConfig {
    * 只装配到**主计划侧**（与 `searchGate` 同口径：对照实验里对手面必须保持不变）。
    */
   spendGate?: SpendGateConfig
+  turnSolver?: TurnSolverOptions
+  /** Opt-in relaxed public-view immediate dice-producer guard (main side only, default false). */
+  relaxedDiceGuard?: boolean
   /** 奇数局交换两侧执舵位，消除先手偏差（默认 false，与旧数据可比） */
   alternateFirstPlayer?: boolean
   /**
@@ -181,6 +188,13 @@ export interface PlanBatchConfig {
    * 返回形状与旧产物逐字节一致；开启时只允许墙钟耗时与新增 sidecar 不同。
    */
   captureActionRpcStates?: boolean
+  /**
+   * 回合边界快照 sidecar（`plan_boundary_snapshots.json`，**缺省关**）：开启后在每局落盘
+   * `plan_boundary_snapshots.json`（及对手侧 `plan_boundary_snapshots.side1.json`），记录
+   * `round-end` / `round-action-start` 的玩家视角状态签名、运行期只读状态与 V2 意图快照。
+   * 仅作只读观察通道；关闭时产物与既有 run 逐字节一致。
+   */
+  captureBoundarySnapshots?: boolean
 }
 
 /** summary `perGame` 的逐局行（字段口径见各键注释） */
@@ -410,6 +424,12 @@ export type BatchOpponentType = (typeof BATCH_OPPONENT_TYPES)[number]
 
 /** `validateBatchRuntimeConfig` 的输入面（CLI config 的原始值，未做类型收窄） */
 export interface BatchRuntimeConfigFields {
+  evolutionV3?: unknown
+  opponentEvolutionV3?: unknown
+  searchGate?: unknown
+  spendGate?: unknown
+  turnSolver?: unknown
+  relaxedDiceGuard?: unknown
   opponent?: unknown
   games?: unknown
   seedBase?: unknown
@@ -421,6 +441,7 @@ export interface BatchRuntimeConfigFields {
   seedPool?: unknown
   opponentDeckCode?: unknown
   captureActionRpcStates?: unknown
+  captureBoundarySnapshots?: unknown
   outDir?: unknown
 }
 
@@ -593,8 +614,27 @@ export function validateBatchRuntimeConfig(raw: BatchRuntimeConfigFields): Batch
   if (raw.captureActionRpcStates !== undefined && typeof raw.captureActionRpcStates !== "boolean") {
     errors.push("config.captureActionRpcStates must be a boolean")
   }
+  if (raw.captureBoundarySnapshots !== undefined && typeof raw.captureBoundarySnapshots !== "boolean") {
+    errors.push("config.captureBoundarySnapshots must be a boolean")
+  }
   if (typeof raw.outDir !== "string" || raw.outDir.length === 0) {
     errors.push(`config.outDir 必填且为非空字符串（run 目录），得到：${JSON.stringify(raw.outDir)}`)
+  }
+  if (raw.relaxedDiceGuard !== undefined && typeof raw.relaxedDiceGuard !== "boolean") {
+    errors.push("config.relaxedDiceGuard must be a boolean")
+  }
+  if (raw.turnSolver !== undefined) {
+    const parsed = parseTurnSolverOptions(raw.turnSolver)
+    errors.push(...parsed.errors)
+    if (parsed.options?.enabled && (raw.searchGate !== undefined || raw.spendGate !== undefined || raw.relaxedDiceGuard === true)) {
+      errors.push("turnSolver excludes searchGate, spendGate and relaxedDiceGuard")
+    }
+  }
+  for (const key of ["evolutionV3", "opponentEvolutionV3"] as const) {
+    if (raw[key] !== undefined && typeof raw[key] !== "boolean") errors.push(`config.${key} must be boolean`)
+  }
+  if ((raw.evolutionV3 || raw.opponentEvolutionV3) && (raw.searchGate !== undefined || raw.spendGate !== undefined || opponent?.type === "nn")) {
+    errors.push("V3 comparison excludes searchGate, spendGate and NN opponents")
   }
   return { errors, warnings, opponent }
 }
@@ -610,8 +650,8 @@ export const PLAN_BATCH_CLI_FLAGS = ["--force", "--allow-opponent-mismatch"] as 
 export const PLAN_BATCH_CONFIG_KEYS = [
   "planFile", "portfolio", "opponent", "opponentDeckCode", "games", "seedBase",
   "alternateFirstPlayer", "seatPairs", "seeds", "seedPool", "outDir", "concurrency", "nnService", "gameVersion",
-  "force", "traceSignatures", "searchGate", "spendGate", "emChannel",
-  "captureActionRpcStates",
+  "force", "traceSignatures", "searchGate", "spendGate", "turnSolver", "relaxedDiceGuard", "emChannel",
+  "captureActionRpcStates", "captureBoundarySnapshots", "evolutionV3", "opponentEvolutionV3",
 ] as const
 
 export interface PlanBatchCliArgs {
@@ -899,6 +939,9 @@ export function formatSeatPairCompleteness(completeness: SeatPairCompleteness): 
 }
 
 export async function runPlanBatch(config: PlanBatchConfig, data?: GameData): Promise<PlanBatchSummary> {
+  if ((config.evolutionV3 || config.opponentEvolutionV3) && (config.searchGate !== undefined || config.spendGate !== undefined || config.opponent.type === "nn")) {
+    throw new Error("V3 comparison excludes searchGate, spendGate and NN opponents")
+  }
   const gameVersion = config.gameVersion ?? CURRENT_VERSION
   const gameData = data ?? getData(gameVersion)
   const opponentPlan = config.opponent.type === "plan"
@@ -1391,7 +1434,8 @@ async function runBatchImpl(
         : `${config.opponent.type}:${opp?.planId ?? "?"}`
   const opponentLabel = opponentPolicyLabelOf(opponentPlan)
 
-  await mkdir(config.outDir, { recursive: true })
+  if (config.evolutionV3 || config.opponentEvolutionV3) await reserveV3Output(config.outDir, "directory")
+  else await mkdir(config.outDir, { recursive: true })
   // 归档本臂使用的计划文件，保证 run 目录自包含（reflect/oracle/消融可溯源）。
   // 命名按"计划身份"（side0 = 主计划）而非实际执舵侧——执舵侧见 perGame.planSide 与 trace.side。
   await writeFile(join(config.outDir, "plan.side0.json"), `${JSON.stringify(plan, null, 2)}\n`, "utf-8")
@@ -1428,6 +1472,7 @@ async function runBatchImpl(
           p.singles.map((s) => [s.label, { opponentDeckCode: s.opponentDeckCode, planId: s.planId }]),
         ),
       },
+      ...(routed?.mode !== undefined && routed.mode !== "overlay" ? { routingMode: routed.mode } : {}),
       routing,
     }
     await writeFile(join(config.outDir, "portfolio.side0.json"), `${JSON.stringify(archive, null, 2)}\n`, "utf-8")
@@ -1473,14 +1518,26 @@ async function runBatchImpl(
     const gameDeckCodes: [string, string] = planSide === 0
       ? [plan.context.deckCode, config.opponentDeckCode]
       : [config.opponentDeckCode, plan.context.deckCode]
+    // ── WP2 / V3 opt-in 的观察通道（**只对 V3 臂生效**，off 路径逐字节不变）──
+    //
+    // 边界 sidecar 原本要显式开 `captureBoundarySnapshots`；V3 臂必须自带它，否则
+    // `ownHandObservation`（seen 证据的唯一载体）无处落盘、V3 只能全记 unknown。
+    // 这里把"V3 opt-in"作为**隐含开启**：`evolutionV3 === true` ⇒ 该侧落边界 sidecar
+    // 并启用己方手牌轨迹。非 V3 臂（两个开关都 false 且未显式开 captureBoundarySnapshots）
+    // 的条件与改动前逐字面一致 ⇒ 产物逐字节不变。
+    const planIoCapsBoundary = config.captureBoundarySnapshots === true || config.evolutionV3 === true
+    const planIoObservesHand = config.evolutionV3 === true
+    const opponentIoCapsBoundary = config.captureBoundarySnapshots === true || config.opponentEvolutionV3 === true
+    const opponentIoObservesHand = config.opponentEvolutionV3 === true
     const planIo = new PlanPlayerIO({
       side: planSide,
       plan,
-      // 组合模式：路由命中 single → 组合链（Single 前置 + General 兜底）
-      ...(routed ? { single: { plan: routed.plan, label: routed.label } } : {}),
+      // 组合模式：路由命中 single → 组合链（overlay 为 Single 前置 + General 兜底；independent 仅 Single）
+      ...(routed ? { single: { plan: routed.plan, label: routed.label, ...(routed.mode !== undefined && routed.mode !== "overlay" ? { mode: routed.mode } : {}) } } : {}),
       // 任务 0 口径：portfolio 模式恒层化——general-only 路由的条目也带
       // layer="general"（键 general:*），D6 跨组计数才能归并同一条 general 规则
       layered: config.portfolio !== undefined,
+      ...(config.evolutionV3 ? { evolutionV3: true } : {}),
       gameData: data,
       opponentDeckCards: oppDeckCards,
       ...(config.traceSignatures === "lean" ? { traceSignatures: "lean" as const } : {}),
@@ -1490,6 +1547,10 @@ async function runBatchImpl(
       searchSeed: derivation.seeds.search,
       // spend-planner P2：剩余回合资源规划器（缺省关；只装主计划侧，对手面不变）
       ...(config.spendGate !== undefined ? { spendGate: config.spendGate } : {}),
+      ...(config.turnSolver !== undefined ? { turnSolver: config.turnSolver } : {}),
+      ...(config.relaxedDiceGuard ? { relaxedDiceGuard: true } : {}),
+      ...(planIoCapsBoundary ? { captureBoundarySnapshots: true } : {}),
+      ...(planIoObservesHand ? { captureOwnHandObservation: true } : {}),
       trace: {
         planId: plan.planId,
         parentPlanId: plan.parentPlanId,
@@ -1543,11 +1604,14 @@ async function runBatchImpl(
       opponentPlanIo = new PlanPlayerIO({
         side: oppSide,
         plan: opponentPlan,
-        ...(opponentRouted ? { single: { plan: opponentRouted.plan, label: opponentRouted.label } } : {}),
+        ...(opponentRouted ? { single: { plan: opponentRouted.plan, label: opponentRouted.label, ...(opponentRouted.mode !== undefined && opponentRouted.mode !== "overlay" ? { mode: opponentRouted.mode } : {}) } } : {}),
         layered: opponentPortfolio !== undefined,
+        ...(config.opponentEvolutionV3 ? { evolutionV3: true } : {}),
         gameData: data,
         opponentDeckCards: planDeckCards,
         ...(config.traceSignatures === "lean" ? { traceSignatures: "lean" as const } : {}),
+        ...(opponentIoCapsBoundary ? { captureBoundarySnapshots: true } : {}),
+        ...(opponentIoObservesHand ? { captureOwnHandObservation: true } : {}),
         trace: {
           planId: opponentPlan.planId,
           parentPlanId: opponentPlan.parentPlanId,
@@ -1617,6 +1681,19 @@ async function runBatchImpl(
     }
     if (opponentPlanIo) {
       await writeFile(join(gameDir, "plan_trace.side1.json"), `${JSON.stringify(opponentPlanIo.getTraceFile(), null, 2)}\n`, "utf-8")
+    }
+    // 边界 sidecar 落盘（V3 臂隐含开启：见 planIoCapsBoundary / opponentIoCapsBoundary）
+    if (planIoCapsBoundary || opponentIoCapsBoundary) {
+      const side0Boundary = planIo.getBoundarySnapshotsFile()
+      if (side0Boundary !== null) {
+        await writeFile(join(gameDir, "plan_boundary_snapshots.json"), `${JSON.stringify(side0Boundary, null, 2)}\n`, "utf-8")
+      }
+      if (opponentPlanIo) {
+        const side1Boundary = opponentPlanIo.getBoundarySnapshotsFile()
+        if (side1Boundary !== null) {
+          await writeFile(join(gameDir, "plan_boundary_snapshots.side1.json"), `${JSON.stringify(side1Boundary, null, 2)}\n`, "utf-8")
+        }
+      }
     }
 
     const winner = result.winner

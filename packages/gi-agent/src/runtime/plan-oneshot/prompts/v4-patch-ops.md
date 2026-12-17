@@ -1,0 +1,8 @@
+## V4 tactical patch operations
+
+Use whole-field replacement. Supply a `reason` on every op and the target `layer` (`"general"` or `"single:<label>"`) on the section/intent ops below for a portfolio; omit `layer` for a single tree. Untouched fields survive. `null` deletes an optional key; an omitted key is not an instruction to delete it.
+
+- `{"op":"revise_on_defeat_choose_active","layer":"general","entries":[{"targetDefId":1101,"reason":"keep the burst axis"}],"reason":"change the forced replacement, not the opening lead"}`. Replace the entire ordered array; `entries:null` removes the optional section.
+- `revise_hand_policy` takes `handPolicy` (the entire top-level policy object, or `null` to remove it). To revise the active intent's policy, use `revise_intent` with `intentRef` and `handPolicy` instead. On that op you may also replace `phaseClass` and `allowEarlyEndForInitiative`; `null` removes a key if the resulting layer remains valid. Preserve General's coverage when changing its stages.
+- For scoped reroll, use the existing `revise_opening` with `section:"reroll"` and all desired `entries` (including any unscoped fallback). Omit a former bucket or `intentIds` from its replacement to remove it; `entries:null` empties the entire reroll array. Do not create a new reroll op.
+- Use ordinary `add`/`revise` for a rule's `when`, `revise_edge` for an edge condition, or `revise_intent` for an intent condition. These operations take the same four tactical field families as a full plan. `add_intent` accepts the full node including its stage and hand policy; `remove_intent` removes it. Rewrite any reroll scopes that referenced a removed intent in the same patch.

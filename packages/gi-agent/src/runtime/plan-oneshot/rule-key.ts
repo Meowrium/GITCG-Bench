@@ -29,6 +29,17 @@
  *   恒为 global；intentId 禁 ':'，由 PHASE_ID_RE 校验 #1 保证）。**不带**
  *   general:/single: 层前缀——意图的归属层由计划本身承载，键面按设计保持唯一的
  *   canonical 形态（跨层同 id 的合并风险见 mesh-stats 注记）。
+ * - **分层意图键**（WP1，V3 显式 opt-in）：层前缀与意图前缀**可以叠加**——
+ *   `general:intent:<intentId>:global:<priority>` /
+ *   `single:<label>:intent:<intentId>:global:<priority>`（脚本步同理：
+ *   `…:script:<k>`）。动机：无前缀的 canonical 形态让**两层同名意图**在
+ *   portfolio 索引/补丁里相撞（`patchAnchorIndexOf` 的 `intent:<id>` 层键），
+ *   且组合模式下无法唯一定位层 ⇒ 意图局部规则在 portfolio 目标上不可修补。
+ *   分层形态把「归属层 + 意图 id」两个维度都写进键面，消解碰撞。
+ *   **默认关闭**：只有调用方显式传 `evolutionV3: true` 时才拼/解析该形态
+ *   （`formatRuleKey` 由入参形状驱动；`parseRuleKey` / `collectRuleKeys` 走 opts），
+ *   未传参的调用点读到/产出的键逐字节等于旧格式。旧无前缀形态**始终**可读
+ *   （向后兼容：旧 trace / 旧计划 / 旧测试不动）。
  * - 意图**脚本步**（方案 B P1，2026-09-30 intent option sequences，设计 §5.1）：
  *   键 = `intent:<intentId>:script:<k>`，k = `script.steps` 的**数组下标**（0-based）。
  *   新增 base 形态 `script:<k>`，**只在 `layer === "intent"` 时合法**（`parseRuleKey`
@@ -59,16 +70,57 @@ export type RuleScope = "global" | "phase" | "opening" | "script"
 /** 层维度：portfolio 的 general/single（层前缀）与 GamePlanV2 的 intent（意图局部，§4.4） */
 export type RuleLayer = "general" | "single" | "intent"
 
+/**
+ * 键面解析出的**层归属**（`parseRuleKey` 的 `layer`）——**形态与旧实现逐字相同**，
+ * 不新增判别值（新增 kind 会强制所有只读层前缀的消费侧改分支，而层语义本身没变：
+ * `general:intent:<id>:…` 的层仍然就是 general）。
+ *
+ * - `general` / `single`：portfolio 层前缀（floor 规则，或分层意图形态的层段）；
+ * - `intent`：**旧**的无层前缀意图形态 `intent:<id>:…`——归属层由计划本身承载，
+ *   键面不写层（§4.4 canonical 形态）。
+ */
+export type ParsedRuleKeyLayer = { kind: "general" } | { kind: "single"; label: string } | { kind: "intent"; id: string }
+
 /** parseRuleKey 的解析结果 */
 export interface ParsedRuleKey {
-  /** 层维度；缺省 = 旧单树格式（无前缀）。intent 层带意图 id（§4.4） */
-  layer?: { kind: "general" } | { kind: "single"; label: string } | { kind: "intent"; id: string }
+  /** 层维度；缺省 = 旧单树格式（无前缀）。`intent` 形态带意图 id（§4.4） */
+  layer?: ParsedRuleKeyLayer
+  /**
+   * **WP1 分层意图形态**的意图 id：`general:intent:<id>:…` / `single:<label>:intent:<id>:…`
+   * 解析后置于此字段（同时 `layer` = 该层）。旧无前缀形态**不填本字段**（其 id 在
+   * `layer.id`，保持 `layer.kind === "intent"` 的旧判据可用）。
+   *
+   * 消费侧一律走 {@link parsedIntentIdOf} 读意图维度，不要各自判两处。
+   */
+  intentId?: string
   scope: RuleScope
   /** scope === "phase" 时必存在 */
   phaseId?: string
   priority: number
   /** `add:` 前缀（ablate 合成新增规则）；未带前缀时该字段缺省 */
   added?: boolean
+}
+
+/**
+ * 解析出的键所寻址的**意图 id**（两种前缀形态都算）：`intent:<id>:…` 与
+ * `general:intent:<id>:…` / `single:<label>:intent:<id>:…`；非意图键 ⇒ undefined。
+ * 消费侧（plan-patch / 回放 / trace 校验）一律走本函数，不得各自重复判。
+ */
+export function parsedIntentIdOf(parsed: ParsedRuleKey): string | undefined {
+  if (parsed.intentId !== undefined) return parsed.intentId
+  return parsed.layer?.kind === "intent" ? parsed.layer.id : undefined
+}
+
+/**
+ * 解析出的键的**层归属**（不含意图维度）：分层意图形态取其层；旧无前缀意图形态
+ * （`intent`）返回 undefined（归属层由计划承载，键面无法判定）；无层键返回 undefined。
+ */
+export function parsedLayerOf(parsed: ParsedRuleKey): { kind: "general" } | { kind: "single"; label: string } | undefined {
+  const layer = parsed.layer
+  if (layer === undefined) return undefined
+  if (layer.kind === "general") return { kind: "general" }
+  if (layer.kind === "single") return { kind: "single", label: layer.label }
+  return undefined
 }
 
 /** formatRuleKey 的输入（拼键侧持有的扁平层标注，与 trace matchedRule 同形） */
@@ -86,7 +138,13 @@ export interface RuleKeyParts {
   layer?: RuleLayer
   /** layer === "single" 时的 label（由调用方保证已设）；缺省按 "?" 占位 */
   layerLabel?: string | null
-  /** layer === "intent" 时的意图 id（§4.4：`intent:<id>:global:<p>`）；缺省按 "?" 占位 */
+  /**
+   * layer === "intent" 时的意图 id（§4.4：`intent:<id>:global:<p>`）；缺省按 "?" 占位。
+   *
+   * **WP1 分层形态**：`layer` 为 `"general"` / `"single"` **且**本键已设 ⇒ 层前缀之后
+   * 再拼一段意图前缀，得 `general:intent:<id>:…` / `single:<label>:intent:<id>:…`。
+   * 该形态由入参形状驱动（无独立开关）：不传 `intentId` 的旧调用点逐字节不变。
+   */
   intentId?: string | null
   /** ablate 合成新增规则：整体前置 "add:" */
   added?: boolean
@@ -103,9 +161,12 @@ const SCRIPT_KEY_RE = /^script:(\d+)$/
  * 拼键。无层时输出与旧格式逐字节一致：
  * `global:<p>` / `phase:<phaseId>:<p>` / `opening:0`（opening 恒记 0，忽略入参 priority）。
  * layer === "intent" 时前缀 `intent:<intentId>:`（§4.4；不带 general/single 前缀）。
+ * layer === "general" / "single" **且** `intentId` 已设时输出**分层意图形态**
+ * `general:intent:<id>:…` / `single:<label>:intent:<id>:…`（WP1；层与意图两段前缀叠加）。
  * scope === "script" 时 base 为 `script:<priority>`（priority = 步序），**只有**
- * `layer === "intent"` 的形态是合法可解析键（`intent:<id>:script:<k>`）；其它 layer
- * 组合下本函数仍照拼（纯函数不抛），但 `parseRuleKey` 会判 null（fail closed）。
+ * 带意图前缀的形态是合法可解析键（`intent:<id>:script:<k>` 与分层形态
+ * `general:intent:<id>:script:<k>` 等）；其它 layer 组合下本函数仍照拼（纯函数不抛），
+ * 但 `parseRuleKey` 会判 null（fail closed）。
  */
 export function formatRuleKey(parts: RuleKeyParts): string {
   const bare = parts.scope === "phase"
@@ -122,7 +183,24 @@ export function formatRuleKey(parts: RuleKeyParts): string {
       : parts.layer === "single"
         ? `single:${parts.layerLabel ?? "?"}:`
         : `intent:${parts.intentId ?? "?"}:`
-  return `${parts.added === true ? "add:" : ""}${layerPrefix}${bare}`
+  // WP1：层前缀 + 意图前缀（层是 general/single 时 intentId 才会被消费；
+  // layer === "intent" 已在上面拼过意图段，故这里排除以免重复）。
+  const intentSuffix = parts.intentId !== undefined && parts.intentId !== null
+    && (parts.layer === "general" || parts.layer === "single")
+    ? `intent:${parts.intentId}:`
+    : ""
+  return `${parts.added === true ? "add:" : ""}${layerPrefix}${intentSuffix}${bare}`
+}
+
+/** `parseRuleKey` 的可选开关（WP1：分层意图形态只在显式 opt-in 下解析） */
+export interface RuleKeyParseOptions {
+  /**
+   * true ⇒ 额外接受**分层意图形态** `general:intent:<id>:…` /
+   * `single:<label>:intent:<id>:…`（含 `script` 步键）。缺省/false ⇒ 这些输入仍返回
+   * null（与旧实现逐字节一致：以前它们就是非法键面）。旧无前缀 `intent:<id>:…`
+   * **两种取值下都可读**（向后兼容）。
+   */
+  evolutionV3?: boolean
 }
 
 /**
@@ -132,11 +210,14 @@ export function formatRuleKey(parts: RuleKeyParts): string {
  * intent 前缀（`intent:<id>:global:<p>`）解析为 layer = { kind: "intent", id }，
  * 消费侧按需自行决定是否接受（P1 起 plan-patch 仍拒绝，见其 parseRuleRef）。
  *
- * **脚本步键**（§5.1）：`^script:(\d+)$` **且必须已解析出 `layer.kind === "intent"`**，
- * 否则返回 null（fail closed）——裸 `script:0` / `general:script:0` / `single:x:script:0`
- * 都不是合法键面。
+ * **分层意图形态**（WP1，`opts.evolutionV3 === true` 时才解析）：层前缀之后再吃一段
+ * `intent:<id>:`，得 `general_intent` / `single_intent` 两个判别值。
+ *
+ * **脚本步键**（§5.1）：`^script:(\d+)$` **且必须已解析出意图前缀**（`intent` /
+ * `general_intent` / `single_intent`），否则返回 null（fail closed）——裸 `script:0` /
+ * `general:script:0` / `single:x:script:0` 都不是合法键面。
  */
-export function parseRuleKey(key: string): ParsedRuleKey | null {
+export function parseRuleKey(key: string, opts?: RuleKeyParseOptions): ParsedRuleKey | null {
   if (typeof key !== "string" || key.length === 0) return null
   let rest = key
   let added = false
@@ -144,7 +225,8 @@ export function parseRuleKey(key: string): ParsedRuleKey | null {
     added = true
     rest = rest.slice(4)
   }
-  let layer: ParsedRuleKey["layer"]
+  let layer: ParsedRuleKeyLayer | undefined
+  let intentId: string | undefined
   if (rest.startsWith("general:")) {
     layer = { kind: "general" }
     rest = rest.slice("general:".length)
@@ -165,8 +247,18 @@ export function parseRuleKey(key: string): ParsedRuleKey | null {
     layer = { kind: "intent", id }
     rest = rest.slice(idx + 1)
   }
+  // WP1：层前缀之后可再叠一段意图前缀（仅显式 opt-in；否则整键照旧判 null）
+  if (opts?.evolutionV3 === true && (layer?.kind === "general" || layer?.kind === "single") && rest.startsWith("intent:")) {
+    const idx = rest.indexOf(":", "intent:".length)
+    if (idx < 0) return null
+    const id = rest.slice("intent:".length, idx)
+    if (id.length === 0) return null
+    intentId = id
+    rest = rest.slice(idx + 1)
+  }
   const base = (b: { scope: RuleScope; phaseId?: string; priority: number }): ParsedRuleKey => ({
     ...(layer !== undefined ? { layer } : {}),
+    ...(intentId !== undefined ? { intentId } : {}),
     ...b,
     ...(added ? { added: true } : {}),
   })
@@ -176,9 +268,11 @@ export function parseRuleKey(key: string): ParsedRuleKey | null {
   if (m) return base({ scope: "phase", phaseId: m[1], priority: Number(m[2]) })
   m = OPENING_KEY_RE.exec(rest)
   if (m) return base({ scope: "opening", priority: Number(m[1]) })
-  // 脚本步键：只在 intent 前缀下合法（§5.1：裸 / general / single 形态一律 fail closed）
+  // 脚本步键：只在意图前缀下合法（§5.1：裸 / general / single 形态一律 fail closed）
   m = SCRIPT_KEY_RE.exec(rest)
-  if (m && layer?.kind === "intent") return base({ scope: "script", priority: Number(m[1]) })
+  if (m && (layer?.kind === "intent" || intentId !== undefined)) {
+    return base({ scope: "script", priority: Number(m[1]) })
+  }
   return null
 }
 
@@ -197,6 +291,9 @@ export function parseRuleKey(key: string): ParsedRuleKey | null {
  *   （§4.4：意图的归属层由计划本身承载）；与运行期 trace 的 perRuleHits 键同域
  *   （plan-player-io 的 matchedRule 走同一拼键），故零命中告警/verdict ruleRef 校验
  *   与 perRuleHits 对得上。
+ * - **WP1 分层形态**：`layer` 参数给定时（portfolio 逐层调用）产出
+ *   `general:intent:<id>:…` / `single:<label>:intent:<id>:…`，但**仅当**
+ *   `opts.evolutionV3 === true`。缺省（不给层 / 不给开关）⇒ 逐字节等于旧键。
  * - 不 import game-plan-v2.ts：后者反向依赖本模块的 `formatRuleKey`（循环）。
  *   故结构视图按最小键面读取（`intents` 对 V1 计划不存在 ⇒ 恒空数组）。
  * - 防御：id 必须是非空字符串、`rules` 必须是数组、`priority` 必须是有限数字，
@@ -206,14 +303,31 @@ export function parseRuleKey(key: string): ParsedRuleKey | null {
 export interface IntentLocalRuleRef {
   intentId: string
   rule: DecisionRuleV1
-  /** canonical intent 层键 `intent:<id>:global:<p>` */
+  /** canonical / 分层 intent 层键 `intent:<id>:global:<p>` 或 `general:intent:<id>:global:<p>` */
   ref: string
 }
 
-export function intentLocalRulesOf(plan: RuleKeyPlanView): IntentLocalRuleRef[] {
+/** 意图键拼键的层标注（缺省 = canonical 无前缀形态） */
+function intentKeyLayerParts(
+  layer: { kind: "general" } | { kind: "single"; label: string } | undefined,
+  evolutionV3: boolean | undefined,
+): Pick<RuleKeyParts, "layer" | "layerLabel" | "intentId"> {
+  return evolutionV3 === true && layer !== undefined
+    ? layer.kind === "general"
+      ? { layer: "general" }
+      : { layer: "single", layerLabel: layer.label }
+    : { layer: "intent" }
+}
+
+export function intentLocalRulesOf(
+  plan: RuleKeyPlanView,
+  layer?: { kind: "general" } | { kind: "single"; label: string },
+  opts?: { evolutionV3?: boolean },
+): IntentLocalRuleRef[] {
   const out: IntentLocalRuleRef[] = []
   const intents = (plan as unknown as { intents?: unknown }).intents
   if (!Array.isArray(intents)) return out
+  const layerParts = intentKeyLayerParts(layer, opts?.evolutionV3)
   for (const raw of intents) {
     if (raw === null || typeof raw !== "object") continue
     const intent = raw as { id?: unknown; rules?: unknown }
@@ -226,7 +340,7 @@ export function intentLocalRulesOf(plan: RuleKeyPlanView): IntentLocalRuleRef[] 
       out.push({
         intentId,
         rule,
-        ref: formatRuleKey({ scope: "global", priority: rule.priority, layer: "intent", intentId }),
+        ref: formatRuleKey({ scope: "global", priority: rule.priority, ...layerParts, intentId }),
       })
     }
   }
@@ -258,10 +372,15 @@ export interface IntentScriptStepRef {
   step: Record<string, unknown>
 }
 
-export function intentScriptStepsOf(plan: RuleKeyPlanView): IntentScriptStepRef[] {
+export function intentScriptStepsOf(
+  plan: RuleKeyPlanView,
+  layer?: { kind: "general" } | { kind: "single"; label: string },
+  opts?: { evolutionV3?: boolean },
+): IntentScriptStepRef[] {
   const out: IntentScriptStepRef[] = []
   const intents = (plan as unknown as { intents?: unknown }).intents
   if (!Array.isArray(intents)) return out
+  const layerParts = intentKeyLayerParts(layer, opts?.evolutionV3)
   for (const raw of intents) {
     if (raw === null || typeof raw !== "object") continue
     const intent = raw as { id?: unknown; script?: unknown }
@@ -276,7 +395,7 @@ export function intentScriptStepsOf(plan: RuleKeyPlanView): IntentScriptStepRef[
       out.push({
         intentId,
         index,
-        ref: formatRuleKey({ scope: "script", priority: index, layer: "intent", intentId }),
+        ref: formatRuleKey({ scope: "script", priority: index, ...layerParts, intentId }),
         step: rawStep as Record<string, unknown>,
       })
     })
@@ -293,6 +412,11 @@ export function intentScriptStepsOf(plan: RuleKeyPlanView): IntentScriptStepRef[
  * H8：意图局部规则键按 canonical 形态 `intent:<id>:global:<p>` 纳入，**恒不带**
  * `layer` 前缀（含 portfolio 逐层调用——见 `intentLocalRulesOf` 的口径注记）。
  *
+ * WP1：`opts.evolutionV3 === true` 且给了 `layer` 时，意图局部规则/脚本步键改为
+ * **分层形态** `general:intent:<id>:…` / `single:<label>:intent:<id>:…`——与 trace
+ * （plan-player-io 的 `ruleKeyOf`）同一开关、同一拼键，否则白名单与实际键面不一致。
+ * 未给开关（缺省）⇒ 全部键逐字节等于旧实现。
+ *
  * 方案 B P1：脚本步键按 `intent:<id>:script:<k>` 纳入（§5.1：trace 白名单侧必须看得见）。
  * `opts.scriptSteps === false` 时排除（回放/离线声明键集用，见
  * `collectReplayDeclaredRuleKeys` 的切分点注记）。
@@ -300,7 +424,7 @@ export function intentScriptStepsOf(plan: RuleKeyPlanView): IntentScriptStepRef[
 export function collectRuleKeys(
   plan: RuleKeyPlanView,
   layer?: { kind: "general" } | { kind: "single"; label: string },
-  opts?: { scriptSteps?: boolean },
+  opts?: { scriptSteps?: boolean; evolutionV3?: boolean },
 ): Set<string> {
   const layerParts: Pick<RuleKeyParts, "layer" | "layerLabel"> = layer === undefined
     ? {}
@@ -316,9 +440,9 @@ export function collectRuleKeys(
       refs.add(formatRuleKey({ scope: "phase", phaseId: p.phaseId, priority: r.priority, ...layerParts }))
     }
   }
-  for (const { ref } of intentLocalRulesOf(plan)) refs.add(ref)
+  for (const { ref } of intentLocalRulesOf(plan, layer, opts)) refs.add(ref)
   if (opts?.scriptSteps !== false) {
-    for (const { ref } of intentScriptStepsOf(plan)) refs.add(ref)
+    for (const { ref } of intentScriptStepsOf(plan, layer, opts)) refs.add(ref)
   }
   const opening = plan.opening
   const hasOpening = (opening?.chooseActive?.length ?? 0) + (opening?.mulligan?.length ?? 0) + (opening?.reroll?.length ?? 0) > 0
@@ -346,10 +470,13 @@ export function collectRuleKeys(
  * 应改用本函数（`collectRuleRefs` 的薄包装内部同理）。本函数是那条切换的落点，
  * 已提供不依赖任何 cli 改动的机械判据（见 `rule-key.test.ts` / `plan-replay.test.ts`
  * 的"脚本键不进回放声明键集"用例）。
+ *
+ * WP1：`opts.evolutionV3` 与调用侧 trace / patch 保持同一开关（同 `collectRuleKeys`）。
  */
 export function collectReplayDeclaredRuleKeys(
   plan: RuleKeyPlanView,
   layer?: { kind: "general" } | { kind: "single"; label: string },
+  opts?: { evolutionV3?: boolean },
 ): Set<string> {
-  return collectRuleKeys(plan, layer, { scriptSteps: false })
+  return collectRuleKeys(plan, layer, { scriptSteps: false, ...opts })
 }

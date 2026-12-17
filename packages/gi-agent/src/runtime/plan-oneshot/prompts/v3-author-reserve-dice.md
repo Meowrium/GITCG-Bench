@@ -1,0 +1,1 @@
+and a rule may hold dice for a follow-up with a **joint reservation gate** when that follow-up is payable in the same round (both costs in one `when`, e.g. `dice.total >= 5` plus `dice.electro+omni >= 3` for "food now, burst this turn") — what is still wrong is reserving for a payoff that only exists next round, because dice do not carry over.

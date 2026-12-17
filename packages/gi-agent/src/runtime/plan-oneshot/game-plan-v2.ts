@@ -28,7 +28,7 @@
  * - `kind` / `evidence` 是纯元数据，不进入执行分支也不进入打分。
  */
 
-import type { ActionSpecV1, DecisionRuleV1, GamePlanV1, WhenConditionV1 } from "./game-plan-v1.js"
+import type { ActionSpecV1, DecisionRuleV1, GamePlanV1, HandPolicyV1, WhenConditionV1 } from "./game-plan-v1.js"
 import { formatRuleKey } from "./rule-key.js"
 
 /**
@@ -53,6 +53,15 @@ export type IntentTransitionReasonV2 =
 
 /** 窗口判定（success/fail/interrupt）的胜负值（trace `intentVerdict.verdict`） */
 export type IntentVerdictV2 = "success" | "fail" | "interrupt" | "max_actions_reached"
+
+/**
+ * 意图的**阶段类别**（V4；提案 §全周期状态机结构约束）。
+ *
+ * 闭集 `opening`（开局分叉）/ `convert`（中盘爆发或阵亡变轴）/ `close`（残局斩杀或控制锁定）。
+ * 本键是**纯标注**：v4.0 不参与执行与打分，只供「通用层意图必须覆盖三类阶段」的静态检查
+ * 读取（该检查属阶段三的提示词与结构校验，本阶段只提供字段与取值域校验）。
+ */
+export type IntentPhaseClassV4 = "opening" | "convert" | "close"
 
 /** 声明边：condition 复用 when 求值器（空数组 = 恒真，同 fields.ts 的 `evaluateWhenAll` 语义） */
 export interface IntentEdgeV2 {
@@ -191,6 +200,25 @@ export interface PlanIntentV2 {
     source: "author" | "skeleton" | "self_play_cluster" | "combat_window"
     confidence?: number
   }
+  /**
+   * 阶段类别标注（V4；**增量可选键**）。取值域见 `IntentPhaseClassV4`
+   * （opening / convert / close）。纯标注：不参与执行与打分，供阶段三的「通用层意图必须
+   * 覆盖 opening / convert / close 三类阶段」静态检查读取。省略 ⇒ 旧计划零影响。
+   */
+  phaseClass?: IntentPhaseClassV4
+  /**
+   * 是否允许**为抢下回合先手提前结束回合**（V4；**增量可选键**，提案 L140 的
+   * `allowEarlyEndForInitiative`）。`turn-solver.ts` 模块三消费：仅当本拍 `stepIntent`
+   * 返回的 `verdict` 判本意图 `success` 且本键为 `true`、且 `!opponent.declaredEnd` 时，
+   * 才允许提交提前 `declareEnd`。省略 = `false`（旧行为，绝不提前结束）。
+   */
+  allowEarlyEndForInitiative?: boolean
+  /**
+   * 意图级手牌策略（V4；**增量可选键**，与顶层 `GamePlanV1.handPolicy` 同形）。覆盖顺序见
+   * `HandPolicyV1`（意图 > 顶层）。省略 ⇒ 旧计划逐字节不变。进 `computePlanId` 与
+   * `v4BehaviorId`。
+   */
+  handPolicy?: HandPolicyV1
 }
 
 /** 新设计：GamePlanV2 = GamePlanV1 + intents（其余字段逐字不变；version 是唯一判别键） */

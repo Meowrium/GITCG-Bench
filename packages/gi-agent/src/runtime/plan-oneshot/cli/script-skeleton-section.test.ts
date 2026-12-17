@@ -207,8 +207,11 @@ describe("接线测试（源码级；防「写了但没接」）", () => {
   // 而断言里的多行 needle 写成 LF ⇒ 不归一会恒假红）
   const SRC = readFileSync(join(HERE, "run-plan-author.ts"), "utf-8").replace(/\r\n/g, "\n")
 
-  it("门控 = v2 && option-sequences on（与 ⑩ 同嵌套门控）；off/v1 臂不推导、不落旁档、不注入", () => {
-    expect(SRC).toContain('if (args.strategyForm === "v2" && args.optionSequences === "on") {')
+  it("门控 = v2 && option-sequences on（与 ⑩ 同嵌套门控），且 V3 显式 opt-in 同关；off/v1/V3 臂不推导、不落旁档、不注入", () => {
+    // 旧行为覆盖：V2 且 option-sequences on 时照旧推导 / 落旁档 / 注入（下面各条 needle）。
+    // V3 新禁用条件：`--evolution-v3` 的四臂统一关闭机械骨架 ⇒ 门控必须再要求
+    // `!args.evolutionV3`（骨架会把开局步序与充能坡道提前算好，污染多轴声明的心算测点）。
+    expect(SRC).toContain('if (!args.evolutionV3 && args.strategyForm === "v2" && args.optionSequences === "on") {')
     // 推导器与 mesh skeleton **同一输入对象**（单一事实来源）
     expect(SRC).toContain("const derived = deriveScriptSkeletons(meshInput!)")
     expect(SRC).toContain("const meshOutput: MeshSkeletonOutput = deriveMeshSkeleton(meshInput)")

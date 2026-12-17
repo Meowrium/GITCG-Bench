@@ -66,13 +66,38 @@
 
 import { createHash } from "node:crypto"
 import { Reaction, VERSIONS, type GameData } from "@gi-tcg/core"
-import type { GamePlanV1, DecisionRuleV1, MulliganRuleV1, SimpleWhenConditionV1, WhenConditionV1, PlanBudgetEntryV1 } from "./game-plan-v1.js"
+import type { GamePlanV1, DecisionRuleV1, MulliganRuleV1, RerollBucketV4, SimpleWhenConditionV1, WhenConditionV1, PlanBudgetEntryV1 } from "./game-plan-v1.js"
 import { isAnyOfWhenCondition, simpleWhenConditions, SCORE_FEATURE_NAMES } from "./game-plan-v1.js"
-import type { AnyGamePlanV1V2, GamePlanV2, IntentKindV2, PlanIntentV2, IntentEdgeV2 } from "./game-plan-v2.js"
+import type { AnyGamePlanV1V2, GamePlanV2, IntentKindV2, IntentPhaseClassV4, PlanIntentV2, IntentEdgeV2 } from "./game-plan-v2.js"
 import { planChancePathOf, validateChanceNode, type ChanceNodeV1 } from "./chance-node.js"
 import { isTautologicalWhen } from "./game-plan-v2.js"
-import { isKnownPlanField, isSequencePlanField, PLAN_FLAG_NAME_RE, ELEMENT_NAMES, MAX_TUNING_REACH_K } from "./fields.js"
+import {
+  isKnownPlanField,
+  isSequencePlanField,
+  // H11 布尔字段形状表与字段静态类型：2026-11 起**单一来源在 fields.ts**（公开只读接口），
+  // 本文件与 `expression/` 组件共同调用；提炼只移动声明，旧 issue 文本与行为不变。
+  isBooleanPlanField,
+  strictFieldType,
+  // 调和可达性字段的**同一编译实例**（求值 / 旧校验槽位腿 / 布尔形状表共用；不复制同形正则）
+  CAN_AFFORD_FIELD_RE,
+  PLAN_FLAG_NAME_RE,
+  ELEMENT_NAMES,
+  MAX_TUNING_REACH_K,
+} from "./fields.js"
 import { ACTION_CARD_ENTITY_TYPES, classifyCardRef, buildSkillOwnerIndex, type CardVocabulary } from "./action-ref-provenance.js"
+import {
+  ALLOWED_LOCAL_SEARCH_ACTION_KINDS,
+  ALLOWED_LOCAL_SEARCH_KEYS,
+  ALLOWED_LOCAL_SEARCH_PRUNING_KEYS,
+  ALLOWED_LOCAL_SEARCH_TRIGGERS,
+  ALLOWED_LOCAL_SEARCH_WEIGHT_KEYS,
+  MAX_LOCAL_SEARCH_BEAM_WIDTH,
+  MAX_LOCAL_SEARCH_DEPTH,
+  MAX_LOCAL_SEARCH_FAST_CHAIN,
+  MAX_LOCAL_SEARCH_NODES,
+  MAX_LOCAL_SEARCH_PER_GAME,
+  MAX_LOCAL_SEARCH_WEIGHT_ABS,
+} from "./local-search.js"
 import { INSERT_BEFORE_RE } from "./rule-chain.js"
 
 export { INSERT_BEFORE_RE }
@@ -165,6 +190,11 @@ export interface PlanValidationOptions {
    * 通过。缺省 `undefined` = 不检查（reflect / candidates / 归档装载的旧语义逐字节不变）。
    */
   intentsRequireV2?: boolean
+  /**
+   * 启用 GamePlanV2 意图/局部规则硬护栏（G1–G3 阻断、`repairable: true`，G4 劝告警告）。
+   * 缺省 `undefined` / `false` = 不检查（`batch-runner.ts`、历史归档与 V1 路径逐字节不变）。
+   */
+  strictV2IntentGuards?: boolean
 }
 
 /** F1 flag 使用账：置位域 + 引用点（referenced-never-set 警告用） */
@@ -355,7 +385,6 @@ const ENTITY_VAR_RE = /^(self|opponent)\.(summons|supports)\.(\d+)\.var\.([A-Za-
  * - `dice.canReach.<element>Omni.withinTunings.<K>`：K 域腿（元素已由白名单闭集限死）。
  * 两者的 K 都走 {@link validateTuningReachDomain}（**词表无关**，无版本数据时同样判）。
  */
-const SELF_CAN_AFFORD_RE = /^self\.canAfford\.(\d+)\.withinTunings\.(\d+)$/
 const DICE_CAN_REACH_RE = /^dice\.canReach\.(cryo|hydro|pyro|electro|anemo|geo|dendro)Omni\.withinTunings\.(\d+)$/
 
 /**
@@ -367,7 +396,7 @@ const DICE_CAN_REACH_RE = /^dice\.canReach\.(cryo|hydro|pyro|electro|anemo|geo|d
  * 本腿**不需要词表 / charCtx**（形态已由白名单保证），无版本数据时同样生效。
  */
 function validateTuningReachDomain(field: string, path: string, issues: PlanValidationIssue[]): void {
-  const m = SELF_CAN_AFFORD_RE.exec(field) ?? DICE_CAN_REACH_RE.exec(field)
+  const m = CAN_AFFORD_FIELD_RE.exec(field) ?? DICE_CAN_REACH_RE.exec(field)
   if (!m) return
   const k = Number(m[2])
   if (!Number.isInteger(k) || k < 0 || k > MAX_TUNING_REACH_K) {
@@ -415,6 +444,14 @@ const INTENT_KINDS = new Set<IntentKindV2>(["setup", "pivot", "convert", "burst"
  */
 type EvidenceSource = "author" | "skeleton" | "self_play_cluster" | "combat_window"
 const EVIDENCE_SOURCES = new Set<EvidenceSource>(["author", "skeleton", "self_play_cluster", "combat_window"])
+/**
+ * V4 表达力扩展的闭词表（增量可选键；省略 ⇒ 旧计划零影响）：
+ * `intent.phaseClass` 的取值域，与 `game-plan-v2.ts` 的 `IntentPhaseClassV4` 逐值对应
+ * （类型与校验器两处，值集改动须同步）。
+ */
+const INTENT_PHASE_CLASSES = new Set<IntentPhaseClassV4>(["opening", "convert", "close"])
+/** 元素桶允许的元素名：**不含 omni**（万能骰由 `RerollRuleV1.keepOmni` 管，不是元素桶） */
+const BUCKET_ELEMENT_NAMES = new Set<string>(ELEMENT_NAMES)
 
 // ── 方案 B P1：意图脚本（`intent.script`）的封闭集（§3.5 #13–#20a）────────────
 //
@@ -468,55 +505,11 @@ function typeLabelOf(v: unknown): string {
 }
 
 /**
- * 布尔语义 when 字段的**形状镜像表**（H11，2026-09-20）：下列字段在 fields.ts 的
- * `resolvePlanField` / `resolveSequenceField` / `resolveThreatField` 里返回
- * **boolean**，而运行时的 `compare()`（fields.ts）只做
- * ① 数字字符串 → number、② boolean ↔ number 两种同化，**没有 boolean ↔ string
- * 同化** ⇒ 字面量 `"true"` / `"false"` 走 `actual === expected` 恒假 = 静默死条件
- * （LLM 常见形态 `{"field":"plan.flag.x","op":"==","value":"true"}`）。
- *
- * 同步纪律：本表是 fields.ts 的**只读形状镜像**（fields.ts 不在本次改动范围），命中
- * 以下分支之一即布尔：
- *   characterField 的 `alive` / `satied`；`hand.hasCard.<id>`；
- *   `hand.attached.<id>` / `hand.<cardDefId>.attached.<id>`；
- *   `(self|opponent).declaredEnd`；`plan.(flag|turnFlag).<name>`；
- *   `self.skillUsedThisTurn.<type>`；`self.cardPlayedThisTurn.<defId>`；
- *   `*.hasStatus.<id>`；`*.(summons|supports).has.<id>`；`*.combatStatus.has.<id>`；
- *   `*.equipped.<tag>`；`opp.threat.lethal` / `opp.threat.burstReady`；
- *   `self.canAfford.<skill defId>.withinTunings.<K>`（L1-6）。
- * 改 fields.ts 的布尔分支时必须同步本表（对账用例见 validate-robustness.test.ts）。
+ * 布尔语义 when 字段的**形状镜像表**（H11，2026-09-20）：**已提炼到 `fields.ts`**
+ * （`BOOLEAN_FIELD_PATTERNS` / `isBooleanPlanField` / `strictFieldType`，2026-11），
+ * 本文件与 `expression/` 组件共用同一份声明，避免第三份字段类型表。同步纪律见
+ * fields.ts 的同名注记。
  */
-const BOOLEAN_FIELD_PATTERNS: readonly RegExp[] = [
-  /^(self|opponent)\.active\.(alive|satied)$/,
-  /^(self|opponent)\.characters\.\d+\.(alive|satied)$/,
-  /^hand\.hasCard\.\d+$/,
-  /^hand\.attached\.\d+$/,
-  /^hand\.\d+\.attached\.\d+$/,
-  /^(self|opponent)\.declaredEnd$/,
-  /^plan\.(flag|turnFlag)\.[A-Za-z][A-Za-z0-9_]{0,31}$/,
-  /^self\.skillUsedThisTurn\.(normal_attack|elemental_skill|burst)$/,
-  /^self\.cardPlayedThisTurn\.\d+$/,
-  /^(self|opponent)\.(active|characters\.\d+)\.hasStatus\.\d+$/,
-  /^(self|opponent)\.(summons|supports)\.has\.\d+$/,
-  /^(self|opponent)\.combatStatus\.has\.\d+$/,
-  /^(self|opponent)\.(active|characters\.\d+)\.equipped\.[a-z_]+$/,
-  /^opp\.threat\.(lethal|burstReady)$/,
-  // L1-6：调和可达性（`self.canAfford.…` 返回 boolean；`dice.canReach.…` 返回 number，不入表）
-  SELF_CAN_AFFORD_RE,
-]
-
-/** 该 when 字段是否为布尔语义（见 BOOLEAN_FIELD_PATTERNS 的同步纪律） */
-function isBooleanPlanField(field: string): boolean {
-  return BOOLEAN_FIELD_PATTERNS.some((re) => re.test(field))
-}
-
-// Only classify a field after isKnownPlanField accepted it. In particular an entity
-// variable named `aura` or a flag named `phase` is not a character's aura / phase id.
-function strictFieldType(field: string): "boolean" | "number" | "string" {
-  if (isBooleanPlanField(field) || field === "self.firstMoverThisRound" || field === "self.canActAgainThisTurn") return "boolean"
-  if (field === "phase" || field === "self.lastActionCase" || /^(self|opponent)\.(active|characters\.\d+)\.(aura|element)$/.test(field)) return "string"
-  return "number"
-}
 
 function checkKeys(raw: unknown, path: string, keys: readonly string[], issues: PlanValidationIssue[]): void {
   if (!isPlainObject(raw)) return
@@ -660,7 +653,7 @@ function validateWhenRefExistence(
   // ② 角色技能但归属角色不在我方牌表 ⇒ 硬 issue（我们根本执行不了它）；
   //    牌技能但归属牌不在我方牌表 ⇒ **劝告性 warning**（引擎造牌仍可能让它进手牌，
   //    与 `hand.hasCard` 的造牌逃生口同口径）。
-  m = SELF_CAN_AFFORD_RE.exec(field)
+  m = CAN_AFFORD_FIELD_RE.exec(field)
   if (m) {
     const skillDefId = Number(m[1])
     const owner = vocab?.skillOwner.get(skillDefId)
@@ -1015,6 +1008,236 @@ function playableSkillTypeOf(vocab: PlanVocab, characterDefId: number, skillDefI
     return typeof skill.skillType === "string" ? skill.skillType : null
   }
   return null
+}
+
+/**
+ * V4：手牌策略（`handPolicy`）的结构与域校验。
+ *
+ * **单一实现**：顶层 `GamePlanV1.handPolicy` 与意图级 `PlanIntentV2.handPolicy` 同形同判据，
+ * 只差路径前缀（`handPolicy` vs `intents[i].handPolicy`），由调用方传 `path`。
+ *
+ * 判据（本阶段只判**声明自身的形状/类型/牌表归属**与机制上必死的矛盾，不判策略好坏）：
+ * - 三组列表 `protect` / `preferDiscard` / `latePlayMaxRound`，键面封闭（strict 路径）；
+ * - 每个条目 `cardDefId` 必须是正整数且**在本副牌内**（手牌只可能来自牌组，牌组外 id 是死声明）；
+ * - `when` 走与规则链**完全同一**的 when 通道（`validateWhen`）；
+ * - `priority` / `lastRound` / `round` 的取值域（见 `HandPolicyEntryV1`）；
+ * - 同一 `cardDefId` 在 `protect` 与 `preferDiscard` 两组里**条件完全相同**才算矛盾
+ *   （自相矛盾：既"严禁调和丢弃"又"优先调和丢弃"）；条件不同的同 id 是合法用法
+ *   （同一张牌在不同轮次从"必须留"变成"优先弃"，且保护恒优先于偏好弃）。
+ */
+function validateLocalSearch(
+  raw: unknown,
+  path: string,
+  issues: PlanValidationIssue[],
+  warnings: PlanValidationIssue[],
+  charCtx: WhenCharContext,
+  sequenceFields: boolean,
+  usage: PlanFlagUsage,
+): void {
+  if (raw === undefined) return
+  if (!isPlainObject(raw)) {
+    issues.push(fail(path, `localSearch must be an object (got ${typeLabelOf(raw)})`))
+    return
+  }
+  if (charCtx.strictRaw) checkKeys(raw, path, [...ALLOWED_LOCAL_SEARCH_KEYS], issues)
+
+  if (typeof raw.enabled !== "boolean") {
+    issues.push(fail(`${path}.enabled`, `localSearch.enabled must be boolean`))
+  }
+  if (!Array.isArray(raw.triggers) || raw.triggers.length === 0) {
+    issues.push(fail(`${path}.triggers`, `localSearch.triggers must be a non-empty array`))
+  } else {
+    const allowedTrig = new Set<string>(ALLOWED_LOCAL_SEARCH_TRIGGERS)
+    raw.triggers.forEach((t, idx) => {
+      if (typeof t !== "string" || !allowedTrig.has(t)) {
+        issues.push(fail(`${path}.triggers[${idx}]`, `unknown trigger ${String(t)} (allowed: ${ALLOWED_LOCAL_SEARCH_TRIGGERS.join(" / ")})`))
+      }
+    })
+  }
+  if (raw.when !== undefined) {
+    validateWhen(raw.when as WhenConditionV1[] | undefined, `${path}.when`, issues, charCtx, warnings, sequenceFields, usage)
+  }
+
+  const checkIntRange = (val: unknown, key: string, min: number, max: number): void => {
+    if (typeof val !== "number" || !Number.isSafeInteger(val) || val < min || val > max) {
+      issues.push(fail(`${path}.${key}`, `localSearch.${key} must be an integer in [${min}, ${max}] (got ${String(val)})`))
+    }
+  }
+  checkIntRange(raw.maxDepth, "maxDepth", 1, MAX_LOCAL_SEARCH_DEPTH)
+  checkIntRange(raw.beamWidth, "beamWidth", 1, MAX_LOCAL_SEARCH_BEAM_WIDTH)
+  checkIntRange(raw.maxNodes, "maxNodes", 1, MAX_LOCAL_SEARCH_NODES)
+  if (raw.maxSearchesPerGame !== undefined) checkIntRange(raw.maxSearchesPerGame, "maxSearchesPerGame", 1, MAX_LOCAL_SEARCH_PER_GAME)
+  if (raw.fastChainLimit !== undefined) checkIntRange(raw.fastChainLimit, "fastChainLimit", 0, MAX_LOCAL_SEARCH_FAST_CHAIN)
+  if (raw.includeOpponentReply !== undefined && typeof raw.includeOpponentReply !== "boolean") {
+    issues.push(fail(`${path}.includeOpponentReply`, `localSearch.includeOpponentReply must be boolean`))
+  }
+  if (raw.overrideMargin !== undefined) {
+    if (typeof raw.overrideMargin !== "number" || !Number.isFinite(raw.overrideMargin) || raw.overrideMargin < 0 || raw.overrideMargin > MAX_LOCAL_SEARCH_WEIGHT_ABS) {
+      issues.push(fail(`${path}.overrideMargin`, `localSearch.overrideMargin must be a finite number in [0, ${MAX_LOCAL_SEARCH_WEIGHT_ABS}]`))
+    }
+  }
+  if (raw.candidateKinds !== undefined) {
+    if (!Array.isArray(raw.candidateKinds) || raw.candidateKinds.length === 0) {
+      issues.push(fail(`${path}.candidateKinds`, `localSearch.candidateKinds must be a non-empty array when provided`))
+    } else {
+      const allowedKinds = new Set<string>(ALLOWED_LOCAL_SEARCH_ACTION_KINDS)
+      raw.candidateKinds.forEach((k, idx) => {
+        if (typeof k !== "string" || !allowedKinds.has(k)) {
+          issues.push(fail(`${path}.candidateKinds[${idx}]`, `unknown action kind ${String(k)} (allowed: ${ALLOWED_LOCAL_SEARCH_ACTION_KINDS.join(" / ")})`))
+        }
+      })
+    }
+  }
+  if (raw.pruning !== undefined) {
+    if (!isPlainObject(raw.pruning)) {
+      issues.push(fail(`${path}.pruning`, `localSearch.pruning must be an object`))
+    } else {
+      if (charCtx.strictRaw) checkKeys(raw.pruning, `${path}.pruning`, [...ALLOWED_LOCAL_SEARCH_PRUNING_KEYS], issues)
+      for (const k of ALLOWED_LOCAL_SEARCH_PRUNING_KEYS) {
+        const v = raw.pruning[k]
+        if (v !== undefined && typeof v !== "boolean") {
+          issues.push(fail(`${path}.pruning.${k}`, `localSearch.pruning.${k} must be boolean`))
+        }
+      }
+    }
+  }
+  if (!isPlainObject(raw.leafWeights)) {
+    issues.push(fail(`${path}.leafWeights`, `localSearch.leafWeights must be an object`))
+  } else {
+    const weightsObj = raw.leafWeights as Record<string, unknown>
+    if (charCtx.strictRaw) checkKeys(weightsObj, `${path}.leafWeights`, [...ALLOWED_LOCAL_SEARCH_WEIGHT_KEYS], issues)
+    const presentKeys = ALLOWED_LOCAL_SEARCH_WEIGHT_KEYS.filter((k) => weightsObj[k] !== undefined)
+    if (presentKeys.length === 0) {
+      issues.push(fail(`${path}.leafWeights`, `localSearch.leafWeights must specify at least one weight`))
+    }
+    for (const k of presentKeys) {
+      const v = weightsObj[k]
+      if (typeof v !== "number" || !Number.isFinite(v) || Math.abs(v) > MAX_LOCAL_SEARCH_WEIGHT_ABS) {
+        issues.push(fail(`${path}.leafWeights.${k}`, `localSearch.leafWeights.${k} must be finite within [-${MAX_LOCAL_SEARCH_WEIGHT_ABS}, ${MAX_LOCAL_SEARCH_WEIGHT_ABS}]`))
+      } else if (k === "wastedDicePenalty" && v < 0) {
+        issues.push(fail(`${path}.leafWeights.wastedDicePenalty`, `wastedDicePenalty must be >= 0 (subtracted per wasted die)`))
+      }
+    }
+  }
+}
+
+function validateHandPolicy(
+  raw: unknown,
+  path: string,
+  issues: PlanValidationIssue[],
+  warnings: PlanValidationIssue[],
+  deckCards: Set<number>,
+  charCtx: WhenCharContext,
+  sequenceFields: boolean,
+  usage: PlanFlagUsage,
+): void {
+  if (raw === undefined) return
+  if (!isPlainObject(raw)) {
+    issues.push(fail(path, `handPolicy must be an object {protect?, preferDiscard?, latePlayMaxRound?} (got ${typeLabelOf(raw)})`))
+    return
+  }
+  if (charCtx.strictRaw) checkKeys(raw, path, ["protect", "preferDiscard", "latePlayMaxRound"], issues)
+  /** card 归属判据（三组共用；牌组外 ⇒ issue） */
+  const cardIdOf = (entry: Record<string, unknown>, p: string): number | null => {
+    const id = entry.cardDefId
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) {
+      issues.push(fail(`${p}.cardDefId`, `expected a card definition id (positive integer, got ${String(id)})`))
+      return null
+    }
+    if (!deckCards.has(id)) {
+      issues.push(fail(`${p}.cardDefId`, `card ${id} not in deck (a hand policy can only name cards the deck can actually hold)`, true))
+      return null
+    }
+    return id
+  }
+  /** 同一 id 在 protect/preferDiscard 里的条目（判"条件完全相同的矛盾声明"用） */
+  const declared = new Map<number, Array<{ group: "protect" | "preferDiscard"; path: string; whenKey: string; lastRound: number | null }>>()
+  for (const group of ["protect", "preferDiscard"] as const) {
+    const list = raw[group]
+    if (list === undefined) continue
+    if (!Array.isArray(list)) {
+      issues.push(fail(`${path}.${group}`, "must be an array of hand policy entries"))
+      continue
+    }
+    const seenInGroup = new Map<number, string>()
+    list.forEach((rawEntry, i) => {
+      const p = `${path}.${group}[${i}]`
+      if (!isPlainObject(rawEntry)) {
+        issues.push(fail(p, `hand policy entry must be an object {cardDefId, when?, priority?, lastRound?, reason?} (got ${typeLabelOf(rawEntry)})`))
+        return
+      }
+      if (charCtx.strictRaw) checkKeys(rawEntry, p, ["cardDefId", "when", "priority", "lastRound", "reason"], issues)
+      const id = cardIdOf(rawEntry, p)
+      if (rawEntry.priority !== undefined && (typeof rawEntry.priority !== "number" || !Number.isFinite(rawEntry.priority))) {
+        issues.push(fail(`${p}.priority`, "expected a finite number (larger wins within the same list: protect = stronger, preferDiscard = discarded sooner; this is the DESCENDING counterpart of DecisionRuleV1.priority, which is ascending)"))
+      }
+      const lastRoundRaw = rawEntry.lastRound
+      if (lastRoundRaw !== undefined && (typeof lastRoundRaw !== "number" || !Number.isSafeInteger(lastRoundRaw) || lastRoundRaw < 1)) {
+        issues.push(fail(`${p}.lastRound`, "expected a positive integer round number (this entry stops applying once round > lastRound; it does not block playing the card — that is latePlayMaxRound.round)"))
+      }
+      if (rawEntry.reason !== undefined && typeof rawEntry.reason !== "string") {
+        issues.push(fail(`${p}.reason`, `expected a string (got ${typeLabelOf(rawEntry.reason)})`))
+      }
+      validateWhen(rawEntry.when as WhenConditionV1[] | undefined, `${p}.when`, issues, charCtx, warnings, sequenceFields, usage)
+      if (id === null) return
+      const prev = seenInGroup.get(id)
+      if (prev !== undefined) {
+        warnings.push(fail(`${p}.cardDefId`, `card ${id} is declared twice in handPolicy.${group} (first at ${prev}) — the duplicate entry only adds an ambiguous second priority for the same card`))
+      } else {
+        seenInGroup.set(id, p)
+      }
+      const lastRound = typeof rawEntry.lastRound === "number" ? rawEntry.lastRound : null
+      const entry = { group, path: p, whenKey: stableStringify(rawEntry.when ?? []), lastRound }
+      const bucket = declared.get(id)
+      if (bucket === undefined) declared.set(id, [entry])
+      else bucket.push(entry)
+    })
+  }
+  // 同 id 跨组：只有 when 与过期窗口**完全相同**才拒收（既严禁弃又优先弃 = 机械自相矛盾）
+  for (const [id, entries] of declared) {
+    const protect = entries.filter((e) => e.group === "protect")
+    const prefer = entries.filter((e) => e.group === "preferDiscard")
+    if (protect.length === 0 || prefer.length === 0) continue
+    for (const a of protect) {
+      for (const b of prefer) {
+        if (a.whenKey !== b.whenKey || a.lastRound !== b.lastRound) continue
+        issues.push(fail(`${b.path}.cardDefId`, `card ${id} is declared in both handPolicy.protect (${a.path}) and handPolicy.preferDiscard with identical conditions: it can neither be tuned away nor be the first tuning fodder — differentiate them with distinct \`when\` / \`lastRound\` (protect wins over preferDiscard per the L101 order) or keep the card in exactly one list`))
+      }
+    }
+  }
+  // 第三组：延迟兑付牌的最晚施放回合（超回合**拒打**，不是按血量一类的启发式硬拦）
+  const late = raw.latePlayMaxRound
+  if (late !== undefined) {
+    if (!Array.isArray(late)) {
+      issues.push(fail(`${path}.latePlayMaxRound`, "must be an array of {cardDefId, when?, round, reason?} entries"))
+    } else {
+      const seenInLate = new Map<number, string>()
+      late.forEach((rawEntry, i) => {
+        const p = `${path}.latePlayMaxRound[${i}]`
+        if (!isPlainObject(rawEntry)) {
+          issues.push(fail(p, `latePlayMaxRound entry must be an object {cardDefId, when?, round, reason?} (got ${typeLabelOf(rawEntry)})`))
+          return
+        }
+        if (charCtx.strictRaw) checkKeys(rawEntry, p, ["cardDefId", "when", "round", "reason"], issues)
+        const id = cardIdOf(rawEntry, p)
+        const round = rawEntry.round
+        if (typeof round !== "number" || !Number.isSafeInteger(round) || round < 1) {
+          issues.push(fail(`${p}.round`, `expected a positive integer round number (the latest round this card may still be played; later rounds make its playCard candidates refused, got ${String(round)})`))
+        }
+        if (rawEntry.reason !== undefined && typeof rawEntry.reason !== "string") {
+          issues.push(fail(`${p}.reason`, `expected a string (got ${typeLabelOf(rawEntry.reason)})`))
+        }
+        validateWhen(rawEntry.when as WhenConditionV1[] | undefined, `${p}.when`, issues, charCtx, warnings, sequenceFields, usage)
+        if (id === null) return
+        const prev = seenInLate.get(id)
+        if (prev !== undefined) {
+          warnings.push(fail(`${p}.cardDefId`, `card ${id} is declared twice in handPolicy.latePlayMaxRound (first at ${prev}) — when the two entries disagree on \`when\`, the effective deadline becomes order-dependent`))
+        } else {
+          seenInLate.set(id, p)
+        }
+      })
+    }
+  }
 }
 
 /**
@@ -2250,6 +2473,18 @@ function validateIntents(
     if (intent.kind !== undefined && !INTENT_KINDS.has(intent.kind)) {
       issues.push(fail(`${p}.kind`, `unknown intent kind: ${String(intent.kind)} (allowed: setup/pivot/convert/burst/survive/exit)`))
     }
+    // ── V4 表达力扩展（增量可选键；省略 ⇒ 旧计划零影响）──────────────────────
+    // 阶段类别：闭词表。纯标注，供阶段三的「通用层意图必须覆盖 opening/convert/close」
+    // 静态检查读取；本阶段只判取值域（不做覆盖度检查，那是阶段三的提示词与结构校验）。
+    if (intent.phaseClass !== undefined && !INTENT_PHASE_CLASSES.has(intent.phaseClass)) {
+      issues.push(fail(`${p}.phaseClass`, `unknown phaseClass: ${String(intent.phaseClass)} (allowed: opening / convert / close — the closed stage vocabulary the V4 stage-coverage check reads)`))
+    }
+    // 抢先手早结束开关：boolean。运行时求解器（turn-solver 模块三）消费本键做闸，缺省 false。
+    if (intent.allowEarlyEndForInitiative !== undefined && typeof intent.allowEarlyEndForInitiative !== "boolean") {
+      issues.push(fail(`${p}.allowEarlyEndForInitiative`, `must be a boolean (got ${typeLabelOf(intent.allowEarlyEndForInitiative)})`))
+    }
+    // 意图级手牌策略：与顶层 handPolicy **同一实现**（只换路径前缀）
+    validateHandPolicy((intent as { handPolicy?: unknown }).handPolicy, `${p}.handPolicy`, issues, warnings, deckCards, charCtx, sequenceFields, usage)
     // F11（2026-09-20）：`label` 此前无类型校验——它进 trace / prompt 渲染，
     // 非字符串会以 `[object Object]` 一类形态漏进人读产物。
     if (intent.label !== undefined && typeof intent.label !== "string") {
@@ -2464,6 +2699,47 @@ export function intentStructuralIssues(intents: unknown): string[] {
     if (intent.kind !== undefined && !INTENT_KINDS.has(intent.kind as never)) {
       out.push(`intents[${index}].kind is unknown: ${String(intent.kind)} (allowed: setup/pivot/convert/burst/survive/exit)`)
     }
+    // V4 表达力扩展的无 ctx 结构腿（patch 合并后的守卫；牌表归属仍需完整 validate）：
+    // phaseClass 闭集 / allowEarlyEndForInitiative 布尔 / handPolicy 三组均为数组
+    if (intent.phaseClass !== undefined && !INTENT_PHASE_CLASSES.has(intent.phaseClass as never)) {
+      out.push(`intents[${index}].phaseClass is unknown: ${String(intent.phaseClass)} (allowed: opening/convert/close)`)
+    }
+    if (intent.allowEarlyEndForInitiative !== undefined && typeof intent.allowEarlyEndForInitiative !== "boolean") {
+      out.push(`intents[${index}].allowEarlyEndForInitiative must be a boolean`)
+    }
+    if (intent.handPolicy !== undefined) {
+      const hp = intent.handPolicy as unknown
+      if (hp === null || typeof hp !== "object" || Array.isArray(hp)) {
+        out.push(`intents[${index}].handPolicy must be an object {protect?, preferDiscard?, latePlayMaxRound?}`)
+      } else {
+        for (const group of ["protect", "preferDiscard", "latePlayMaxRound"] as const) {
+          const list = (hp as Record<string, unknown>)[group]
+          if (list !== undefined && !Array.isArray(list)) out.push(`intents[${index}].handPolicy.${group} must be an array`)
+        }
+        for (const group of ["protect", "preferDiscard"] as const) {
+          const list = (hp as Record<string, unknown>)[group]
+          if (!Array.isArray(list)) continue
+          list.forEach((entry, j) => {
+            if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+              out.push(`intents[${index}].handPolicy.${group}[${j}] must be an object {cardDefId, when?, priority?, lastRound?, reason?}`)
+            } else if (typeof (entry as { cardDefId?: unknown }).cardDefId !== "number") {
+              out.push(`intents[${index}].handPolicy.${group}[${j}].cardDefId must be a number`)
+            }
+          })
+        }
+        const late = (hp as Record<string, unknown>).latePlayMaxRound
+        if (Array.isArray(late)) {
+          late.forEach((entry, j) => {
+            if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+              out.push(`intents[${index}].handPolicy.latePlayMaxRound[${j}] must be an object {cardDefId, when?, round, reason?}`)
+            } else {
+              if (typeof (entry as { cardDefId?: unknown }).cardDefId !== "number") out.push(`intents[${index}].handPolicy.latePlayMaxRound[${j}].cardDefId must be a number`)
+              if (typeof (entry as { round?: unknown }).round !== "number") out.push(`intents[${index}].handPolicy.latePlayMaxRound[${j}].round must be a number`)
+            }
+          })
+        }
+      }
+    }
     // #12 evidence
     if (intent.evidence !== undefined) {
       const ev = intent.evidence as unknown
@@ -2580,8 +2856,8 @@ export function validateGamePlan(
   }
   if (opts?.strictRaw) {
     const allowedTopKeys = (plan as { version?: unknown }).version === "GamePlanV2"
-      ? ["version", "planId", "parentPlanId", "derivedFromPlanId", "createdAt", "author", "context", "predictions", "opening", "selectCard", "phases", "rules", "intents", "fallback", "sampling", "roles", "budget", "values", "chance"]
-      : ["version", "planId", "parentPlanId", "derivedFromPlanId", "createdAt", "author", "context", "predictions", "opening", "selectCard", "phases", "rules", "fallback", "sampling", "roles", "budget", "values", "chance"]
+      ? ["version", "planId", "parentPlanId", "derivedFromPlanId", "createdAt", "author", "context", "predictions", "opening", "selectCard", "onDefeatChooseActive", "handPolicy", "localSearch", "phases", "rules", "intents", "fallback", "sampling", "roles", "budget", "values", "chance"]
+      : ["version", "planId", "parentPlanId", "derivedFromPlanId", "createdAt", "author", "context", "predictions", "opening", "selectCard", "onDefeatChooseActive", "handPolicy", "localSearch", "phases", "rules", "fallback", "sampling", "roles", "budget", "values", "chance"]
     checkKeys(plan, "", allowedTopKeys, issues)
     checkKeys(plan.context, "context", ["deckCode", "opponent", "gameVersion"], issues)
     checkKeys(plan.context?.opponent, "context.opponent", plan.context?.opponent?.kind === "known_deck" ? ["kind", "deckCode"] : ["kind"], issues)
@@ -2916,19 +3192,40 @@ export function validateGamePlan(
       }
     }
   })
+  // V4（分桶重投的作用域过滤）：`intentIds` 必须闭合到本计划 `intents[].id`。意图集合就地
+  // 算出——`validateIntents` 在全局规则之后才跑，此处拿不到它的返回值（也不需要它的结论）。
+  const planIntentIds = new Set<string>()
+  if (isV2) {
+    for (const raw of Array.isArray((plan as GamePlanV2).intents) ? ((plan as GamePlanV2).intents as unknown[]) : []) {
+      if (isPlainObject(raw) && typeof raw.id === "string" && raw.id.length > 0) planIntentIds.add(raw.id)
+    }
+  }
   openingArr(plan.opening?.reroll, "opening.reroll").forEach((rule, i) => {
     const p = `opening.reroll[${i}]`
     // M3 成员守卫：`[null]` 此前在 rule.keepElements 处抛 TypeError
     if (!isPlainObject(rule)) {
-      issues.push(fail(p, `reroll entry must be an object {when?, keepElements, minKeep?, reason} (got ${typeLabelOf(rule)})`))
+      issues.push(fail(p, `reroll entry must be an object {when?, keepElements?, buckets?, keepOmni?, intentIds?, minKeep?, reason} (got ${typeLabelOf(rule)})`))
       return
     }
+    /**
+     * V4：`buckets` 非空即「分桶口径」，此时 `keepElements` 可省略（提案 L59–74 的样例只写
+     * buckets + keepOmni + intentIds）。旧条目（无 buckets）仍按 keepElements 必填口径校验，
+     * 旧行为与旧报错文案逐字节不变。
+     */
+    const bucketsDeclared = rule.buckets !== undefined
+    const bucketsUsable = Array.isArray(rule.buckets) && rule.buckets.length > 0
     if (opts?.strictRaw) {
-      checkKeys(rule, p, ["when", "keepElements", "minKeep", "reason"], issues)
+      checkKeys(rule, p, ["when", "keepElements", "minKeep", "buckets", "keepOmni", "intentIds", "reason"], issues)
       if (typeof rule.reason !== "string" || !rule.reason.trim()) issues.push(fail(`${p}.reason`, "reason is required"))
       if (rule.minKeep !== undefined && (!Number.isSafeInteger(rule.minKeep) || rule.minKeep < 0)) issues.push(fail(`${p}.minKeep`, "expected a nonnegative integer"))
     }
-    if (!Array.isArray(rule.keepElements) || rule.keepElements.length === 0) {
+    if (rule.keepElements === undefined) {
+      if (!bucketsUsable) {
+        issues.push(fail(`${p}.keepElements`, bucketsDeclared
+          ? "must be a non-empty array (or give a non-empty `buckets`): neither keepElements nor a usable buckets array declares what to keep"
+          : "must be a non-empty array"))
+      }
+    } else if (!Array.isArray(rule.keepElements) || rule.keepElements.length === 0) {
       issues.push(fail(`${p}.keepElements`, "must be a non-empty array"))
     } else {
       rule.keepElements.forEach((el, j) => {
@@ -2937,9 +3234,101 @@ export function validateGamePlan(
         }
       })
     }
+    // ── V4 `buckets`：形状 + 闭集 + 取值域 ──────────────────────────────
+    if (bucketsDeclared) {
+      if (!Array.isArray(rule.buckets) || rule.buckets.length === 0) {
+        issues.push(fail(`${p}.buckets`, "must be a non-empty array of buckets ({kind, element?, count, priority?})"))
+      } else {
+        rule.buckets.forEach((bucket, j) => {
+          const bp = `${p}.buckets[${j}]`
+          // M3 成员守卫（同一「任何 JSON 输入只产生 issues」契约）
+          if (!isPlainObject(bucket)) {
+            issues.push(fail(bp, `bucket must be an object {kind, element?, count, priority?} (got ${typeLabelOf(bucket)})`))
+            return
+          }
+          if (opts?.strictRaw) checkKeys(bucket, bp, ["kind", "element", "count", "priority"], issues)
+          if (bucket.kind !== "element" && bucket.kind !== "anySame") {
+            issues.push(fail(`${bp}.kind`, `unknown bucket kind: ${String(bucket.kind)} (allowed: element / anySame)`))
+          }
+          if (bucket.kind === "element") {
+            if (bucket.element === undefined) {
+              issues.push(fail(`${bp}.element`, "element buckets require `element` (cryo/hydro/pyro/electro/anemo/geo/dendro)"))
+            } else if (typeof bucket.element !== "string" || !BUCKET_ELEMENT_NAMES.has(bucket.element)) {
+              issues.push(fail(`${bp}.element`, `unknown element: ${String(bucket.element)} (allowed: ${ELEMENT_NAMES.join("/")}; omni is not an element bucket — control it with keepOmni)`))
+            }
+          } else if (bucket.element !== undefined) {
+            // anySame 自己挑颜色，再写 element 说明作者误解了桶语义（会静默失效）
+            issues.push(fail(`${bp}.element`, "anySame buckets must not declare `element` (they lock the most frequent color among the still-unlocked dice)"))
+          }
+          if (typeof bucket.count !== "number" || !Number.isSafeInteger(bucket.count) || bucket.count < 1) {
+            issues.push(fail(`${bp}.count`, `expected a positive integer (dice reserved into this bucket, got ${String(bucket.count)})`))
+          }
+          if (bucket.priority !== undefined && (typeof bucket.priority !== "number" || !Number.isSafeInteger(bucket.priority))) {
+            issues.push(fail(`${bp}.priority`, "expected an integer (same-kind buckets are processed in ASCENDING priority: smaller first; element buckets always run before anySame)"))
+          }
+        })
+      }
+    }
+    // ── V4 `keepOmni` / `intentIds` ────────────────────────────────────
+    if (rule.keepOmni !== undefined && typeof rule.keepOmni !== "boolean") {
+      issues.push(fail(`${p}.keepOmni`, `must be a boolean (got ${typeLabelOf(rule.keepOmni)})`))
+    }
+    if (rule.intentIds !== undefined) {
+      if (!Array.isArray(rule.intentIds) || rule.intentIds.length === 0) {
+        issues.push(fail(`${p}.intentIds`, "must be a non-empty array of intent ids"))
+      } else {
+        rule.intentIds.forEach((id, j) => {
+          const ip = `${p}.intentIds[${j}]`
+          if (typeof id !== "string" || id.length === 0) {
+            issues.push(fail(ip, "expected a non-empty intent id string"))
+            return
+          }
+          if (!INTENT_ID_RE.test(id)) {
+            issues.push(fail(ip, "intent id only allows [A-Za-z0-9_-] (a ':' would break ruleRef parsing)", true))
+          } else if (!planIntentIds.has(id)) {
+            issues.push(fail(ip, planIntentIds.size === 0
+              ? `unknown intent id: ${id} — the plan declares no intents, so an intent-scoped reroll rule can never match (drop intentIds, or declare the intent; V1 plans have no intents)`
+              : `unknown intent id: ${id} (known: ${[...planIntentIds].join(", ")})`))
+          }
+        })
+      }
+    }
     validateWhen(rule.when, `${p}.when`, issues, charCtx, warnings, sequenceFields, usage)
     checkOpeningFlagKeys(rule, p, issues, sequenceFields)
   })
+
+  // ── V4 阵亡补位（`onDefeatChooseActive`；增量可选键——省略/[] ⇒ 旧行为逐字节不变）──
+  // 与 `opening.chooseActive` 分离：只在出战角色阵亡、需从后台选人时按**数组序**求值。
+  // `priority` 即使给出也**不参与排序**（提案 L78 + 复核口径），仅作可选注解位。
+  if (plan.onDefeatChooseActive !== undefined && !Array.isArray(plan.onDefeatChooseActive)) {
+    issues.push(fail("onDefeatChooseActive", "must be an array of {when?, targetDefId, priority?, reason} entries"))
+  }
+  ;(Array.isArray(plan.onDefeatChooseActive) ? plan.onDefeatChooseActive : []).forEach((rule, i) => {
+    const p = `onDefeatChooseActive[${i}]`
+    if (!isPlainObject(rule)) {
+      issues.push(fail(p, `onDefeatChooseActive entry must be an object {when?, targetDefId, priority?, reason} (got ${typeLabelOf(rule)})`))
+      return
+    }
+    if (opts?.strictRaw) {
+      checkKeys(rule, p, ["when", "targetDefId", "priority", "reason"], issues)
+      if (typeof rule.reason !== "string" || !rule.reason.trim()) issues.push(fail(`${p}.reason`, "reason is required"))
+    }
+    const target = rule.targetDefId
+    if (typeof target !== "number" || !Number.isSafeInteger(target) || target <= 0) {
+      issues.push(fail(`${p}.targetDefId`, `expected a character definition id (positive integer, same domain as opening.chooseActive[].characterDefId; got ${String(target)})`))
+    } else if (!deckCharacters.has(target)) {
+      issues.push(fail(`${p}.targetDefId`, `character ${target} not in deck characters (a substitution rule can only send your own characters on stage)`, true))
+    }
+    if (rule.priority !== undefined && (typeof rule.priority !== "number" || !Number.isFinite(rule.priority))) {
+      issues.push(fail(`${p}.priority`, "when present it must be a finite number — note it does NOT order these entries: onDefeatChooseActive always evaluates in array order (set it to the array index if you want it to read as a rank)"))
+    }
+    validateWhen(rule.when, `${p}.when`, issues, charCtx, warnings, sequenceFields, usage)
+  })
+
+  // ── V4 顶层手牌策略（`handPolicy`；意图级同名键在 validateIntents 内同一实现）──────
+  validateHandPolicy((plan as { handPolicy?: unknown }).handPolicy, "handPolicy", issues, warnings, deckCards, charCtx, sequenceFields, usage)
+
+  validateLocalSearch((plan as { localSearch?: unknown }).localSearch, "localSearch", issues, warnings, charCtx, sequenceFields, usage)
 
   // selectCard 规则链（P2-9；增量可选键——缺省 = 旧形状，全部 selectCard 决策走引擎代选）。
   // 位置与 opening 三节并列：同为"无 priority、按数组序"的决策段落，形态校验同源
@@ -3136,7 +3525,186 @@ export function validateGamePlan(
     }
   }
 
+  if (opts?.strictV2IntentGuards === true && plan.version === "GamePlanV2") {
+    validateStrictV2IntentGuards(plan as GamePlanV2, issues, warnings)
+  }
+
   return { ok: issues.length === 0, issues, warnings }
+}
+
+function collectLeafConditions(when: readonly WhenConditionV1[] | undefined): SimpleWhenConditionV1[] {
+  const out: SimpleWhenConditionV1[] = []
+  for (const c of when ?? []) {
+    if (!c || typeof c !== "object") continue
+    if (isAnyOfWhenCondition(c)) {
+      out.push(...collectLeafConditions(c.anyOf))
+    } else if (typeof (c as SimpleWhenConditionV1).field === "string") {
+      out.push(c as SimpleWhenConditionV1)
+    }
+  }
+  return out
+}
+
+function isDefensiveSwitchLeaf(c: SimpleWhenConditionV1): boolean {
+  return (
+    (c.field === "self.active.hp" && (c.op === "<=" || c.op === "<"))
+    || (c.field === "opp.threat.lethal" && c.op === "==" && c.value === true)
+    || (c.field.endsWith(".alive") && c.value === false)
+  )
+}
+
+function isDiceOrAffordGateLeaf(c: SimpleWhenConditionV1): boolean {
+  return (
+    (c.field.startsWith("dice.") && (c.op === ">=" || c.op === ">" || (c.op === "==" && typeof c.value === "number" && c.value > 0)))
+    || (c.field.startsWith("self.canAfford.") && c.value === true)
+  )
+}
+
+/**
+ * G1 的**选择性**骰闸判据：该闸必须能对「一次本来可支付的换人」为假。
+ *
+ * `dice.total >= 1`（或 `> 0`）不算：换人本身消耗 1 枚任意骰，引擎只在骰数 ≥ 1 时才
+ * 产出 `switchActive` 候选 ⇒ 该闸在候选存在的每一拍恒真，零选择性。同一形态正是
+ * `fields-lint` 的 P4a（`soleTotalGE1`）判「zero selectivity — safe to delete the
+ * condition」的对象：若 G1 接受它，作者会在「G1 要求加闸 → P4a 要求删闸 → 删了 G1 又拦」
+ * 之间来回改，两条阻断规则永远无法同时满足。
+ *
+ * 有效闸 = 有预留语义的阈值（换人 1 骰 + 后续动作预算，如 `dice.total >= 2`）或
+ * `self.canAfford.*`（技能可支付性，对换人动作本身不是恒真）。缺省/非数字 value 一律
+ * 按有效处理（宁漏不误判：静态无法证明的形态不判成恒真）。
+ */
+function isSelectiveDiceOrAffordGateLeaf(c: SimpleWhenConditionV1): boolean {
+  if (!isDiceOrAffordGateLeaf(c)) return false
+  if (c.field !== "dice.total" || typeof c.value !== "number") return true
+  if (c.op === ">=" && c.value <= 1) return false
+  if (c.op === ">" && c.value <= 0) return false
+  return true
+}
+
+function isNormalAttackSynergyLeaf(c: SimpleWhenConditionV1): boolean {
+  return (
+    c.field.startsWith("self.summons.")
+    || c.field.startsWith("self.combatStatus.")
+    || c.field.startsWith("self.active.hasStatus.")
+    || c.field.startsWith("self.active.status.")
+    || c.field.startsWith("opp.active.aura")
+    || c.field.startsWith("opponent.active.aura")
+  )
+}
+
+function isGenericCatchAllLeaf(c: SimpleWhenConditionV1): boolean {
+  return c.field === "dice.total" || c.field === "hand.count"
+}
+
+function isBurstAction(then: DecisionRuleV1["then"] | undefined): boolean {
+  return then?.action_case === "useSkill" && then?.skill_type === "burst"
+}
+
+/**
+ * GamePlanV2 意图/局部规则硬护栏（`opts.strictV2IntentGuards === true` 时启用）：
+ * - G1 (blocking): 非防卫性意图/局部 `switchActive` 必须带 `dice.*` 或 `self.canAfford.*` 门控，
+ *   且该门控**有选择性**（`dice.total >= 1` 这类对可支付的换人恒真的闸不算，判据见
+ *   `isSelectiveDiceOrAffordGateLeaf`，与 `fields-lint` 的 P4a 同源）；
+ * - G2 (blocking): 无普攻协同入口的意图中禁止泛用 `normal_attack` 兜底规则/步；
+ * - G3 (blocking): `unknown_deck` + `conservative` 时全局 `rules[]` 须含无条件 `declareEnd`；
+ * - G4 (warning): `script` 含 `burst` 步但本地与全局链均无 `burst` 规则备份。
+ */
+function validateStrictV2IntentGuards(
+  plan: GamePlanV2,
+  issues: PlanValidationIssue[],
+  warnings: PlanValidationIssue[],
+): void {
+  const intents = Array.isArray(plan.intents) ? plan.intents : []
+  const globalRules = [
+    ...(Array.isArray(plan.rules) ? plan.rules : []),
+    ...(Array.isArray(plan.phases) ? plan.phases.flatMap((ph) => (Array.isArray(ph?.rules) ? ph.rules : [])) : []),
+  ]
+  const hasGlobalBurst = globalRules.some((r) => isBurstAction(r?.then))
+
+  if (
+    plan.context?.opponent?.kind === "unknown_deck"
+    && (plan.fallback?.policy ?? "conservative") === "conservative"
+  ) {
+    const hasUncondEnd = (Array.isArray(plan.rules) ? plan.rules : []).some(
+      (r) => r?.then?.action_case === "declareEnd" && (!Array.isArray(r.when) || r.when.length === 0),
+    )
+    if (!hasUncondEnd) {
+      issues.push(
+        fail(
+          "rules",
+          'strictV2IntentGuards(G3): unknown_deck conservative plan must include an unconditional terminal rule (when: [] -> then: declareEnd) in global rules[]',
+          true,
+        ),
+      )
+    }
+  }
+
+  for (let i = 0; i < intents.length; i++) {
+    const intent = intents[i]
+    if (!intent || typeof intent !== "object") continue
+    const entryLeaves = collectLeafConditions(intent.entry_when)
+    const isDefensiveIntent = intent.kind === "survive" || intent.kind === "exit"
+    const hasNaSynergy = entryLeaves.some(isNormalAttackSynergyLeaf)
+
+    const entries: Array<{ path: string; localWhen: readonly WhenConditionV1[] | undefined; then: DecisionRuleV1["then"] | undefined }> = [
+      ...(Array.isArray(intent.rules)
+        ? intent.rules.map((r, rIdx) => ({ path: `intents[${i}].rules[${rIdx}].then`, localWhen: r?.when, then: r?.then }))
+        : []),
+      ...(Array.isArray(intent.script?.steps)
+        ? intent.script.steps.map((s, sIdx) => ({ path: `intents[${i}].script.steps[${sIdx}].then`, localWhen: s?.checkpoint, then: s?.then }))
+        : []),
+    ]
+
+    for (const entry of entries) {
+      const localLeaves = collectLeafConditions(entry.localWhen)
+      const combinedLeaves = [...entryLeaves, ...localLeaves]
+
+      if (entry.then?.action_case === "switchActive") {
+        const isDefensive = isDefensiveIntent || combinedLeaves.some(isDefensiveSwitchLeaf)
+        const hasDiceGate = combinedLeaves.some(isSelectiveDiceOrAffordGateLeaf)
+        if (!isDefensive && !hasDiceGate) {
+          issues.push(
+            fail(
+              entry.path,
+              `strictV2IntentGuards(G1): offensive switchActive in intent "${intent.id}" requires a dice.* or self.canAfford.* gate with selectivity in entry_when or local when/checkpoint — dice.total >= 1 (or > 0) does not count: a switch itself costs 1 any die, so that gate is always true for a payable switch (same judgement as the lint's P4a). Use a reservation threshold (e.g. dice.total >= 2, or the exact element budget the switch plus its follow-up needs) or self.canAfford.<skillId>.*`,
+              true,
+            ),
+          )
+        }
+      }
+
+      if (
+        entry.then?.action_case === "useSkill"
+        && entry.then?.skill_type === "normal_attack"
+        && !(Array.isArray(entry.then.prefer_reaction) && entry.then.prefer_reaction.length > 0)
+        && entry.then.kills !== true
+        && typeof entry.then.damage_min !== "number"
+      ) {
+        const genericLocal = localLeaves.every(isGenericCatchAllLeaf)
+        if (!hasNaSynergy && genericLocal) {
+          issues.push(
+            fail(
+              entry.path,
+              `strictV2IntentGuards(G2): generic normal_attack catch-all in intent "${intent.id}" without summon/status/aura synergy shadows global rules`,
+              true,
+            ),
+          )
+        }
+      }
+    }
+
+    const hasScriptBurst = Array.isArray(intent.script?.steps) && intent.script.steps.some((s) => isBurstAction(s?.then))
+    const hasLocalBurst = Array.isArray(intent.rules) && intent.rules.some((r) => isBurstAction(r?.then))
+    if (hasScriptBurst && !hasLocalBurst && !hasGlobalBurst) {
+      warnings.push(
+        fail(
+          `intents[${i}].script`,
+          `strictV2IntentGuards(G4): intent "${intent.id}" schedules a burst step in script without any local or global burst rule backup`,
+          false,
+        ),
+      )
+    }
+  }
 }
 
 // ── 数值字段规范化 ─────────────────────────────────────────────────────
@@ -3269,8 +3837,77 @@ export function normalizePlanNumericFields<T extends AnyGamePlanV1V2>(plan: T): 
       normalizeWhenValues(r.when, toNum)
     }
   }
+  // V4 表达力扩展的数值规范化（**键存在才处理** ⇒ 无这些键的旧计划对象形状与 planId
+  // 逐字节不变）。LLM 同样可能把数组写成单对象、把 defId/round/count 写成字符串：
+  // 全部走与上文同一宽容口径。覆盖：
+  // `opening.reroll[].buckets[]` 的 count/priority、`onDefeatChooseActive[]` 的
+  // targetDefId/priority、顶层与意图级 `handPolicy` 各组的 cardDefId/priority/lastRound/round。
+  const normalizeHandPolicyOf = (raw: unknown): void => {
+    if (raw === undefined || !isPlainObject(raw)) return
+    if (raw.protect !== undefined) raw.protect = arr(raw.protect as unknown[] | undefined) ?? []
+    if (raw.preferDiscard !== undefined) raw.preferDiscard = arr(raw.preferDiscard as unknown[] | undefined) ?? []
+    if (raw.latePlayMaxRound !== undefined) raw.latePlayMaxRound = arr(raw.latePlayMaxRound as unknown[] | undefined) ?? []
+    for (const group of ["protect", "preferDiscard"] as const) {
+      const list = raw[group]
+      if (!Array.isArray(list)) continue
+      for (const entry of list) {
+        if (!isPlainObject(entry)) continue
+        for (const key of ["cardDefId", "priority", "lastRound"] as const) {
+          if (typeof entry[key] === "string") entry[key] = Number(entry[key])
+        }
+        normalizeWhenValues(entry.when as WhenConditionV1[] | undefined, toNum)
+      }
+    }
+    const late = raw.latePlayMaxRound
+    if (Array.isArray(late)) {
+      for (const entry of late) {
+        if (!isPlainObject(entry)) continue
+        for (const key of ["cardDefId", "round"] as const) {
+          if (typeof entry[key] === "string") entry[key] = Number(entry[key])
+        }
+        normalizeWhenValues(entry.when as WhenConditionV1[] | undefined, toNum)
+      }
+    }
+  }
+  for (const r of out.opening?.reroll ?? []) {
+    if (!isPlainObject(r)) continue
+    const reroll = r as { buckets?: RerollBucketV4[] | RerollBucketV4; intentIds?: string[] | string }
+    if (reroll.buckets !== undefined) reroll.buckets = arr(reroll.buckets) ?? []
+    if (Array.isArray(reroll.buckets)) {
+      for (const bucket of reroll.buckets) {
+        if (!isPlainObject(bucket)) continue
+        for (const key of ["count", "priority"] as const) {
+          if (typeof bucket[key] === "string") bucket[key] = Number(bucket[key])
+        }
+      }
+    }
+    if (reroll.intentIds !== undefined) reroll.intentIds = arr(reroll.intentIds) ?? []
+    if (reroll.buckets !== undefined || reroll.intentIds !== undefined || r.keepOmni !== undefined) {
+      if (typeof r.minKeep === "string") r.minKeep = Number(r.minKeep)
+      normalizeWhenValues(r.when, toNum)
+    }
+  }
+  if (out.onDefeatChooseActive !== undefined) {
+    out.onDefeatChooseActive = arr(out.onDefeatChooseActive) ?? []
+    for (const r of out.onDefeatChooseActive) {
+      if (!isPlainObject(r)) continue
+      for (const key of ["targetDefId", "priority"] as const) {
+        if (typeof r[key] === "string") r[key] = Number(r[key])
+      }
+      normalizeWhenValues(r.when as WhenConditionV1[] | undefined, toNum)
+    }
+  }
+  if (out.handPolicy !== undefined) normalizeHandPolicyOf(out.handPolicy)
+  if (out.intents !== undefined) {
+    out.intents = arr(out.intents) ?? []
+    for (const intent of out.intents) {
+      if (!isPlainObject(intent)) continue
+      if (intent.handPolicy !== undefined) normalizeHandPolicyOf(intent.handPolicy)
+    }
+  }
   // M3b：`p.rules` 非数组时**不要**落进 allRules（旧口径会把 `{}` 当成一个"规则"塞进去，
   // 既污染遍历又在 autoRepair 的 `.filter` 处抛）；规则成员同样守卫。
+
   // L1-9：顶层 `budget.perTurn[]` 的数值规范化（`diceMax` 写成字符串 "3" → 3；`when`
   // 值走同一 `normalizeWhenValues` 通道），并在**单对象写成数组**时数组化（与 opening /
   // selectCard 同一宽容口径）。键存在才处理 ⇒ 旧计划对象形状逐字节不变。
@@ -3389,7 +4026,10 @@ function normalizeWhenValues(
   when: WhenConditionV1[] | undefined,
   toNum: (v: unknown) => unknown,
 ): void {
-  for (const c of when ?? []) {
+  // Do not repair malformed model output here: leave it intact for validateWhen.
+  if (!Array.isArray(when)) return
+  for (const c of when) {
+    if (!isPlainObject(c)) continue
     if (isAnyOfWhenCondition(c)) {
       normalizeWhenValues(c.anyOf, toNum)
       continue

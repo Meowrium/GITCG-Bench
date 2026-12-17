@@ -111,7 +111,7 @@ const CONTAINER_ONLY = new Set([
 ])
 
 const FIELD_PATH_RE =
-  /(?:self|opponent|opp|dice|hand|plan)\.[A-Za-z0-9_.|+*{},()]*[A-Za-z0-9_*)}]/g
+  /(?:endPhase|self|opponent|opp|dice|hand|plan)\.[A-Za-z0-9_.|+*{},()]*[A-Za-z0-9_*)}]/g
 
 /** 从一个行内代码片段里提取字段路径（含占位符填充、枚举展开、通配符剔除）。 */
 function extractFields(code: string): string[] {
@@ -194,6 +194,14 @@ describe("prompt field drift (line 4 D1)", () => {
   it("提示词标注为非法的示例只保留该示例本身（dice.ice）", () => {
     const counterexamples = [...new Set(HITS.filter((hit) => hit.counterexample).map((hit) => hit.field))]
     expect(counterexamples).toEqual(["dice.ice"])
+  })
+
+  it("checks complete end-phase paths rather than misreading the embedded player prefix", () => {
+    const [hp, support] = extractFields('endPhase.ifBothEndNow.opponent.active.projectedHp / endPhase.ifBothEndNow.self.supports.<defId>.willTrigger')
+    expect([hp, support]).toEqual(['endPhase.ifBothEndNow.opponent.active.projectedHp', 'endPhase.ifBothEndNow.self.supports.1234.willTrigger'])
+    expect(isKnownPlanField(hp)).toBe(true)
+    expect(isKnownPlanField(support)).toBe(true)
+    expect(isKnownPlanField(hp + 'Typo')).toBe(false)
   })
 
   it("CG-L4-01 提示词不引用字段白名单以外的名字", () => {

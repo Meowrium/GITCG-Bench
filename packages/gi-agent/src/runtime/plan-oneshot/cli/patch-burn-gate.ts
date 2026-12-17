@@ -65,6 +65,8 @@ export interface PatchBurnGateInput {
   pos?: AgentLoopTurnPosition
   /** 本 run 已用掉的独立回注次数（预算 = `DISCARD_BURN_RETRY_BUDGET`，不占 lint / finalGate 预算） */
   used: number
+  /** 可选独立预算覆写（默认 `DISCARD_BURN_RETRY_BUDGET`） */
+  budget?: number
 }
 
 export interface PatchBurnGateResult {
@@ -102,7 +104,8 @@ export function patchBurnGate(input: PatchBurnGateInput): PatchBurnGateResult {
     byRule: byTree.flatMap((t) => t.check.byRule),
     issues: byTree.flatMap((t) => t.check.issues.map((i) => (t.label === "" ? i : `${t.label} ${i}`))),
   }
-  if (!shouldFeedBackDiscardBurn(merged, input.used)) return held
+  const budget = input.budget ?? DISCARD_BURN_RETRY_BUDGET
+  if (!shouldFeedBackDiscardBurn(merged, input.used, budget)) return held
   if ((input.pos?.remaining ?? 0) <= 0) return held
   const used = input.used + 1
   return {
@@ -110,6 +113,6 @@ export function patchBurnGate(input: PatchBurnGateInput): PatchBurnGateResult {
     used,
     defIds,
     byTree,
-    log: `[reflect] 弃牌自相残杀校验命中 patch 合并后的工作树 ${defIds.length} 个 defId（${defIds.join(", ")}）→ 回注（独立预算 ${used}/${DISCARD_BURN_RETRY_BUDGET}，不占 lint / finalGate 预算；已合并的 ops 不回滚）`,
+    log: `[reflect] 弃牌自相残杀校验命中 patch 合并后的工作树 ${defIds.length} 个 defId（${defIds.join(", ")}）→ 回注（独立预算 ${used}/${budget}，不占 lint / finalGate 预算；已合并的 ops 不回滚）`,
   }
 }

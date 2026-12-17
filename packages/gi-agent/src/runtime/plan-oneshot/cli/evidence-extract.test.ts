@@ -1077,6 +1077,33 @@ describe("P1-4 决策行：selectCard / switchHands（可见面 + 读数）", ()
     }
   })
 
+  it("V3 compact：硬上限内优先异常、高威胁、R1 与极端切片局；非 V3 选点不变", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "v3-compact-digest-"))
+    try {
+      await mkdir(join(dir, "game-0001"))
+      await mkdir(join(dir, "game-0002"))
+      const ordinary = { ...actionEntry(0), fallbackUsed: false, turn: 3 }
+      const anomaly = { ...actionEntry(1), fallbackUsed: false, turn: 3, thenMiss: ["target"], threat: { lethal: true, lethalP: 1 } }
+      const r1Extreme = { ...actionEntry(0), fallbackUsed: false, turn: 1 }
+      await writeFile(join(dir, "game-0001", "plan_trace.json"), JSON.stringify(traceOf([ordinary, anomaly])))
+      await writeFile(join(dir, "game-0002", "plan_trace.json"), JSON.stringify(traceOf([r1Extreme])))
+      const compact = await extractFullDigest(dir, 0, {
+        evidence: "engine-only", maxLines: 2, v3Compact: { extremeGameDirs: new Set(["game-0002"]) },
+      })
+      expect(compact.lines).toHaveLength(2)
+      expect(compact.lines[0]).toContain("thenMiss:target")
+      expect(compact.lines[1]).toContain("game-0002")
+      expect(compact.omittedPoints).toBe(1)
+      const legacy = await extractFullDigest(dir, 0, { evidence: "engine-only", maxLines: 2 })
+      expect(legacy.lines).toHaveLength(2)
+      expect(legacy.lines[0]).toContain("game-0001")
+      expect(legacy.lines[1]).toContain("thenMiss:target")
+      expect(legacy.omittedPoints).toBeUndefined()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it("旧产物兼容：无 removedDefIds / 无新 summary 键时，行与读数不引入新 token", async () => {
     const dir = await mkdtemp(join(tmpdir(), "p14-legacy-"))
     try {

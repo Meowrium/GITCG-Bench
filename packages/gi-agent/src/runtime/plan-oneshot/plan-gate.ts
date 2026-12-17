@@ -471,6 +471,68 @@ export function bootstrapPercentileCiOf(
   }
 }
 
+/**
+ * 按 raw `seed` 聚类重抽样的 percentile bootstrap CI：
+ * 把同 `seed` 的所有配对样本（跨座位 side 0 / side 1，以及合并池里共享该 `seed` 的多对手）
+ * 聚合为单一 cluster `{ sum, count }`，每轮有放回抽取 `K` 个 clusters 并用 ratio-of-sums
+ * (`totalSum / totalCount`) 计算均差，避免把同 seed 两座当成独立样本导致区间过窄。
+ */
+export function bootstrapClusteredPercentileCiOf(
+  pairs: readonly GateSeedPairReading[],
+  alpha: number,
+  options: { replicates?: number; seed?: number } = {},
+): GateCi | null {
+  if (pairs.length === 0) return null
+  const bySeed = new Map<number, { sum: number; count: number }>()
+  for (const pair of pairs) {
+    const entry = bySeed.get(pair.seed)
+    if (entry === undefined) bySeed.set(pair.seed, { sum: pair.diff, count: 1 })
+    else {
+      entry.sum += pair.diff
+      entry.count += 1
+    }
+  }
+  const clusters = [...bySeed.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([, cluster]) => cluster)
+  const m = clusters.length
+  if (m === 0) return null
+  const replicates = Math.max(1, Math.floor(options.replicates ?? GATE_DEFAULTS.bootstrapReplicates))
+  const rngSeed = options.seed ?? GATE_DEFAULTS.bootstrapSeed
+  const rand = mulberry32(rngSeed)
+  const means = new Float64Array(replicates)
+  for (let r = 0; r < replicates; r++) {
+    let totalSum = 0
+    let totalCount = 0
+    for (let i = 0; i < m; i++) {
+      const picked = clusters[Math.floor(rand() * m) % m]!
+      totalSum += picked.sum
+      totalCount += picked.count
+    }
+    means[r] = totalCount > 0 ? totalSum / totalCount : 0
+  }
+  means.sort()
+  const quantile = (p: number): number => {
+    if (replicates === 1) return means[0] as number
+    const idx = p * (replicates - 1)
+    const lo = Math.floor(idx)
+    const hi = Math.min(replicates - 1, Math.ceil(idx))
+    const w = idx - lo
+    return (means[lo] as number) * (1 - w) + (means[hi] as number) * w
+  }
+  const lower = quantile(alpha / 2)
+  const upper = quantile(1 - alpha / 2)
+  return {
+    lower,
+    upper,
+    halfWidth: (upper - lower) / 2,
+    level: 1 - alpha,
+    method: "percentile-bootstrap",
+    replicates,
+    rngSeed,
+  }
+}
+
 /** 精确符号检验（二项族；**不进裁决**，只作复核读数） */
 export interface GateSignTest {
   /** Δ > 0 的种子数（修订更好） */
@@ -542,7 +604,7 @@ export interface GatePairedReading {
   /** 敏感性口径：只留两局皆分胜负的种子重跑同一估计器（不含平局信息；样本不足 ⇒ null） */
   decisiveOnly: { n: number; meanDiff: number; meanDiffPp: number; ci: GateCi | null } | null
   /** 冻结的估计器配置（进报告；复跑可逐位复现） */
-  method: { ci: GateCiMethod; alpha: number; replicates: number; rngSeed: number; mde80Z: number }
+  method: { ci: GateCiMethod; alpha: number; replicates: number; rngSeed: number; mde80Z: number; clusterBySeed?: boolean }
 }
 
 function meanOf(xs: readonly number[]): number {
@@ -564,17 +626,20 @@ function sdOf(xs: readonly number[]): number | null {
 /** 纯函数：逐种子差分 → 配对读数（主口径 + 全部信息读数 + 敏感性口径） */
 export function pairedReadingOf(
   pairs: readonly GateSeedPairReading[],
-  options: { alpha?: number; replicates?: number; seed?: number } = {},
+  options: { alpha?: number; replicates?: number; seed?: number; clusterBySeed?: boolean } = {},
 ): GatePairedReading {
   const alpha = options.alpha ?? GATE_DEFAULTS.alpha
+  const clusterBySeed = options.clusterBySeed === true
   const diffs = pairs.map((p) => p.diff)
   const n = diffs.length
   const meanDiff = meanOf(diffs)
   const sd = sdOf(diffs)
   const mde80Z = normalQuantile(1 - alpha / 2) + Z_BETA_80
-  const decisiveDiffs = pairs.filter((p) => p.baseWinner !== null && p.revisedWinner !== null).map((p) => p.diff)
+  const decisivePairsList = pairs.filter((p) => p.baseWinner !== null && p.revisedWinner !== null)
+  const decisiveDiffs = decisivePairsList.map((p) => p.diff)
   const drawPairs = pairs.filter((p) => p.drawPair).length
   const bothDrawPairs = pairs.filter((p) => p.bothDrawPair).length
+  const bootOpts = { replicates: options.replicates, seed: options.seed }
   return {
     n,
     meanDiff,
@@ -582,7 +647,9 @@ export function pairedReadingOf(
     equivDeltaWrPp: meanDiff * 200,
     sd,
     mde80Pp: sd === null || n === 0 ? null : ((mde80Z * sd) / Math.sqrt(n)) * 100,
-    ci: bootstrapPercentileCiOf(diffs, alpha, { replicates: options.replicates, seed: options.seed }),
+    ci: clusterBySeed
+      ? bootstrapClusteredPercentileCiOf(pairs, alpha, bootOpts)
+      : bootstrapPercentileCiOf(diffs, alpha, bootOpts),
     sign: signTestOf(diffs),
     drawPairs,
     bothDrawPairs,
@@ -595,7 +662,9 @@ export function pairedReadingOf(
           n: decisiveDiffs.length,
           meanDiff: meanOf(decisiveDiffs),
           meanDiffPp: meanOf(decisiveDiffs) * 100,
-          ci: bootstrapPercentileCiOf(decisiveDiffs, alpha, { replicates: options.replicates, seed: options.seed }),
+          ci: clusterBySeed
+            ? bootstrapClusteredPercentileCiOf(decisivePairsList, alpha, bootOpts)
+            : bootstrapPercentileCiOf(decisiveDiffs, alpha, bootOpts),
         },
     method: {
       ci: "percentile-bootstrap",
@@ -603,6 +672,7 @@ export function pairedReadingOf(
       replicates: Math.max(1, Math.floor(options.replicates ?? GATE_DEFAULTS.bootstrapReplicates)),
       rngSeed: options.seed ?? GATE_DEFAULTS.bootstrapSeed,
       mde80Z,
+      ...(clusterBySeed ? { clusterBySeed: true } : {}),
     },
   }
 }

@@ -53,8 +53,14 @@ export {
   ELEMENT_NAMES,
   DICE_TYPE_BY_ELEMENT,
   PLAN_FLAG_NAME_RE,
+  // 字段静态类型（H11 布尔形状表 + 字段类型）：2026-11 从 validate.ts 提炼到 fields.ts，
+  // 旧校验器与 `expression/` 组件共用同一份声明（公开只读接口，避免第三份类型镜像）。
+  BOOLEAN_FIELD_PATTERNS,
+  isBooleanPlanField,
+  strictFieldType,
   type PlanFieldContext,
   type PlanFieldKnownOptions,
+  type PlanFieldType,
   type PbViewState,
   type SkillTypeName,
 } from "./fields.js"
@@ -411,6 +417,8 @@ export {
   loadPortfolioWithValidation,
   type PlanPortfolioV1,
   type PlanPortfolioSingleEntry,
+  type PortfolioSingleMode,
+  type ResolvedGeneralRoute,
   type ResolvedSingle,
   type ResolvedPortfolio,
   type PortfolioRouting,
@@ -419,11 +427,17 @@ export {
   lintPlan,
   lintIssueLines,
   shouldFeedBackLint,
+  isAdvisoryLintFinding,
+  splitLintFindings,
+  lintAdvisoryCounts,
+  PLAN_LINT_ADVISORY_REASONS,
   LINT_ISSUE_MAX,
   type PlanLintFinding,
+  type PlanLintAdvisoryReason,
   type PlanLintKind,
   type PlanLintContext,
   type PlanLintOptions,
+  type LintIssueLineOptions,
 } from "./fields-lint.js"
 // ── 卡面事实表（@gi-tcg/data builder-DSL 源码静态扫描；卡面校核的数据源之一）──
 export {
@@ -614,3 +628,118 @@ export {
   type SkippedGame,
   type SkippedGameReason,
 } from "./generalization-input.js"
+// ── 开局机制端点的公开读取面（封闭表达式组件与后续 metric 层共用）───────────
+// `openingEndpointLastRoundOf` 是"端点 → 回合上界"的**唯一来源**（固定端点与通用端点共用）：
+// 任何"该端点读数是否晚于某个回合切片"的判定都必须经它，不得在调用侧另写窗口解释。
+export {
+  isOpeningEndpointKey,
+  openingEndpointValueOf,
+  openingEndpointLastRoundOf,
+  type OpeningEndpointKey,
+  type OpeningGenericMechanicEndpointKey,
+  type OpeningLegacyEndpointKey,
+} from "./opening-probe.js"
+
+// ── 封闭表达式组件（2026-11，docs/closed-expression-component-plan.md）──────
+// 首版范围 = 可导入的 PlanExprV1 JSON AST + 严格校验 + 同步解释执行 + GamePlanV2 只读
+// 快照适配。**不接** PlanMetric CLI、锦标赛或 `plan:reflect` 编排，也不改变任何现有运行
+// 入口的默认行为（纯新增导出）。
+export * from "./expression/index.js"
+
+// ── 回合边界快照 sidecar（opt-in，plan_boundary_snapshots.json）────────────
+export {
+  PLAN_BOUNDARY_SNAPSHOTS_SCHEMA,
+  serializeOpponentEstimate,
+  deserializeOpponentEstimate,
+  serializeBoundaryRuntimeState,
+  validateBoundarySnapshotsFile,
+  findBoundarySnapshot,
+  reconstructFieldContextFromBoundary,
+  type PlanBoundarySliceAt,
+  type PlanBoundaryCheckpoint,
+  type PlanBoundaryLayerSnapshot,
+  type PlanBoundaryOpponentEstimate,
+  type PlanBoundaryRuntimeState,
+  type PlanBoundarySnapshotEntry,
+  type PlanBoundarySnapshotsFile,
+  type SerializeBoundaryRuntimeInput,
+  type ReconstructBoundaryResult,
+} from "./boundary-snapshots.js"
+
+// ── PlanMetricV1 指标 schema、校验、内容寻址与只读求值（Step 1）──────────
+export {
+  PLAN_METRIC_SCHEMA,
+  PLAN_METRIC_SET_SCHEMA,
+  PLAN_METRIC_ID_RE,
+  validatePlanMetric,
+  validatePlanMetricSet,
+  planMetricIdOf,
+  planMetricSetIdOf,
+  metricOutcomeOf,
+  extractGameLogSlice,
+  projectOmniscientViewState,
+  evaluatePlanMetric,
+  type PlanMetricView,
+  type PlanMetricDirection,
+  type PlanMetricV1,
+  type PlanMetricSetV1,
+  type PlanMetricIssue,
+  type PlanMetricDeckContext,
+  type PlanMetricValidationOptions,
+  type PlanMetricValidationResult,
+  type PlanMetricSetValidationResult,
+  type PlanMetricUnavailableReason,
+  type EvaluatePlanMetricInput,
+  type PlanMetricEvaluation,
+} from "./metric-plan.js"
+
+// ── PlanMetricV1 逐局统计、聚类 Bootstrap 区间与报告（Step 2）────────────
+export {
+  PLAN_METRIC_RECORDS_SCHEMA,
+  PLAN_METRIC_REPORT_SCHEMA,
+  DEFAULT_METRIC_REPORT_ALPHA,
+  DEFAULT_METRIC_REPORT_GAMMA,
+  DEFAULT_METRIC_REPORT_REPLICATES,
+  DEFAULT_METRIC_REPORT_SEED,
+  DEFAULT_METRIC_ENTROPY_BINS,
+  metricStratumKeyOf,
+  computeBinaryRocAuc,
+  computeStratifiedRocAuc,
+  computeBinnedEntropy,
+  computeClusterBootstrapCi,
+  computeGroupedIncrementalAuc,
+  computeEffectiveRank,
+  computeTailOverOptimization,
+  computePlanMetricReport,
+  formatPlanMetricReportMarkdown,
+  type PlanMetricSeedUse,
+  type PlanMetricPhase,
+  type PlanMetricStatus,
+  type PlanMetricMultipleComparisonMethod,
+  type PlanMetricWarningCode,
+  type PlanMetricBaselineFeatures,
+  type PlanMetricGameRecord,
+  type PlanMetricRecordsFile,
+  type PlanMetricInterventionPair,
+  type PlanMetricConfidenceInterval,
+  type PlanMetricAucSummary,
+  type PlanMetricInterventionSummary,
+  type PlanMetricIncrementalAucSummary,
+  type PlanMetricDistributionSummary,
+  type PlanMetricTailCheckSummary,
+  type PlanMetricOutcomeMissingness,
+  type PlanMetricReportEntry,
+  type PlanMetricEffectiveRankSummary,
+  type PlanMetricReportDataMeta,
+  type PlanMetricReportV1,
+  type ComputePlanMetricReportOptions,
+  type ComputePlanMetricReportInput,
+} from "./metric-report.js"
+
+export {
+  FIXED_R1_MECHANIC_PRESET_ID,
+  FIXED_R1_MECHANIC_SPECS,
+  createFixedR1MechanicMetricSet,
+  type FixedR1MechanicEndpoint,
+  type FixedMechanicPresetSpec,
+} from "./metric-presets.js"

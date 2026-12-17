@@ -37,6 +37,7 @@ import type { DecisionValueInstance } from "../decision-value.js"
 import type { PbViewState } from "../fields.js"
 import type { ReplayCorpus, ReplayPoint } from "../plan-replay.js"
 import { adoptionFeedbackOf, currentTreeOf, type CurrentTree } from "./decision-value-adoption.js"
+import { v3SectionEnabled } from "./v3-evidence-input.js"
 import {
   createAdoptionFeedbackResolver,
   witnessContextLoaderOf,
@@ -44,7 +45,7 @@ import {
   type WitnessPointOf,
 } from "./decision-value-witness-replay.js"
 
-const SRC = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "run-plan-reflect.ts"), "utf-8")
+const SRC = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "run-plan-reflect.ts"), "utf-8").replace(/\r\n/g, "\n")
 
 describe("F9：未知旗标 fail-fast + 数值旗标校验（接线测试）", () => {
   it("未知旗标在 usage 检查之前拦截（typo 必须被点名，而不是退化成 usage/静默默认值）", () => {
@@ -63,15 +64,21 @@ describe("F9：未知旗标 fail-fast + 数值旗标校验（接线测试）", (
     // 方案 B P1：reflect 的 --option-sequences 是**校验侧**旗标（reflect 恒 v1 ⇒ 无 V2 段），
     // 必须真的进入 validateWithSequence 的选项（只解析不接线 = 静默 no-op）
     expect(SRC).toContain("optionSequences = parseOptionSequencesMode(get(\"option-sequences\"))")
-    expect(SRC).toContain("validateWithSequence(prepared.revised, validCtx, args.sequenceFields, args.optionSequences)")
+    // 2026-12-04（V3 透传批）：校验点末尾多一个 `args.evolutionV3`（off ⇒ false = 旧行为等价）。
+    expect(SRC).toContain("validateWithSequence(prepared.revised, validCtx, args.sequenceFields, args.optionSequences, args.evolutionV3, args.evolutionV4)")
+    // 全部校验点（两处 prepared.revised + 三处收尾 finalized/plan）都带同一组尾参；
+    // 漏一处 = 该路径静默丢掉 V3 判别 ⇒ 逐调用点机检，而不是只钉一处。
+    const validationCallSites = SRC.split("validateWithSequence(").length - 1 - 1 // 减去函数定义那一处
+    expect(SRC.match(/args\.sequenceFields, args\.optionSequences, args\.evolutionV3(?:, args\.evolutionV4)?\)/g)).toHaveLength(validationCallSites)
+    expect(SRC).toContain("validateWithSequence(fin.plan, validCtxOf(fin.plan), args.sequenceFields, args.optionSequences, args.evolutionV3)")
     // 方案 B P2：同一旗标同时是**提示词侧**门控（⑫ reflect-script-readout）——
     // one-shot 与 harness 两条路径都必须接线（漏一处 = 该路径静默无读数片段）。
     // L1-4（2026-10-09）：证据口径先经 promptVariantMode 翻译成"提示词家族"两值
     // （oracle-lite → oracle 家族）⇒ 断言同时盯住翻译点仍在（否则 oracle-lite 会掉进
     // oracle-free 变体，与其"注入聚合读数"的实际形态矛盾）。
     expect(SRC).toContain("promptVariantMode,")
-    expect(SRC).toContain("oneShotSystemPrompt(promptVariantMode(args.evidence), args.compressionPrompt, args.sequenceFields, args.decisionClauses, args.optionSequences)")
-    expect(SRC).toContain("args.patch, promptVariantMode(args.evidence), args.compressionPrompt, args.sequenceFields, args.decisionClauses, args.optionSequences, args.routeAudit)")
+    expect(SRC).toContain("oneShotSystemPrompt(promptVariantMode(args.evidence), args.compressionPrompt, args.sequenceFields, args.decisionClauses, args.optionSequences, args.evolutionV3, args.evolutionV4 === true)")
+    expect(SRC).toContain("args.patch, promptVariantMode(args.evidence), args.compressionPrompt, args.sequenceFields, args.decisionClauses, args.optionSequences, args.routeAudit, args.evolutionV3, args.evolutionV4 === true)")
   })
 
   it("--temperature / --turns / --max-tokens 一律走校验通道（不再 Number() 直通）", () => {
@@ -135,8 +142,12 @@ describe("方案 B P1：回放/零命中声明键集必须排除脚本步键（�
     // 切分点（附录 B-3 / §5.4）：trace/verdict 白名单侧用 collectRuleKeys（含脚本键），
     // 回放/零命中侧必须用 collectReplayDeclaredRuleKeys（排除 `intent:<id>:script:<k>`），
     // 否则含脚本计划会出 `hits=0 / thenMiss=0` 的"死脚本"假信号，把模型引向删脚本。
-    expect(SRC).toContain('[...collectReplayDeclaredRuleKeys(g.plan, { kind: "general" })]')
+    // 2026-12-04（V3 透传批）：两分支都多传一个 V3 选项对象 `v3`（off 态 = `{}` ⇒ 展开 no-op，
+    // 与旧的单参调用逐字节同义；定义见 run-plan-reflect.ts 的 `const v3 = args.evolutionV3 ? … : {}`）。
+    expect(SRC).toContain('[...collectReplayDeclaredRuleKeys(g.plan, { kind: "general" }, v3)]')
+    expect(SRC).toContain('refs.push(...collectReplayDeclaredRuleKeys(singlePlan, { kind: "single", label: singleLabel }, v3))')
     expect(SRC).toContain("return collectReplayDeclaredRuleKeys(plan)")
+    expect(SRC).toContain("const v3 = args.evolutionV3 ? { evolutionV3: true } : {}")
     // 旧形态（脚本键混进零命中告警）必须已消失
     expect(SRC).not.toContain("collectRuleKeys(g.plan")
     expect(SRC).not.toContain("return collectRuleKeys(plan)")
@@ -474,8 +485,10 @@ describe("reflect 输入完整性与轮次降级接线", () => {
 
   it("范围化覆盖复用单树/portfolio 键域并纳入证据键与共享质量门", () => {
     expect(SRC).toContain("collectReplayDeclaredRuleKeys, collectRuleKeys")
-    expect(SRC).toContain("collectRuleKeys(workingPortfolio.general, { kind: \"general\" })")
-    expect(SRC).toContain("collectRuleKeys(s.plan, { kind: \"single\", label: s.label })")
+    // 2026-12-04（V3 透传批）：两处 portfolio 键域采集都带 `v3`（off ⇒ `{}` = 旧语义），
+    // 单树回落分支保持零参（V3 只对双层组合有层键语义）。
+    expect(SRC).toContain("collectRuleKeys(workingPortfolio.general, { kind: \"general\" }, v3)")
+    expect(SRC).toContain("collectRuleKeys(s.plan, { kind: \"single\", label: s.label }, v3)")
     expect(SRC).toContain("evidenceRefs: evidenceRuleRefs")
     expect(SRC).toContain("ruleVerdictCoverageIssues(result.ruleVerdicts")
     expect(SRC).toContain("assessArtifactQuality")
@@ -730,19 +743,27 @@ describe("route-audit：路线级反思分支接线（--route-audit on）", () =
   })
 
   it("系统提示词按旗标取态（off = 旧 sha 基线；on 才拼接 route-audit 片段）", () => {
-    // harness 路径（唯一能接 audit 的路径）必须把 args.routeAudit 透传给 buildReflectSystemPrompt
-    expect(SRC).toContain("args.optionSequences, args.routeAudit)")
+    // harness 路径（唯一能接 audit 的路径）必须把 args.routeAudit 透传给 buildReflectSystemPrompt；
+    // 2026-12-04（V3 透传批）：末尾再加 `args.evolutionV3`（在 routeAudit **之后**），
+    // off ⇒ false ⇒ 与本文件别处钉住的旧 sha 基线一致（见 plan-prompts.test.ts 的 off 态断言）。
+    expect(SRC).toContain("args.optionSequences, args.routeAudit, args.evolutionV3, args.evolutionV4 === true)")
     expect(SRC).toContain("buildReflectSystemPrompt(true, {")
   })
 
   it("证据段在首轮 user 消息里（紧随 # Alternative routes），且只在 on 时构造", () => {
     const sectionAt = SRC.indexOf("routeAuditEvidenceSection = formatRouteAuditEvidenceSection(routeAuditEvidence)")
-    const userAt = SRC.indexOf("const user = `${planSection}")
+    const userAt = SRC.indexOf("const user = args.v4Stage1Patch")
     expect(sectionAt).toBeGreaterThan(-1)
     expect(userAt).toBeGreaterThan(sectionAt)
-    // 装配受 args.routeAudit === "on" 门控（off 不装载、不注入）
+    // 装配受 args.routeAudit === "on" 门控（off 不装载、不注入）——外层门控与改动前同形。
     const guardAt = SRC.lastIndexOf('if (args.routeAudit === "on") {', sectionAt)
     expect(guardAt).toBeGreaterThan(-1)
+    // 2026-12-04（V3 批）：V3 的闭合是**结构性双闸**——外层 route-audit 门控 + 内层段闸
+    // （`--route-audit on` 同时在参数面被拒）。判据表在 v3-evidence-input（由该 WP 的测试钉），
+    // 这里只钉 reflect 侧**确实调用了**段闸。
+    expect(SRC).toContain('v3SectionEnabled("route-audit-evidence", args.evolutionV3 === true)')
+    // flag-off 契约（helper 行为，不依赖任何表内容）：非 V3 恒开 ⇒ 旧注入行为逐字节不变
+    expect(v3SectionEnabled("route-audit-evidence", false)).toBe(true)
     // 注入顺序：alternates → route-audit evidence → note
     expect(SRC).toContain('${alternatesSection !== "" ? `${alternatesSection}\\n\\n` : ""}${routeAuditEvidenceSection !== "" ? `${routeAuditEvidenceSection}\\n\\n` : ""}')
     // 首个命令的引导文案在 on 时改成 route_audit
@@ -824,7 +845,7 @@ describe("route-audit：路线级反思分支接线（--route-audit on）", () =
     expect(SRC).toContain('${anchorAssertionSection !== "" ? `${anchorAssertionSection}\\n\\n` : ""}')
     expect(SRC).toContain('${noteSection !== "" ? `${noteSection}\\n\\n` : ""}')
     // 旧 arm 仍只接受 patch / switch_route（route_audit 只在 on 时进 actions）
-    expect(SRC).toContain("applySwitchRoute: args.patch && alternates !== null && portfolio === null ? applyRouteSwitchCmd : undefined")
+    expect(SRC).toContain("applySwitchRoute: !args.v4Stage1Patch && args.patch && alternates !== null && portfolio === null ? applyRouteSwitchCmd : undefined")
   })
 })
 
@@ -873,7 +894,7 @@ describe("收敛修复：改树后回注 scoped verdict 欠账（route-audit / d
     const at = SRC.indexOf("const scopedVerdictDebtNote = (extraVerdicts: readonly RuleVerdictLike[] = []): string | null => {")
     expect(at).toBeGreaterThan(-1)
     const head = SRC.slice(at, at + 260)
-    expect(head).toContain("if (routeAuditState === null && !args.decisionValueAdoption) return null")
+    expect(head).toContain("if (routeAuditState === null && !args.decisionValueAdoption && args.evolutionV3 !== true) return null")
   })
 
   it("三条改树成功路径都挂上欠账行（portfolio patch + 单树 patch + switch_route，审查 F2）", () => {
@@ -907,23 +928,26 @@ describe("t2：欠账提前回注（--decision-value-adoption 的第二个反馈
   it("渲染分流：route-audit ⇒ 旧文案；adoption ⇒ entries 文案（含来源/全量）", () => {
     const at = SRC.indexOf("const scopedVerdictDebtNote = (extraVerdicts: readonly RuleVerdictLike[] = []): string | null => {")
     const body = SRC.slice(at, at + 1800)
-    expect(body).toContain("if (args.decisionValueAdoption) {")
+    expect(body).toContain("if (args.decisionValueAdoption || args.evolutionV3 === true) {")
     expect(body).toContain("formatScopedVerdictDebtEntries(pendingScopedReviewEntries(verdicts, input), { changedRefs: [...changedRefs] })")
     expect(body).toContain("return formatScopedVerdictDebtNote(pendingScopedReviewRefs(verdicts, input))")
     // adoption 分支在先 ⇒ 两个开关都开时也用 treatment 文案（route-audit 单独开时逐字节不变）
-    expect(body.indexOf("if (args.decisionValueAdoption) {")).toBeLessThan(body.indexOf("formatScopedVerdictDebtNote(pendingScopedReviewRefs"))
+    expect(body.indexOf("if (args.decisionValueAdoption || args.evolutionV3 === true) {")).toBeLessThan(body.indexOf("formatScopedVerdictDebtNote(pendingScopedReviewRefs"))
     // 判定输入 = 累计 patch/换轴 + 本稿提交（与收尾覆盖检查同源）
     expect(body).toContain("...extraVerdicts")
     expect(body).toContain("...patchVerdicts.filter((v) => v.verdict !== \"keep\").map((v) => v.ruleRef)")
   })
 
   it("final 前路径：只包裹拒绝，且只在 adoption on 时注入（不改 ok/轮次/硬门）", () => {
-    expect(SRC).toContain("check: withScopedVerdictDebtOf(async (_action, payload, pos) => {")
+    // WP3（`--population-mutation-note`）把自述采纳闸套在**最外层**（它需要在所有既有硬门
+    // 都通过之后才看两段自述），故组合形态是 population → 本 wrapper → check 本体：
+    // 本 wrapper 的语义与位置（包住 check、只包裹拒绝）不变。
+    expect(SRC).toContain("check: withPopulationMutationNoteOf(withScopedVerdictDebtOf(async (_action, payload, pos) => {")
     const at = SRC.indexOf("const withScopedVerdictDebtOf = (")
     expect(at).toBeGreaterThan(-1)
     const body = SRC.slice(at, at + 1200)
     // 通过 = 原样返回（成功路径一个字都不加）
-    expect(body).toContain("if (checked.ok || !args.decisionValueAdoption) return checked")
+    expect(body).toContain("if (checked.ok || (!args.decisionValueAdoption && args.evolutionV3 !== true)) return checked")
     // 只追加文本，不改 ok
     expect(body).toContain("return { ...checked, issues: [...checked.issues, debt] }")
     // 本稿提交的判定进判定输入（与收尾覆盖检查同批）
@@ -991,9 +1015,11 @@ describe("受控恢复 B3：--final-closing-nudge 接线", () => {
  */
 describe("t1：patch 锚点反馈接线（--decision-value-adoption 的第二个反馈通道）", () => {
   it("索引由活的工作树按命令重建；off 臂根本不构建（`undefined`）", () => {
-    expect(SRC).toContain("const patchAnchorIndex: PatchAnchorIndex | undefined = args.decisionValueAdoption")
-    // 取数 = 当前 general/single 工作树（portfolio 优先，单树回落到 workingPlan）
-    expect(SRC).toContain("patchAnchorIndexOf(workingPortfolio ?? workingPlan)")
+    // 2026-12-04（V3 透传批）：V3 臂同样需要锚点反馈（其 patch 面向意图/层键更宽），
+    // 故条件扩成 `decisionValueAdoption || evolutionV3`；off 臂仍是同一 `undefined`。
+    expect(SRC).toContain("const patchAnchorIndex: PatchAnchorIndex | undefined = args.decisionValueAdoption || args.evolutionV3")
+    // 取数 = 当前 general/single 工作树（portfolio 优先，单树回落到 workingPlan）；第二参 = V3 选项
+    expect(SRC).toContain("patchAnchorIndexOf(workingPortfolio ?? workingPlan, v3)")
     expect(SRC).toContain(": undefined")
     // 构造点必须在 parse 之前（同一条命令的 parse/apply 用同一份快照）
     const buildAt = SRC.indexOf("const patchAnchorIndex: PatchAnchorIndex | undefined")
@@ -1006,7 +1032,11 @@ describe("t1：patch 锚点反馈接线（--decision-value-adoption 的第二个
     expect(SRC).toContain("...(patchAnchorIndex !== undefined ? { anchorIndex: patchAnchorIndex } : {})")
     // maxOps 等旧参数不变（关闭时不改变任何解析语义）
     expect(SRC).toContain("maxOps: args.maxPatchOps,")
-    const optsAt = SRC.indexOf("const patchAnchorOpts: { anchorIndex?: PatchAnchorIndex }")
+    // 2026-12-04（V3 透传批）：`patchAnchorOpts` 现在也展开 `...v3`（off ⇒ 空对象），
+    // 故声明从显式类型注解改成对象字面量；"空对象 = 旧文案逐字节不变"的语义不变。
+    const optsAt = SRC.indexOf("const patchAnchorOpts = {")
+    expect(SRC).toContain('const patchFlags = { ...v3, ...(args.evolutionV4 ? { evolutionV4: true } : {}), ...(args.v4Stage1Patch ? { frozenPatchMode: "stage1" as const } : {}) }')
+    expect(SRC.slice(optsAt, optsAt + 400)).toContain("...patchFlags,")
     const portfolioApplyAt = SRC.indexOf("applyPlanPatch(workingPortfolio, effectiveCmd, patchAnchorOpts)")
     const singleApplyAt = SRC.indexOf("applyPlanPatch(workingPlan, effectiveCmd, patchAnchorOpts)")
     expect(optsAt).toBeGreaterThan(-1)
@@ -1278,5 +1308,128 @@ describe("t9/F2：adoptionFeedbackForTree 接线（可执行，注入 loader）"
     // 两处关门都 await 同一 resolver（portfolio 全量稿 + 单树全量稿）
     expect(SRC.split("await adoptionFeedbackForTree(").length - 1).toBe(2)
     expect(SRC).toContain('"insertBefore": "global:<priority>"')
+  })
+})
+
+describe("Step 4：--metric-report / --metric-records 冻结指标报告接入（接线测试）", () => {
+  it("旗标白名单、usage 与成对参数 fail-fast 均已接线", () => {
+    expect(SRC).toContain('"--metric-report", "--metric-records"')
+    expect(SRC).toContain("[--metric-report <metric-report.json>] [--metric-records <metric-records.json>]")
+    const standaloneAt = SRC.indexOf("if (metricRecordsPath !== undefined && metricReportPath === undefined)")
+    expect(standaloneAt).toBeGreaterThan(-1)
+    expect(SRC.slice(standaloneAt, standaloneAt + 220)).toContain("process.exit(1)")
+  })
+
+  it("指标报告只在开启时加载且早于 LLM 调用；不进 route_audit 闭集、planId 或任何门控", () => {
+    const loadAt = SRC.indexOf("await loadMetricReportEvidenceForReflect(")
+    const userPromptAt = SRC.indexOf("const user = ")
+    expect(loadAt).toBeGreaterThan(-1)
+    expect(loadAt).toBeLessThan(userPromptAt)
+    expect(SRC).toContain('${metricReportSection !== "" ? `${metricReportSection}\\n\\n` : ""}')
+
+    const routeAuditBuildAt = SRC.indexOf("routeAuditEvidence = buildRouteAuditEvidence(")
+    const routeAuditBuildEnd = SRC.indexOf("routeAuditEvidenceSection =", routeAuditBuildAt)
+    expect(routeAuditBuildAt).toBeGreaterThan(-1)
+    expect(routeAuditBuildEnd).toBeGreaterThan(routeAuditBuildAt)
+    expect(SRC.slice(routeAuditBuildAt, routeAuditBuildEnd)).not.toContain("metricReport")
+
+    expect(SRC.split("metricReport: metricReportEvidence.sidecarMeta").length - 1).toBe(4)
+  })
+})
+
+describe("2026-12-02 萎缩止血接线：reflect 默认关去重 + opp.estimate/小样本 single 零命中豁免", () => {
+  it("--compression-prompt 缺省为 off 且 usage 与解析校验对齐", () => {
+    expect(SRC).toContain('[--compression-prompt on|off (default off)]')
+    expect(SRC).toContain('compressionPrompt = rawCompressionPrompt === undefined ? "off" : parseCompressionPromptMode(rawCompressionPrompt)')
+  })
+
+  it("opp.estimate.* 规则从 neverMatched / zeroHitWarningRefs 中拆分出来单独提示，且小样本 N<=16 带 single 豁免提示", () => {
+    expect(SRC).toContain("oppEstimateGatedRuleKeysOf(")
+    expect(SRC).toContain("const nonShadowedNeverMatched = buckets.neverMatched.filter((ref) => !shadowedSet.has(ref))")
+    expect(SRC).toContain("const estimateGatedNeverMatched = nonShadowedNeverMatched.filter((ref) => estimateGatedSet.has(ref))")
+    expect(SRC).toContain("const neverMatched = nonShadowedNeverMatched.filter((ref) => !estimateGatedSet.has(ref))")
+    expect(SRC).toContain("Zero-hit rules gated by opp.estimate.*")
+    expect(SRC).toContain("situational single:<label>:* rules may legitimately stay keep as insufficient-sample")
+  })
+})
+
+// ── 2026-12-04：演化形态 V3（--evolution-v3）的启动闸与输入隔离接线 ──────────────
+//
+// 判据本体（拒绝清单、关闭段表、模块开放限制）在 v3-evidence-input.test.ts 的行为测里；
+// 本段只钉「这些判定确实接在 run-plan-reflect 的哪些位置」——旗标白名单、evidence 缺省翻转、
+// 组合闸 fail-fast 的位置、输入隔离判定的调用点与零静默 no-op，以及**非 V3 路径的旧口径不变**。
+describe("V3：--evolution-v3 启动闸与输入隔离接线", () => {
+  it("旗标进 KNOWN 集合与 usage；--seed-pools 成对解析", () => {
+    expect(SRC).toContain('"--evolution-v3"')
+    expect(SRC).toContain("[--evolution-v3 --seed-pools <seed-pools.json> (V3 input isolation: evidence must be audited against E_r)]")
+    expect(SRC).toContain('const seedPoolsPath = get("seed-pools")')
+  })
+
+  it("evidence 缺省随旗标翻转：V3 恒 engine-only，非 V3 仍是 oracle（旧口径不变）", () => {
+    // 缺省值由三目决定 ⇒ off 臂读到的是同一行里的 "oracle" 分支，不是另写一处
+    expect(SRC).toContain('const evidenceRaw = get("evidence") ?? (evolutionV3 ? "engine-only" : "oracle")')
+    // 显式传 --evidence 时仍以显式值为准（get 优先），组合闸负责拒绝非 engine-only
+    expect(SRC).toContain('get("evidence") ??')
+  })
+
+  it("组合闸：patch + engine-only + sequence-fields on + option-sequences off，且早于 harness 分支", () => {
+    const gateAt = SRC.indexOf('if (evolutionV3 && (evidenceRaw !== "engine-only" || optionSequences !== "off" || sequenceFields !== "on" || !patch)) {')
+    expect(gateAt).toBeGreaterThan(-1)
+    const block = SRC.slice(gateAt, gateAt + 400)
+    expect(block).toContain("throw new Error(\"--evolution-v3 requires --patch, engine-only evidence, sequence fields on and option sequences off\")")
+    // 必须早于 harness 分支（否则 V3 会先跑进不支持它的路径）
+    expect(gateAt).toBeLessThan(SRC.indexOf("if (args.turns > 1) {"))
+    // 旗标解析本身在闸之前
+    expect(SRC.indexOf('const evolutionV3 = args.includes("--evolution-v3")')).toBeLessThan(gateAt)
+  })
+
+  it("输入隔离判定真的接线：一次列全、失败 exit 1，且非 V3 零拒绝（不静默 no-op）", () => {
+    // 判定清单是一次性组装的数组：`v3FlagErrors(...)` 的判定 + V3 的 `--metric-ids` 必填腿
+    const callAt = SRC.indexOf("const v3FlagProblems = [")
+    expect(callAt).toBeGreaterThan(-1)
+    // 判定放在所有旗标解析完之后（V3 依赖的 seed-pools / round / 各 mode 都已就绪）
+    expect(callAt).toBeGreaterThan(SRC.indexOf('const seedPoolsPath = get("seed-pools")'))
+    expect(callAt).toBeGreaterThan(SRC.indexOf("const strictReflectFlagsResult = strictReflectFlags("))
+    const block = SRC.slice(callAt, callAt + 1200)
+    // seed-pools 只在 V3 时进判定（非 V3 传 undefined ⇒ 判定函数恒空）
+    expect(block).toContain("seedPoolsPath: evolutionV3 ? seedPoolsPath : undefined")
+    expect(block).toContain("round: roundRaw !== undefined ? Number(roundRaw) : undefined")
+    // `--metric-ids` 在 V3 下必填（与 plan:rewrite 的 V3 参数面同口径），且同批汇入同一份错误清单
+    expect(block).toContain("...(evolutionV3 ? v3MetricIdsFlagProblems({ metricIds }) : [])")
+    // 失败面：一次性列全 + exit 1（不静默降级成普通臂）
+    const failAt = SRC.indexOf('console.error("--evolution-v3 输入隔离校验失败：")')
+    expect(failAt).toBeGreaterThan(callAt)
+    expect(SRC.slice(failAt, failAt + 300)).toContain("process.exit(1)")
+    // 通过后打印关闭通道清单（启动审计面；非 V3 恒空，见 v3-evidence-input.test.ts）
+    expect(SRC).toContain("for (const note of v3ClosedChannelNotes(evolutionV3)) console.log(note)")
+  })
+
+  it("外传逐局记录在 V3 下只作核对：与同次 loader 重算结果做多集合比对（旧绑定审核已停用）", () => {
+    // 旧口径（一条身份只认领一次 ⇒ 同一局的不同指标被误判重复）不得再出现在 production 路径
+    expect(SRC).not.toContain("auditV3MetricBinding({")
+    expect(SRC).not.toContain("auditV3MetricBinding,")
+    // 新口径：读外传 records → 与同一次 loader 调用重算出的 evolution.records 比
+    const compareAt = SRC.indexOf("compareV3MetricRecords({ supplied: supplied.records, recomputed: evolution.records })")
+    expect(compareAt).toBeGreaterThan(-1)
+    // 「无法核对」与「核对不等」都必须 fail closed（V3 不猜）
+    const block = SRC.slice(compareAt, compareAt + 1200)
+    expect(block).toContain("process.exitCode = 1")
+    expect(block).toContain("return")
+    // 未给 --metric-records 时正常直接提取（只做报告级核对，不要求记录文件）
+    expect(SRC).toContain("[v3] 外传 --metric-report 只做报告级核对（未给 --metric-records）：逐局记录以本轮重算为准")
+  })
+
+  it("V3 臂的输入面按段关闭：段闸一律走 v3SectionEnabled(..., args.evolutionV3 === true)", () => {
+    // 本文件里真正有段闸的四个段（关闭段清单的权威表在 v3-evidence-input.ts）
+    for (const section of ["opening-probe", "branch-q-scan", "decision-value", "alternates"]) {
+      expect(SRC, `${section} 必须有段闸`).toContain(`v3SectionEnabled("${section}", args.evolutionV3 === true)`)
+    }
+    // route-audit 证据段同样接了段闸（判据表在 v3-evidence-input，表内容由该 WP 的测试钉；
+    // 这里只钉 reflect 侧确实调用了它，避免"判据存在但没人用"的静默失效）
+    expect(SRC).toContain('v3SectionEnabled("route-audit-evidence", args.evolutionV3 === true)')
+    // flag-off 契约（helper 行为，不依赖表内容）：非 V3 恒开 ⇒ 旧注入行为逐字节不变
+    for (const section of ["opening-probe", "branch-q-scan", "alternates", "route-audit-evidence"] as const) {
+      expect(v3SectionEnabled(section, false), section).toBe(true)
+    }
   })
 })

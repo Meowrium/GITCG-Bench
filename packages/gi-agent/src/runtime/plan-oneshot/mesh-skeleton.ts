@@ -319,6 +319,44 @@ function activeIs(charDefId: number, negate = false): WhenConditionV1 {
   return cond("self.active.defId", negate ? "!=" : "==", charDefId)
 }
 
+/**
+ * 进攻/充能切人建议规则的可执行骰子门槛：至少留出 1 骰换人费 + 目标技能非能量骰费，
+ * 且若技能有元素骰要求则检查对应 `dice.<elem>+omni`；进攻换人默认附加 `opp.threat.lethal == false`。
+ */
+function switchDiceConditionsOf(
+  skill: CardFaceDef | undefined,
+  opts: { includeNonLethal?: boolean } = {},
+): WhenConditionV1[] {
+  const out: WhenConditionV1[] = []
+  if (skill !== undefined) {
+    let totalDiceCost = 0
+    const elemCounts = new Map<ElementName, number>()
+    for (const c of skill.costs) {
+      if (c.element === "energy") continue
+      totalDiceCost += c.count
+      const elem = c.element.toLowerCase()
+      if ((ELEMENT_NAMES as readonly string[]).includes(elem)) {
+        const key = elem as ElementName
+        elemCounts.set(key, (elemCounts.get(key) ?? 0) + c.count)
+      }
+    }
+    for (const elem of ELEMENT_NAMES) {
+      const count = elemCounts.get(elem)
+      if (count !== undefined && count > 0) {
+        out.push(cond(`dice.${elem}+omni`, ">=", count))
+      }
+    }
+    const minTotal = totalDiceCost > 0 ? totalDiceCost + 1 : 2
+    out.push(cond("dice.total", ">=", minTotal))
+  } else {
+    out.push(cond("dice.total", ">=", 4))
+  }
+  if (opts.includeNonLethal !== false) {
+    out.push(cond("opp.threat.lethal", "==", false))
+  }
+  return out
+}
+
 /** 能量未满 / 已满（`$self.active.maxEnergy` 是白名单内的 $ 字段引用） */
 const ENERGY_NOT_FULL = cond("self.active.energy", "<", "$self.active.maxEnergy")
 const ENERGY_FULL = cond("self.active.energy", ">=", "$self.active.maxEnergy")
@@ -611,13 +649,6 @@ export function deriveMeshSkeleton(input: MeshSkeletonInput): MeshSkeletonOutput
       ? `no reaction damage — the composite aura ${p.resultAura} (core reaction.ts: [A.Cryo][D.Dendro] -> [A.CryoDendro, null])`
       : `${p.reactionName} (core base/reaction.ts: [A.${p.aura}][D.${p.incoming}])`
     const rules: MeshSkeletonSuggestedRule[] = []
-    if (p.reactionName !== null) {
-      rules.push({
-        when: [activeIs(p.incomingChar, true)],
-        then: { action_case: "switchActive", target: p.incomingChar },
-        reason: `character ${p.incomingChar} is the reactor for ${p.reactionName}: switch it in while the opponent's active carries the ${p.aura} aura`,
-      })
-    }
     if (reactorSkill !== undefined) {
       rules.push({
         when: [activeIs(p.incomingChar), cond("opponent.active.aura", "==", entryAura)],
@@ -627,6 +658,13 @@ export function deriveMeshSkeleton(input: MeshSkeletonInput): MeshSkeletonOutput
           ...damageMinOf(skillDamage),
         },
         reason: `use skill ${reactorSkill.defId} of character ${p.incomingChar} (${skillDamage !== undefined ? `literal base damage ${skillDamage.label}: ${skillDamage.guaranteed} guaranteed${skillDamage.sum !== skillDamage.guaranteed ? ` (upper ${skillDamage.sum})` : ""}` : "damage is dynamic"}) into the ${entryAura} aura -> ${reactionLabel}`,
+      })
+    }
+    if (p.reactionName !== null) {
+      rules.push({
+        when: [activeIs(p.incomingChar, true), ...switchDiceConditionsOf(reactorSkill)],
+        then: { action_case: "switchActive", target: p.incomingChar },
+        reason: `character ${p.incomingChar} is the reactor for ${p.reactionName}: switch it in only when dice cover switching plus the follow-up skill while the opponent's active carries the ${p.aura} aura`,
       })
     }
     intents.push(intentOf(
@@ -675,6 +713,7 @@ export function deriveMeshSkeleton(input: MeshSkeletonInput): MeshSkeletonOutput
       notes.push(`R4: character(s) ${lowerBoundChars.join(", ")} have a skill with a non-literal damage component (dynamic) — the guaranteed literal sum is used as a lower bound, so the kill window threshold is not overstated`)
     }
     const maxHealth = Math.max(...healths)
+    const killSkillDef = table.skillsOf(killChar.id).find((s) => s.defId === killChar.best!.skillDefId)
     intents.push(intentOf(
       alloc,
       "convert_kill",
@@ -683,14 +722,14 @@ export function deriveMeshSkeleton(input: MeshSkeletonInput): MeshSkeletonOutput
       [cond("opponent.active.hp", "<=", singleAction)],
       [
         {
-          when: [activeIs(killChar.id, true)],
-          then: { action_case: "switchActive", target: killChar.id },
-          reason: `rotate the kill-line character ${killChar.id} in (its skill ${killChar.best.skillDefId} has the largest guaranteed single-skill literal damage, ${killChar.best.value}${killChar.best.upper !== killChar.best.value ? `; upper bound ${killChar.best.upper} when its conditional/exclusive branches line up` : ""}${killChar.best.lowerBound === true ? ", a lower bound because the skill is dynamic" : ""})`,
-        },
-        {
           when: [activeIs(killChar.id), cond("opponent.active.hp", "<=", singleAction)],
           then: { action_case: "useSkill", skill_def_id: killChar.best.skillDefId, damage_min: killChar.best.value, kills: true },
           reason: `opponent active hp <= ${singleAction}, which THIS one skill of THIS one character guarantees (damage_min = guaranteed damage of a single resolution: mutually exclusive branches count once, gated segments count zero) — take the kill line with skill ${killChar.best.skillDefId}`,
+        },
+        {
+          when: [activeIs(killChar.id, true), ...switchDiceConditionsOf(killSkillDef, { includeNonLethal: false })],
+          then: { action_case: "switchActive", target: killChar.id },
+          reason: `rotate the kill-line character ${killChar.id} in when dice cover switching plus skill ${killChar.best.skillDefId} (${killChar.best.value} guaranteed${killChar.best.upper !== killChar.best.value ? `; upper bound ${killChar.best.upper} when its conditional/exclusive branches line up` : ""}${killChar.best.lowerBound === true ? ", a lower bound because the skill is dynamic" : ""})`,
         },
       ],
       `R4: the largest guaranteed damage of a SINGLE skill of a SINGLE character = ${singleAction} [${evidence}] >= the lowest character health in your own deck (${hpFloor}${opponent.kind === "mirror" ? "; mirror match makes this exact for the opposing actives" : "; opponent healths are not derivable, this is a lower-bound proxy"}) — kill window entry = opponent.active.hp <= ${singleAction}. The threshold is deliberately NOT the sum over your characters (${teamSum}): only one character acts per action, so a team-wide sum would assert a one-action kill that cannot happen`,
@@ -793,11 +832,7 @@ export function deriveMeshSkeleton(input: MeshSkeletonInput): MeshSkeletonOutput
       const cf = facts.get(id)!
       const rampSkill = cf.rampSkill
       const rampDamage = rampSkill !== undefined ? literalDamageOf(rampSkill, { skipDynamic: true }) : undefined
-      const rules: MeshSkeletonSuggestedRule[] = [{
-        when: [activeIs(id, true)],
-        then: { action_case: "switchActive", target: id },
-        reason: `character ${id} is not active — switch it in to start the energy ramp toward burst ${cf.burst!.defId}`,
-      }]
+      const rules: MeshSkeletonSuggestedRule[] = []
       if (rampSkill !== undefined) {
         rules.push({
           when: [activeIs(id), ENERGY_NOT_FULL],
@@ -811,6 +846,11 @@ export function deriveMeshSkeleton(input: MeshSkeletonInput): MeshSkeletonOutput
           reason: `use ${rampSkill.skillType ?? "skill"} ${rampSkill.defId} of character ${id} while energy is below the card-face max (${cf.energy}) to reach burst ${cf.burst!.defId}${rampDamage === undefined || rampDamage.guaranteed === 0 ? " (this skill carries no guaranteed literal damage on a plain cast, so no damage_min is asserted — the step exists for the energy, not for the damage)" : ` (guaranteed literal damage ${rampDamage.guaranteed}${rampDamage.sum !== rampDamage.guaranteed ? `, upper ${rampDamage.sum}` : ""})`}`,
         })
       }
+      rules.push({
+        when: [activeIs(id, true), ...switchDiceConditionsOf(rampSkill)],
+        then: { action_case: "switchActive", target: id },
+        reason: `character ${id} is not active — switch it in only when dice cover switching plus the ramp skill toward burst ${cf.burst!.defId}`,
+      })
       intents.push(intentOf(
         alloc,
         `setup_${id}`,

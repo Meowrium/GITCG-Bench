@@ -221,6 +221,72 @@ function genericMechanicEndpointValueOf(row: OpeningOutcomeRow, endpoint: Openin
   return null
 }
 
+// ── 端点的回合上界（窗口解释的**单一来源**）────────────────────────────
+
+/**
+ * 旧（写死）端点的回合上界 = 该端点读数所覆盖的**最后一个回合**。
+ *
+ * 口径逐条（与 `opening-outcome.ts` / `opening-outcome-io.ts` 的投影一致，不另立解释）：
+ * - `*R1` 族（`dealtR1` / `hurtR1` / `actHpEndR1` / `diceLeftR1` / `diceUsableR1` /
+ *   `keptCardsPlayedR1` / `actionsR1`）读 R1 段 ⇒ 1；
+ * - `dealtThroughR3` / `frostFieldAtR3Start` / `sayuDealtThroughR3` / `freezeR2R3` 覆盖到
+ *   R3 ⇒ 3；
+ * - `chongyunEInR2` / `yelanBurstByT2End` 读 R2 ⇒ 2；
+ * - `sayuWolfBeforeR3` = "R3 之前"的既成事实 ⇒ 最后一个可读回合 = **2**（R2 末已可判定）；
+ * - `winner` 读终局结果，**没有回合上界**（`null`）；按回合切片读它在语义上不成立，
+ *   故任何声明了回合上界的场景都必须拒绝它（另见 `forbidWinner` 的终局端点通道）。
+ */
+const OPENING_LEGACY_ENDPOINT_LAST_ROUND: Readonly<Record<OpeningLegacyEndpointKey, number | null>> = {
+  dealtR1: 1,
+  hurtR1: 1,
+  actHpEndR1: 1,
+  diceLeftR1: 1,
+  diceUsableR1: 1,
+  keptCardsPlayedR1: 1,
+  actionsR1: 1,
+  winner: null,
+  dealtThroughR3: 3,
+  chongyunEInR2: 2,
+  frostFieldAtR3Start: 3,
+  sayuWolfBeforeR3: 2,
+  sayuDealtThroughR3: 3,
+  freezeR2R3: 3,
+  yelanBurstByT2End: 2,
+}
+
+/**
+ * 纯函数：端点的回合上界（= 读数所覆盖的最后一个回合；`null` = 无回合上界的终局端点）。
+ *
+ * 固定端点与通用端点**共用本函数**：任何"窗口是否晚于某个回合切片"的判定（例如封闭
+ * 表达式校验器的 `maxMechanicRound`）都必须经此，不得在调用方另写一套窗口解释。
+ *
+ * 通用端点的窗口语法（1 基闭区间）逐条：
+ * - `skillUses:<char>:<skill>:<from>-<to>` / `reaction:<type>:<own|opp>:<from>-<to>` /
+ *   `damage:<defId>:<from>-<to>` ⇒ **窗口末回合 `to`**；
+ * - `equipmentBefore:<char>:<entity>:<beforeRound>` ⇒ **`beforeRound - 1`**（"该回合之前"
+ *   的最后可读回合）；
+ * - `combatStatus:<defId>:<round>` ⇒ **声明回合 `round`**（该回合开始时的读数）。
+ *
+ * 语法非法的字符串不是 `OpeningEndpointKey`，调用方应先经 `isOpeningEndpointKey` 收口；
+ * 本函数对不可解析输入返回 `null`（= 无回合上界，fail closed 语义由调用方决定）。
+ */
+export function openingEndpointLastRoundOf(endpoint: OpeningEndpointKey): number | null {
+  if (isGenericMechanicEndpointKey(endpoint)) {
+    let m = /^skillUses:\d+:\d+:(\d+)-(\d+)$/.exec(endpoint)
+    if (m !== null) return Number(m[2])
+    m = /^reaction:\d+:(own|opp):(\d+)-(\d+)$/.exec(endpoint)
+    if (m !== null) return Number(m[3])
+    m = /^damage:\d+:(\d+)-(\d+)$/.exec(endpoint)
+    if (m !== null) return Number(m[2])
+    m = /^equipmentBefore:\d+:\d+:(\d+)$/.exec(endpoint)
+    if (m !== null) return Number(m[1]) - 1
+    m = /^combatStatus:\d+:(\d+)$/.exec(endpoint)
+    if (m !== null) return Number(m[1])
+    return null
+  }
+  return OPENING_LEGACY_ENDPOINT_LAST_ROUND[endpoint] ?? null
+}
+
 /** 预注册的端点声明 */
 export interface OpeningEndpointSpec {
   endpoint: OpeningEndpointKey

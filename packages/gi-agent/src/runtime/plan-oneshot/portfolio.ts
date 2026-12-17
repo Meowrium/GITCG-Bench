@@ -47,13 +47,23 @@ import { parseGameVersion } from "./version.js"
 
 // ── manifest schema（D5） ───────────────────────────────────────────────
 
+/** Single 路由条目执行模式 */
+export type PortfolioSingleMode = "overlay" | "independent" | "general"
+
 export interface PlanPortfolioSingleEntry {
   /** 绑定的对手卡组分享码（single 计划必须声明 known_deck 且与此一致，G8①） */
   opponentDeckCode: string
   /** 层键 label（ruleRef 前缀 `single:<label>:…`）；缺省 = opponentDeckCode；非空且不含 ':' */
   label?: string
-  /** 计划文件路径（相对 manifest 所在目录解析） */
-  planRef: string
+  /** 计划文件路径（相对 manifest 所在目录解析）；mode === "general" 时省略且禁止提供 */
+  planRef?: string
+  /** 执行模式：overlay（默认，双层叠加）/ independent（仅 Single 独立执行）/ general（显式沿用 General） */
+  mode?: PortfolioSingleMode
+}
+
+export interface ResolvedGeneralRoute {
+  label: string
+  opponentDeckCode: string
 }
 
 export interface PlanPortfolioV1 {
@@ -77,6 +87,8 @@ export interface ResolvedSingle {
   planRef: string
   plan: GamePlanV1
   planId: string
+  /** 执行模式（未写或 "overlay" 时为 "overlay"） */
+  mode?: "overlay" | "independent"
 }
 
 export interface ResolvedPortfolio {
@@ -85,6 +97,8 @@ export interface ResolvedPortfolio {
   general: GamePlanV1
   generalId: string
   singles: ResolvedSingle[]
+  /** 显式声明 mode: "general" 的路由条目（运行时走 general-only） */
+  generalRoutes?: readonly ResolvedGeneralRoute[]
   portfolioId: string
   /**
    * 各层 context.gameVersion 的共同版本（全部声明且相同）；全未声明或
@@ -104,14 +118,27 @@ export type PortfolioRouting = "general-only" | `single:${string}`
  */
 export function computePortfolioId(resolved: {
   generalId: string
-  singles: ReadonlyArray<{ label: string; opponentDeckCode: string; planId: string }>
+  singles: ReadonlyArray<{ label: string; opponentDeckCode: string; planId: string; mode?: "overlay" | "independent" }>
+  generalRoutes?: ReadonlyArray<ResolvedGeneralRoute>
 }): string {
-  const content = {
+  const content: Record<string, unknown> = {
     version: "PlanPortfolioV1",
     generalId: resolved.generalId,
     singles: Object.fromEntries(
-      resolved.singles.map((s) => [s.label, { opponentDeckCode: s.opponentDeckCode, planId: s.planId }]),
+      resolved.singles.map((s) => [
+        s.label,
+        {
+          opponentDeckCode: s.opponentDeckCode,
+          planId: s.planId,
+          ...(s.mode !== undefined && s.mode !== "overlay" ? { mode: s.mode } : {}),
+        },
+      ]),
     ),
+  }
+  if (resolved.generalRoutes && resolved.generalRoutes.length > 0) {
+    content.generalRoutes = Object.fromEntries(
+      resolved.generalRoutes.map((g) => [g.label, { opponentDeckCode: g.opponentDeckCode, mode: "general" }]),
+    )
   }
   return createHash("sha256").update(stableStringify(content)).digest("hex").slice(0, 12)
 }
@@ -289,7 +316,8 @@ export async function loadPortfolioWithValidation(
   // ④ label 规范检查（在装载计划前完成，错误信息不依赖计划内容）
   const seenLabels = new Set<string>()
   const strictOpponentCodes = new Set<string>()
-  const entries: Array<{ label: string; opponentDeckCode: string; planRef: string }> = []
+  const entries: Array<{ label: string; opponentDeckCode: string; planRef: string; mode: "overlay" | "independent" }> = []
+  const generalRoutes: ResolvedGeneralRoute[] = []
   raw.singles.forEach((s, i) => {
     if (!s || typeof s !== "object") {
       throw new Error(`portfolio ${path}：singles[${i}] 必须是对象`)
@@ -297,11 +325,19 @@ export async function loadPortfolioWithValidation(
     if (typeof s.opponentDeckCode !== "string" || s.opponentDeckCode.length === 0) {
       throw new Error(`portfolio ${path}：singles[${i}].opponentDeckCode 必填`)
     }
-    if (typeof s.planRef !== "string" || s.planRef.length === 0) {
+    if (s.mode !== undefined && s.mode !== "overlay" && s.mode !== "independent" && s.mode !== "general") {
+      throw new Error(`portfolio ${path}：singles[${i}].mode 非法：${JSON.stringify(s.mode)}（只接受 "overlay" | "independent" | "general"）`)
+    }
+    const mode: PortfolioSingleMode = s.mode ?? "overlay"
+    if (mode === "general") {
+      if (s.planRef !== undefined) {
+        throw new Error(`portfolio ${path}：singles[${i}] 声明了 mode="general"，不得同时提供 planRef`)
+      }
+    } else if (typeof s.planRef !== "string" || s.planRef.length === 0) {
       throw new Error(`portfolio ${path}：singles[${i}].planRef 必填（相对 manifest 的路径）`)
     }
     if (strict) {
-      checkManifestKeys(s, `singles[${i}].`, ["opponentDeckCode", "label", "planRef"])
+      checkManifestKeys(s, `singles[${i}].`, ["opponentDeckCode", "label", "planRef", "mode"])
       if (s.label !== undefined && typeof s.label !== "string") throw new Error(`singles[${i}].label: expected a string`)
       if (strictOpponentCodes.has(s.opponentDeckCode)) throw new Error(`singles[${i}].opponentDeckCode: duplicate routing key`)
       strictOpponentCodes.add(s.opponentDeckCode)
@@ -314,7 +350,11 @@ export async function loadPortfolioWithValidation(
       throw new Error(`portfolio ${path}：singles[${i}].label "${label}" 重复`)
     }
     seenLabels.add(label)
-    entries.push({ label, opponentDeckCode: s.opponentDeckCode, planRef: s.planRef })
+    if (mode === "general") {
+      generalRoutes.push({ label, opponentDeckCode: s.opponentDeckCode })
+    } else {
+      entries.push({ label, opponentDeckCode: s.opponentDeckCode, planRef: s.planRef!, mode })
+    }
   })
 
   // A single repair request needs paths for every bad layer. Keep the validated objects
@@ -366,11 +406,44 @@ export async function loadPortfolioWithValidation(
         + `（manifest 绑定 ${e.opponentDeckCode}，计划声明 ${opp.kind === "known_deck" ? opp.deckCode : opp.kind}）`,
       )
     }
-    singles.push({ label: e.label, opponentDeckCode: e.opponentDeckCode, planRef: e.planRef, plan, planId: plan.planId })
+    singles.push({
+      label: e.label,
+      opponentDeckCode: e.opponentDeckCode,
+      planRef: e.planRef,
+      plan,
+      planId: plan.planId,
+      ...(e.mode !== "overlay" ? { mode: e.mode } : {}),
+    })
+  }
+
+  // independent 模式结构校验：拒绝任何指向 General 的 insertBefore，且必须有开局首发与兜底策略
+  for (const s of singles) {
+    if (s.mode !== "independent") continue
+    const singleRules = [
+      ...(s.plan.rules ?? []),
+      ...(s.plan.phases ?? []).flatMap((p) => p.rules ?? []),
+    ]
+    for (const rule of singleRules) {
+      if (rule.insertBefore !== undefined) {
+        throw new Error(
+          `portfolio ${path}：independent single "${s.label}" 规则 priority ${rule.priority} 不得声明 insertBefore（${JSON.stringify(rule.insertBefore)}）`,
+        )
+      }
+    }
+    if (!Array.isArray(s.plan.opening?.chooseActive) || s.plan.opening.chooseActive.length === 0) {
+      throw new Error(`portfolio ${path}：independent single "${s.label}" 缺少非空 opening.chooseActive`)
+    }
+    if (!s.plan.fallback || typeof s.plan.fallback.policy !== "string") {
+      throw new Error(`portfolio ${path}：independent single "${s.label}" 缺少合法 fallback`)
+    }
   }
 
   const generalId = general.planId
-  const portfolioId = computePortfolioId({ generalId, singles })
+  const portfolioId = computePortfolioId({
+    generalId,
+    singles,
+    ...(generalRoutes.length > 0 ? { generalRoutes } : {}),
+  })
 
   // lineage 可选；与解析结果不一致 → warning（不阻断，以重算为准）
   if (raw.lineage !== undefined) {
@@ -411,8 +484,9 @@ export async function loadPortfolioWithValidation(
     warnings.push(`${message}；--force 放行，实际版本按 batch config.gameVersion ?? CURRENT_VERSION 决定`)
   }
 
-  // 检查 Single 层的 insertBefore 锚点在 General 中是否存在精确匹配（仅 warning，运行时按 >= P 优雅回退）
+  // 检查 Single 层的 insertBefore 锚点在 General 中是否存在精确匹配（仅 warning，运行时按 >= P 优雅回退；independent 模式已禁止 insertBefore，跳过）
   for (const s of singles) {
+    if (s.mode === "independent") continue
     const singleRules = [
       ...(s.plan.rules ?? []),
       ...(s.plan.phases ?? []).flatMap((p) => p.rules ?? []),
@@ -439,7 +513,15 @@ export async function loadPortfolioWithValidation(
   }
 
   return {
-    portfolio: { manifest: raw, general, generalId, singles, portfolioId, commonGameVersion },
+    portfolio: {
+      manifest: raw,
+      general,
+      generalId,
+      singles,
+      ...(generalRoutes.length > 0 ? { generalRoutes } : {}),
+      portfolioId,
+      commonGameVersion,
+    },
     warnings,
   }
 }

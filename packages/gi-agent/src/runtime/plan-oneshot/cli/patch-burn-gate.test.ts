@@ -97,9 +97,15 @@ const ONE_RULE_RISKY = plan([tuningRule({ prefer: ["*"] }), playRule(LIBEN)])
 
 const pos = (turn: number, remaining: number) => ({ turn, remaining })
 
-describe("③ patch 合并路径：patchBurnGate 的判据（差集 × 独立预算 × 下一次机会）", () => {
-  it("**事故复现**：合并后的工作树命中 ⇒ 回注行点名 defId、独立预算 -1、log 一行", () => {
-    const gate = patchBurnGate({ trees: [{ plan: RISKY }], ctx: CTX, pos: pos(1, 3), used: 0 })
+describe("③ patch 合并路径：patchBurnGate 的判据（P0B 默认关回注 + 显式 budget=1 仍可测）", () => {
+  it("P0B 默认 budget=0 时不回注（但仍计算 defIds），显式 budget=1 时回注点名 defId", () => {
+    const defaultGate = patchBurnGate({ trees: [{ plan: RISKY }], ctx: CTX, pos: pos(1, 3), used: 0 })
+    expect(defaultGate.defIds).toEqual([LIBEN, SUMERU].sort((a, b) => a - b))
+    expect(defaultGate.advisory).toEqual([])
+    expect(defaultGate.used).toBe(0)
+    expect(defaultGate.log).toBeNull()
+
+    const gate = patchBurnGate({ trees: [{ plan: RISKY }], ctx: CTX, pos: pos(1, 3), used: 0, budget: 1 })
     expect(gate.defIds).toEqual([LIBEN, SUMERU].sort((a, b) => a - b))
     expect(gate.used).toBe(1) // 独立预算只耗一次
     expect(gate.advisory).toHaveLength(1)
@@ -115,11 +121,11 @@ describe("③ patch 合并路径：patchBurnGate 的判据（差集 × 独立预
     expect(gate.log).not.toBeNull()
     expect(gate.log).toContain("patch 合并后的工作树")
     expect(gate.log).toContain(String(LIBEN))
-    expect(gate.log).toContain(`${1}/${DISCARD_BURN_RETRY_BUDGET}`)
+    expect(gate.log).toContain("1/1")
   })
 
   it("`remaining = 0`（本轮已是最后一轮）⇒ **不回注**（仍报出风险 defId 供取证）", () => {
-    const gate = patchBurnGate({ trees: [{ plan: RISKY }], ctx: CTX, pos: pos(4, 0), used: 0 })
+    const gate = patchBurnGate({ trees: [{ plan: RISKY }], ctx: CTX, pos: pos(4, 0), used: 0, budget: 1 })
     expect(gate.advisory).toEqual([])
     expect(gate.used).toBe(0) // 没回注 ⇒ 不烧预算
     expect(gate.log).toBeNull()
@@ -127,29 +133,29 @@ describe("③ patch 合并路径：patchBurnGate 的判据（差集 × 独立预
   })
 
   it("`pos` 缺省（无位置读数）⇒ 按最后一轮处理、不回注", () => {
-    const gate = patchBurnGate({ trees: [{ plan: RISKY }], ctx: CTX, used: 0 })
+    const gate = patchBurnGate({ trees: [{ plan: RISKY }], ctx: CTX, used: 0, budget: 1 })
     expect(gate.advisory).toEqual([])
     expect(gate.used).toBe(0)
   })
 
   it("无风险 ⇒ 零行为差：advisory 空、used 原值、log null（clean 树逐项为空）", () => {
-    const gate = patchBurnGate({ trees: [{ plan: CLEAN }], ctx: CTX, pos: pos(1, 3), used: 0 })
+    const gate = patchBurnGate({ trees: [{ plan: CLEAN }], ctx: CTX, pos: pos(1, 3), used: 0, budget: 1 })
     expect(gate.defIds).toEqual([])
     expect(gate.advisory).toEqual([])
     expect(gate.used).toBe(0)
     expect(gate.log).toBeNull()
     // 无调和规则 / 无规则树同样零行为差
-    expect(patchBurnGate({ trees: [{ plan: plan([]) }], ctx: CTX, pos: pos(1, 3), used: 0 }).advisory).toEqual([])
+    expect(patchBurnGate({ trees: [{ plan: plan([]) }], ctx: CTX, pos: pos(1, 3), used: 0, budget: 1 }).advisory).toEqual([])
   })
 
   it("独立预算只耗一次：第二轮（used = 1 = 预算）静默；命中多规则也只 -1", () => {
     // 多命中也只烧一次
-    const multi = patchBurnGate({ trees: [{ plan: RISKY }], ctx: CTX, pos: pos(1, 3), used: 0 })
+    const multi = patchBurnGate({ trees: [{ plan: RISKY }], ctx: CTX, pos: pos(1, 3), used: 0, budget: 1 })
     expect(multi.used).toBe(1)
     // 预算用尽 ⇒ 静默（既不回注也不减预算；风险仍在 defIds 里）
-    const next = patchBurnGate({ trees: [{ plan: RISKY }], ctx: CTX, pos: pos(2, 2), used: multi.used })
+    const next = patchBurnGate({ trees: [{ plan: RISKY }], ctx: CTX, pos: pos(2, 2), used: multi.used, budget: 1 })
     expect(next.advisory).toEqual([])
-    expect(next.used).toBe(DISCARD_BURN_RETRY_BUDGET)
+    expect(next.used).toBe(1)
     expect(next.defIds.length).toBeGreaterThan(0)
   })
 
@@ -159,6 +165,7 @@ describe("③ patch 合并路径：patchBurnGate 的判据（差集 × 独立预
       ctx: CTX,
       pos: pos(1, 3),
       used: 0,
+      budget: 1,
     })
     expect(gate.byTree.map((t) => t.label)).toEqual(["general", "single:A"])
     expect(gate.advisory[0]!.startsWith("general rules[0].then.discard")).toBe(true)
@@ -188,7 +195,7 @@ describe("③ patch 合并路径：agent-loop 的 merge feedback 通道（adviso
       state,
       apply: async (_cmd: { ops?: unknown }, p?: { turn: number; remaining: number }) => {
         state.calls++
-        const gate = patchBurnGate({ trees, ctx: CTX, pos: p, used: state.used })
+        const gate = patchBurnGate({ trees, ctx: CTX, pos: p, used: state.used, budget: 1 })
         state.used = gate.used
         return {
           ok: true,
@@ -220,7 +227,7 @@ describe("③ patch 合并路径：agent-loop 的 merge feedback 通道（adviso
     expect(outcome.stats.patches).toBe(2)
     expect(outcome.stats.issueHistogram.patchRejected).toBe(0)
     expect(outcome.stats.rejected).toEqual([])
-    expect(stub.state.used).toBe(DISCARD_BURN_RETRY_BUDGET)
+    expect(stub.state.used).toBe(1)
     // turn1 的回注：抬头 + discard-burn 明细 + 点名 defId + 「合并保留」措辞
     const f1 = outcome.turns[0]!.feedback
     expect(f1).toContain(PATCH_ADVISORY_HEAD)
@@ -272,13 +279,13 @@ describe("③ patch 合并路径：agent-loop 的 merge feedback 通道（adviso
 
 describe("③ patch 合并路径：单层单规则命中（判据内核 = discardBurnRisksOf）", () => {
   it("只命中被引用且未被 forbid 保护的那一张 ⇒ 回注行只点名它", () => {
-    const gate = patchBurnGate({ trees: [{ plan: ONE_RULE_RISKY }], ctx: CTX, pos: pos(1, 2), used: 0 })
+    const gate = patchBurnGate({ trees: [{ plan: ONE_RULE_RISKY }], ctx: CTX, pos: pos(1, 2), used: 0, budget: 1 })
     expect(gate.defIds).toEqual([LIBEN])
     expect(gate.advisory).toHaveLength(1)
     expect(gate.advisory[0]).toContain(String(LIBEN))
     expect(gate.advisory[0]).not.toContain(String(SUMERU))
     // 收窄（把 LIBEN 加进 forbid）后合并树不再命中 ⇒ 下一轮零回注
     const narrowed = plan([tuningRule({ prefer: ["*"], forbid_def_ids: [LIBEN] }), playRule(LIBEN)])
-    expect(patchBurnGate({ trees: [{ plan: narrowed }], ctx: CTX, pos: pos(2, 1), used: 1 }).advisory).toEqual([])
+    expect(patchBurnGate({ trees: [{ plan: narrowed }], ctx: CTX, pos: pos(2, 1), used: 1, budget: 1 }).advisory).toEqual([])
   })
 })

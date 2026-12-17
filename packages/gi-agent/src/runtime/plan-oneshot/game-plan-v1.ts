@@ -470,14 +470,168 @@ export interface SelectCardRuleV1 {
   reason: string
 }
 
-/** 重掷规则：首条 when 全真者生效；保留列出的元素骰与万能骰 */
+/**
+ * 分桶重投的桶类别（V4 表达力扩展，提案 §计划分桶重投）：
+ * - `element`：**固定元素桶**，锁住 `count` 枚该元素骰（必须给 `element`）；
+ * - `anySame`：**同色数量桶**，在**剩余未锁**骰子里取数量最多的一种颜色锁 `count` 枚。
+ */
+export type RerollBucketKindV4 = "element" | "anySame"
+
+/**
+ * 重投桶（V4；见提案 §计划分桶重投 L59–74 的样例）。
+ *
+ * 求值口径（`tactical-reroll.ts` 的 `diceToReroll` 是唯一实现）：
+ * ① **固定元素桶恒先于 `anySame` 桶**——固定元素需求先占用骰子，`anySame` 只在剩余骰子
+ *    里挑数量最多的颜色（与提案 L74「先满足固定元素桶，再在剩余未锁骰子中选择数量最多的
+ *    元素满足 anySame」一致）；
+ * ② 同类桶之间按 `priority` 排序，**数值小者先处理**（升序——与 `DecisionRuleV1.priority`
+ *    同向；注意与降序口径的 `entry_priority` / `IntentEdgeV2.priority` 方向相反）；
+ * ③ 桶内先占本元素骰，不够再占万能骰（`omni`）；`keepOmni !== false` 时未被任何桶占用的
+ *    万能骰仍然保留（不重投），`keepOmni: false` 才把它交回重投池。
+ */
+export interface RerollBucketV4 {
+  /** 桶类别（闭集；见 `RerollBucketKindV4`） */
+  kind: RerollBucketKindV4
+  /** `kind: "element"` 必填，元素名 ∈ cryo/hydro/pyro/electro/anemo/geo/dendro（**不含 omni**，万能骰由 `keepOmni` 管） */
+  element?: string
+  /** 本桶要锁定保留的骰子个数（正整数） */
+  count: number
+  /** 同类桶的处理顺序：**数值小者先**；省略 = 0。元素桶与 anySame 桶之间不看本键 */
+  priority?: number
+}
+
+/**
+ * 重掷规则：首条 when 全真者生效；保留列出的元素骰与万能骰。
+ *
+ * **V4 增量可选键**（`buckets` / `keepOmni` / `intentIds`）：三者都不出现时，本接口的
+ * 行为与旧口径**逐字节一致**（`keepElements` + `minKeep` 的原路径，见 `diceToReroll`）。
+ * 三者都是**行为相关声明** ⇒ 进 `computePlanId` 内容寻址；也是 V4 行为标识
+ * （`v4BehaviorId`）的纳入项。
+ */
 export interface RerollRuleV1 {
   when?: WhenConditionV1[]
-  /** 保留的骰子元素名（cryo/hydro/pyro/electro/anemo/geo/dendro/omni） */
-  keepElements: string[]
+  /**
+   * 保留的骰子元素名（cryo/hydro/pyro/electro/anemo/geo/dendro/omni）。
+   *
+   * **增量可省略**（V4）：声明了非空 `buckets` 时可不写本键（分桶口径接管锁骰）；两者都
+   * 不写 ⇒ 校验拒收（旧计划的 keepElements 仍按必填口径校验，旧行为不变）。
+   */
+  keepElements?: string[]
   /** 若按元素保留不足该数，按骰序补足 */
   minKeep?: number
+  /**
+   * 分桶锁骰（V4；增量可选）。非空数组 ⇒ 按 `RerollBucketV4` 的求值口径锁骰，本规则不再走
+   * `keepElements` 的元素集合路径（`keepElements` 可省略，若同时给出则两者都不报错，
+   * 由桶口径决定保留，`minKeep` 仍作为兜底补足数生效）。
+   */
+  buckets?: RerollBucketV4[]
+  /**
+   * 未被任何桶占用的万能骰是否保留（V4；增量可选）。缺省 = `true`（保留，不重投）；
+   * `false` ⇒ 万能骰交回重投池（仅在 `buckets` 生效时参与判定）。
+   */
+  keepOmni?: boolean
+  /**
+   * 本规则的**意图作用域过滤**（V4；增量可选）：只在活跃意图（`chooseRerollDice` 阶段的
+   * 无副作用只读预判，见 `tactical-reroll.ts` 的 `peekRerollIntent`）命中其中之一时生效。
+   *
+   * 空白口径：未命中任何 id 时**本规则不参与**，回落到不带 `intentIds` 的掷骰阶段规则
+   * （提案 L74）。`intentIds` 必须闭合到本计划 `intents[].id`（V1 计划无意图 ⇒ 校验拒收）。
+   */
+  intentIds?: string[]
   reason: string
+}
+
+/**
+ * 阵亡补位规则（V4，提案 §中后期阵亡补位规则）：与开局选首发的 `opening.chooseActive`
+ * **彻底分离**——只在「我方出战角色阵亡、必须从后台选一人上场」时求值。
+ *
+ * 顺序口径：**数组顺序即优先级**（与 `opening` 三节、`selectCard` 同形态）——取首个
+ * `when` 全真且目标角色存活（在后台）的条目。`priority` 即使给出也**不参与排序**，仅为与
+ * 其它段落同形的可选注解字段（可省略）。本字段省略、为空、或全部未匹配 ⇒ 回落旧行为，
+ * 并在 trace 中标注回退来源。
+ */
+export interface DefeatChooseActiveRuleV1 {
+  when?: WhenConditionV1[]
+  /**
+   * 目标角色的 definition id（**角色域**，与 `OpeningChooseActiveRuleV1.characterDefId`
+   * 同一域；不是卡牌 defId）。校验按 `ctx.deck.characters` 判归属。
+   */
+  targetDefId: number
+  /** 兼容位：可省略；**不参与排序**（补位恒按数组序求值） */
+  priority?: number
+  reason: string
+}
+
+/**
+ * 手牌策略条目（V4，提案 §阶段相关的动态手牌与调和优先级）。
+ *
+ * 挂在顶层 `GamePlanV1.handPolicy` 与 `PlanIntentV2.handPolicy` 两处，同形；
+ * 执行期的覆盖顺序（提案 L101）= **求解器锁定的动作链必需牌 > 激活意图的 `protect` >
+ * 顶层 `protect` > 激活意图的 `preferDiscard` > 常规弃牌规则**。
+ */
+export interface HandPolicyEntryV1 {
+  /** 卡牌 definition id（**牌域**，与 `MulliganRuleV1.keep.cardDefId` / `SelectCardRuleV1.choose.cardDefId` 同域） */
+  cardDefId: number
+  /** 可选门槛：对**当下 state** 求值，全真才参与本组（省略/[] = 恒真，与 mulligan.when 同口径） */
+  when?: WhenConditionV1[]
+  /**
+   * 调和优先级：**数值大者先**（本键方向 = 降序，与升序口径的 `DecisionRuleV1.priority`
+   * **相反**，与降序的 `IntentEdgeV2.priority` 同向）。方向逐组规定：
+   * - `protect` 内：数值大者**保护更强**（`protect` 牌一律不被调和；本键只决定同类条目的
+   *   相对次序，供运行时按序检索）；
+   * - `preferDiscard` 内：数值大者**更早**被选作调和弃牌。
+   * 省略 = 0；同值按数组序（稳定排序，不重排）。
+   */
+  priority?: number
+  /**
+   * 该条目的**过期回合**（含，1 基）：本回合 `round > lastRound` ⇒ 本条目失效
+   * （`protect` 失去保护效力、`preferDiscard` 不再优先）；`round <= lastRound` 期间照常生效。
+   * 与 `latePlayMaxRound` 的分工：本键是**策略条目**的过期条件（不拦截出牌），
+   * `latePlayMaxRound` 是**出牌本身**的过期拦截（超回合拒打）。
+   */
+  lastRound?: number
+  reason?: string
+}
+
+/**
+ * 延迟兑付牌的**最晚施放回合**条目（V4，提案 §阶段相关的动态手牌与调和优先级 的第三组
+ * `latePlayMaxRound`）。
+ *
+ * 语义（**唯一**判据，不用血量/局面启发式）：本回合 `round > entry.round` ⇒ 该计划声明这张
+ * 牌已过期，运行时**拒打**它的 `playCard` 候选（交回规则链继续扫描后续规则）。这解决的是
+ * 「残局仍在打纯下回合兑付牌」这一类误判，而**不是**按「低血前台」一类的启发式硬拦——
+ * 后者会误杀健康后台能撑到下回合的蓄爆（提案 L132–134 的零误杀原则与反例）。
+ *
+ * 与 `HandPolicyEntryV1.lastRound` 的分工：后者是**策略条目**的过期条件（只影响保护/优先弃的
+ * 归属），本条目是**出牌动作**的过期拦截。
+ */
+export interface LatePlayMaxRoundEntryV1 {
+  /** 卡牌 definition id（**牌域**，与 mulligan/selectCard 的 cardDefId 同域） */
+  cardDefId: number
+  /** 可选门槛：对**当下 state** 求值，全真才适用本条目（省略/[] = 恒真） */
+  when?: WhenConditionV1[]
+  /** 最晚施放回合（含，1 基）：`round > round` ⇒ 拒打该牌 */
+  round: number
+  reason?: string
+}
+
+/**
+ * 手牌策略（V4；**增量可选键**，顶层与意图级同形）。省略 ⇒ 行为与旧版逐字节一致。
+ *
+ * 三组列表的语义（提案 §阶段相关的动态手牌与调和优先级）：
+ * - `protect`：当前阶段必须保留的组件牌（斩杀链充能牌、爆发增伤牌等），调和时严禁丢弃；
+ * - `preferDiscard`：当前阶段已过时或收益滞后的牌，元素调和优先丢弃；
+ * - `latePlayMaxRound`：延迟兑付牌的最晚施放回合（超回合拒打，见本接口上方的零误杀口径）。
+ *
+ * 同一 `cardDefId` 可以**同时**出现在 `protect` 与 `preferDiscard`——两组通常挂不同 `when` /
+ * 不同 `lastRound`（同一张牌在不同轮次可能从"必须留"变成"优先弃"），且保护恒优先于偏好弃
+ * （提案 L101 的顺序）。只有**条件完全相同**（`when` 逐字等价且过期窗口相同）时才算自相矛盾，
+ * 校验期拒收。`latePlayMaxRound` 与其它两组不冲突（一个管弃牌顺序，一个管能否出牌）。
+ */
+export interface HandPolicyV1 {
+  protect?: HandPolicyEntryV1[]
+  preferDiscard?: HandPolicyEntryV1[]
+  latePlayMaxRound?: LatePlayMaxRoundEntryV1[]
 }
 
 /** 阶段：when 全真时其 rules 前置到全局 rules 之前 */
@@ -488,6 +642,93 @@ export interface GamePlanPhaseV1 {
 }
 
 export type PlanFallbackPolicyKind = "baseline" | "conservative" | "declare_end"
+
+/** Model-authored bounded public-state local search trigger kinds. */
+export type LocalSearchTriggerKindV1 =
+  | "on_action"
+  | "on_rule_match"
+  | "on_fallback"
+  | "on_dice_producer"
+
+/** Candidate action classes eligible inside bounded public-state local search. */
+export type LocalSearchActionKindV1 =
+  | "useSkill"
+  | "playCard"
+  | "switchActive"
+  | "elementalTuning"
+  | "declareEnd"
+
+/** Declarative public-state leaf evaluator weights authored by the LLM. */
+export interface LocalSearchLeafWeightsV1 {
+  /** Weight per net alive-character HP advantage (`self - opp`). */
+  hpDiff?: number
+  /** Bonus per dead opponent character minus dead self character. */
+  killDiff?: number
+  /** Weight per energy point advantage on alive characters (capped per character at 3). */
+  energyDiff?: number
+  /** Weight per shield / combat-status / aura coverage advantage. */
+  shieldDiff?: number
+  /** Weight per active/summon board presence advantage (`selfSummons - oppSummons`). */
+  summonDiff?: number
+  /** Weight per support-zone card advantage (`selfSupports - oppSupports`). */
+  supportDiff?: number
+  /** Weight per remaining usable die advantage after step (`selfDice - oppDice`). */
+  diceDiff?: number
+  /** Weight per net elementally aligned / omni die (`alignedSelfDice - oppDice`). */
+  alignedDiceDiff?: number
+  /** Weight per card-count advantage (`selfHandCount - oppHandCount`). */
+  handDiff?: number
+  /** Weight applied when active character has elemental aura ready for reaction. */
+  oppAuraBonus?: number
+  /** Penalty per wasted die lost at end-of-round (when Liben/rollover is absent). */
+  wastedDicePenalty?: number
+  /** Bonus when casting an immediate dice producer only if extra dice are actually spent after it. */
+  diceGainUtilizationBonus?: number
+}
+
+/** Pruning controls for bounded public-state local search. */
+export interface LocalSearchPruningV1 {
+  /** Exclude immediate zero-spend dice-producer casts when remaining pool cannot spend gained dice. */
+  skipWastedDiceProducers?: boolean
+  /** Exclude elementalTuning when non-tuning actions are kept unless tuning unlocks a skill/card. */
+  pruneUselessTuning?: boolean
+  /** Exclude switchActive back to a previously active character in the same macro sequence. */
+  noImmediateSwitchBack?: boolean
+}
+
+/**
+ * Declarative zero-omniscience local lookahead component (`localSearch`, optional).
+ * Uses only the public game view (no hidden opponent hand/deck/dice) to run a shallow
+ * bounded lookahead over candidate continuations and overrides the rule decision only
+ * when the winning continuation clears `overrideMargin`.
+ */
+export interface LocalSearchV1 {
+  enabled: boolean
+  /** Trigger condition (`on_action` | `on_rule_match` | `on_fallback` | `on_dice_producer`). */
+  triggers: LocalSearchTriggerKindV1[]
+  /** Optional `when` guard; search activates only when all conditions evaluate true. */
+  when?: WhenConditionV1[]
+  /** Maximum lookahead ply depth (bounded to 1..3). */
+  maxDepth: number
+  /** Beam width kept per depth expansion (bounded to 1..4). */
+  beamWidth: number
+  /** Maximum total node expansions per decision (bounded to 1..24). */
+  maxNodes: number
+  /** Maximum local search invocations allowed per game (bounded to 1..16, default 8). */
+  maxSearchesPerGame?: number
+  /** Extra free-action extensions allowed on `fast: true` steps (bounded to 0..2). */
+  fastChainLimit?: number
+  /** Whether to include a 1-step greedy opponent public-view reply at depth boundaries. */
+  includeOpponentReply?: boolean
+  /** Minimum leaf score advantage over the baseline rule action required to override it (`>= 0`). */
+  overrideMargin?: number
+  /** Action kinds allowed as search candidates (defaults to all 5 public action kinds). */
+  candidateKinds?: LocalSearchActionKindV1[]
+  /** Pruning heuristics inside the bounded search. */
+  pruning?: LocalSearchPruningV1
+  /** Leaf scoring weights over public `GameState` features. */
+  leafWeights: LocalSearchLeafWeightsV1
+}
 
 export interface GamePlanV1 {
   version: "GamePlanV1"
@@ -687,6 +928,20 @@ export interface GamePlanV1 {
    */
   selectCard?: SelectCardRuleV1[]
 
+  /**
+   * 阵亡补位规则（V4；**增量可选键**）。与 `opening.chooseActive` 彻底分离：只在「我方出战
+   * 角色阵亡、需从后台选人上场」时按**数组序**求值。省略 / 空数组 / 全部未匹配 ⇒ 回落旧行为
+   * （并在 trace 标注回退来源）⇒ 旧计划逐字节不变。本键是行为相关声明 ⇒ 进 `computePlanId`。
+   */
+  onDefeatChooseActive?: DefeatChooseActiveRuleV1[]
+
+  /**
+   * 顶层手牌策略（V4；**增量可选键**，意图级见 `PlanIntentV2.handPolicy`）。
+   * 省略 ⇒ 调和仍按旧的静态手牌分值口径，行为逐字节不变。本键是行为相关声明 ⇒ 进
+   * `computePlanId`，并纳入 `v4BehaviorId`。
+   */
+  handPolicy?: HandPolicyV1
+
   /** 阶段列表；运行时取首个 when 全真的阶段 */
   phases: GamePlanPhaseV1[]
 
@@ -695,6 +950,12 @@ export interface GamePlanV1 {
 
   /** 全部未命中时的兜底（强制） */
   fallback: { policy: PlanFallbackPolicyKind }
+
+  /**
+   * 声明式零全知局部搜索组件（可选；缺省 ⇒ 与旧产物逐字节/行为完全一致）。
+   * 受 `maxDepth <= 3`、`beamWidth <= 6`、`maxNodes <= 48` 严格有界，进 `computePlanId`。
+   */
+  localSearch?: LocalSearchV1
 }
 
 /**

@@ -1,0 +1,4 @@
+# V4 full-cycle diagnosis (stage coverage vs intent-local choice)
+
+- **No intent active in the mid/late game:** inspect R2+ entry guards and cross-class edges in General. Keep distinct payable opening branches; several may share `phaseClass: "opening"`. A matchup Single needs no three-stage graph.
+- **Intent active but the chosen action is worse than an available alternative:** compare legal alternatives at the first divergent decision. Would the choice flip if frozen, aura, next living target, or public end-phase projection differed? Repair the winning layer and rule, e.g. `general:intent:<intentId>:global:<priority>` / `single:<label>:intent:<intentId>:global:<priority>` (script: `<…>:script:<k>`). Don't add a stage for a local priority defect. A field's presence is not evidence it changed this move.

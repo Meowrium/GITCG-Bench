@@ -132,6 +132,7 @@ export interface RunDirGroup {
 }
 
 export interface ModuleResolverContext {
+  evolutionV4?: boolean
   /**
    * 牌表结构化标记开关（与 `--deck-detail-markers` 同源；缺省 = true）。
    * card_detail / character_detail 与 author 首轮 deck detail 用同一套数据派生标记
@@ -363,8 +364,10 @@ function serveSegmentedDocument(kind: string, text: string, id: string | number 
   return serve(index - 1)
 }
 
-function serveFieldReference(id: string | number | undefined): ServedModule {
-  return serveSegmentedDocument("field_reference", readFileSync(promptFile("field-reference.md"), "utf-8"), id)
+function serveFieldReference(id: string | number | undefined, evolutionV4 = false): ServedModule {
+  const reference = readFileSync(promptFile("field-reference.md"), "utf-8")
+  const text = evolutionV4 ? `${reference}\n\n${readFileSync(promptFile("v4-tactical-surface.md"), "utf-8")}` : reference
+  return serveSegmentedDocument("field_reference", text, id)
 }
 
 function serveGeneralPlan(ctx: ModuleResolverContext, id: string | number | undefined): ServedModule {
@@ -1241,27 +1244,56 @@ export function availableModuleKinds(mode: "author" | "reflect"): readonly strin
   return mode === "author" ? [...SHARED_KINDS, ...AUTHOR_KINDS] : [...SHARED_KINDS, ...REFLECT_KINDS]
 }
 
+/** `createModuleResolver` 的可选面（默认全缺省 = 与既有行为逐字节一致） */
+export interface ModuleResolverOptions {
+  /** 单模块字符上限（缺省 MAX_MODULE_CHARS） */
+  maxModuleChars?: number
+  /**
+   * 拒开的模块 kind（**开放面收窄**，不新增 kind）。命中时按未知 kind 同一路径返回
+   * 显式说明（含拒开原因由调用方提供的文案），让模型看到「该通道在本臂关闭」而不是
+   * 静默收空。缺省/空数组 = 不拒开任何 kind ⇒ reflect/author 现状不变。
+   *
+   * 用途：V3 反思臂（`--evolution-v3`）把 `plan_simulate` / `cf_simulate` 这类
+   * **执行模拟/外部估值**通道关掉，判据集中在 `cli/v3-evidence-input.ts`。
+   */
+  denyKinds?: readonly string[]
+  /** `denyKinds` 命中时给模型看的一句话（缺省给通用文案）；供调用方写清关闭理由 */
+  denyNote?: string
+}
+
 /** 创建模块解析器。mode 决定可用模块集合（author 侧无 run 目录数据）。
  *  opts.maxModuleChars：单模块字符上限（缺省 MAX_MODULE_CHARS，reflect/author 现状不变）；
- *  证据导出器（plan:organize-export）传大上限以放宽截断口径——环内 prompt 预算不随之改变。 */
+ *  证据导出器（plan:organize-export）传大上限以放宽截断口径——环内 prompt 预算不随之改变。
+ *  opts.denyKinds：本臂拒开的 kind（见 {@link ModuleResolverOptions.denyKinds}）。 */
 export function createModuleResolver(
   mode: "author" | "reflect",
   ctx: ModuleResolverContext = {},
-  opts?: { maxModuleChars?: number },
+  opts?: ModuleResolverOptions,
 ): (requests: ModuleRequest[]) => Promise<ServedModule[]> {
   const maxChars = opts?.maxModuleChars ?? MAX_MODULE_CHARS
+  const denyKinds = new Set(opts?.denyKinds ?? [])
+  const denyNote = opts?.denyNote
   return async (requests) => {
     const out: ServedModule[] = []
     const allowed = new Set(availableModuleKinds(mode))
     for (const req of requests) {
       try {
+        if (denyKinds.has(req.kind)) {
+          out.push({
+            key: req.kind,
+            content: denyNote !== undefined
+              ? `(module kind ${req.kind} is closed in this arm: ${denyNote})`
+              : `(module kind ${req.kind} is closed in this arm)`,
+          })
+          continue
+        }
         if (!allowed.has(req.kind)) {
           out.push({ key: req.kind, content: `(unknown module kind: ${req.kind}. Available in ${mode} mode: ${[...allowed].join(", ")})` })
           continue
         }
         switch (req.kind) {
           case "fewshot_plan": out.push(serveFewshotPlan(ctx)); break
-          case "field_reference": out.push(serveFieldReference(req.id)); break
+          case "field_reference": out.push(serveFieldReference(req.id, ctx.evolutionV4)); break
           case "general_plan": out.push(serveGeneralPlan(ctx, req.id)); break
           case "dice_prior": out.push(serveDicePrior()); break
           case "card_detail": {

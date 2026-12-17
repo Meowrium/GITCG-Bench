@@ -64,11 +64,19 @@
  * 已合并的 patch 成果：存在累计 patch 时要求产物携带 "overwritePatches": true
  * 显式确认（防静默丢弃 patch 成果），确认后允许直接覆盖，覆盖后 patch 计数归零。
  *
+ * --population-mutation-note <path>（WP3 mutation 面；**V3-only**，需要 --evolution-v3 +
+ * --patch）：把这次变异的两段**模型自述**收成一份独立旁档（`population.mutation.json`，
+ * 消费者 = `evolution/v3-population-actors.ts#runMutate`）。语义与纪律见
+ * `cli/reflect-population-note.ts` 文件头与 ReflectArgs.populationMutationNote；一句话：
+ * 系统提示词末尾追加自述要求段（**不改 prompts/*.md**，故不传本旗标的臂提示词逐字节不变）、
+ * 每个 final 先过自述采纳闸（不达标当轮打回）、只在 `terminatedBy === "final"` 且产物可用时
+ * 以 `wx` 落旁档（`{ summary, mutationSummary, mechanism }`；salvage 不写）。
+ *
  * 替代路线参考 + switch_route（2026-09-08 多候选换轴）：run 目录存在
  * plan.side<N>.alternates.json（plan:author --candidates 旁档）时，首轮 user 消息
  * 注入「替代路线参考」段（候选 index/archetype/评审短评/已嫁接单元 + 形状摘要，
  * 不注入整棵树）；--patch harness 模式下 LLM 可用 switch_route 命令做单元级嫁接
- * （opening / fallback / rules / phase:<phaseId>，单次 ≤2 个、本 run 累计 ≤2 个，
+ * （opening / fallback / rules / phase:<phaseId> / intent:<intentId>，单次 ≤2 个、本 run 累计 ≤2 个，
  * 来源限 alternates 候选、不得选已落地候选；plan-graft.ts 纯函数）。嫁接后
  * finalizeMerged → validate → lint → 静态回放 diff（基准 = 嫁接前工作树）→
  * 合成 ruleVerdicts（ruleRef = 链锚点，接消融臂）→ 换轴审计记录落
@@ -152,15 +160,24 @@
  * off = 上述段与行全部不注入/不添加，旧 prompt 逐字节不变（旧 evidence 重渲染与对照臂）。
  */
 
+import { reserveV3Output } from "../v3-output.js"
 import { appendFile, readFile, writeFile, mkdir } from "node:fs/promises"
-import { appendFileSync } from "node:fs"
-import { basename, dirname, join } from "node:path"
+import { appendFileSync, existsSync } from "node:fs"
+import { basename, dirname, join, resolve } from "node:path"
+// 冷启动纪律：`@gi-tcg/data` 必须先于 `@gi-tcg/core` 的**包入口**求值。data 会先加载
+// `core/builder`（它按安全顺序求值 base 模块）；若 core 入口先行，源码模式
+// （NODE_ENV=development）下 esbuild 的 `__name` 助手尚未就绪，冷进程会以
+// `TypeError: __name is not a function` 直接崩掉（本批不改 core，仅调整入口顺序）。
+import getData from "@gi-tcg/data"
 import { type Version } from "@gi-tcg/core"
 import type { GameData } from "@gi-tcg/core"
-import getData from "@gi-tcg/data"
 import { DEFAULT_ASSETS_MANAGER } from "@gi-tcg/assets-manager"
 import { chatCompletion, extractJson, loadDotEnvFallback, parseFiniteNumberFlag, parsePositiveIntFlag, resolveMaxTokensDetail, type MaxTokensSource } from "./llm.js"
-import { buildReflectSystemPrompt, parseCompressionPromptMode, parseDecisionClauses, parseOptionSequencesMode, parseSequenceFieldsMode, reflectSystemPrompt, type CompressionPromptMode, type DecisionClause, type OptionSequencesMode, type SequenceFieldsMode } from "./plan-prompts.js"
+import { portfolioCrossLayerIssues } from "../rule-chain.js"
+import { v4StageGateIssues } from "../v4-stage-gate.js"
+import { stage1PatchFlagIssue, v4OptInIssue } from "./plan-v4-flags.js"
+import { compactPatchLayerIssues, compactReflectPatchSystem, frozenPatchEnvelopeIssue } from "./compact-reflect-patch.js"
+import { applyV3PromptFixes, buildReflectSystemPrompt, parseCompressionPromptMode, parseDecisionClauses, parseOptionSequencesMode, parseSequenceFieldsMode, reflectSystemPrompt, type CompressionPromptMode, type DecisionClause, type OptionSequencesMode, type SequenceFieldsMode } from "./plan-prompts.js"
 import {
   checkEvidenceHygiene,
   downstreamPointwiseMode,
@@ -173,8 +190,26 @@ import {
 import type { EvidenceMode, ReflectEvidenceMode } from "./evidence-extract.js"
 import { recountArtifactCounters, runAgentLoop, verdictRuleRefWarnings } from "./agent-loop.js"
 import type { AgentLoopTurnPosition, PayloadCheck, RouteSwitchCommand, VerdictRuleRefScope } from "./agent-loop.js"
+import {
+  V3_SANDBOX_COR_MAX,
+  assertV3SandboxGate,
+  createV3SandboxCorrection,
+  v3SandboxCorrectionEnabled,
+  v3SandboxSystemSection,
+  v4SandboxScenarioSection,
+  layeredDraftOf,
+} from "./v3-sandbox-correction.js"
 import { parseP1Flags } from "./reflect-p1-options.js"
 import { parseP2Flags } from "./reflect-p2-options.js"
+import {
+  assertPopulationMutationNoteAbsent,
+  composePopulationMutationSystem,
+  extractPopulationMutationNote,
+  parsePopulationMutationNotePath,
+  writePopulationMutationNote,
+  V3_MUTATION_DEFAULT_TURNS,
+  type AcceptedPopulationMutationNote,
+} from "./reflect-population-note.js"
 import { checkReflectV4Inputs, claimReflectOutput, ReflectRawStrict, strictReflectFlags } from "./reflect-raw-strict.js"
 import { patchBurnGate } from "./patch-burn-gate.js"
 import { createModuleResolver, formatReflectPerMethodLine, loadMergedCorpus } from "./modules.js"
@@ -189,13 +224,13 @@ import type { PatchVerdict, AtomicPatchSetRecord, PatchAnchorIndex } from "../pl
 import { applyReflectLineage } from "../plan-lineage.js"
 import type { PlanLineageAnchor } from "../plan-lineage.js"
 import { collectReplayDeclaredRuleKeys, collectRuleKeys } from "../rule-key.js"
-import { replayPlan, replayPlanWhenTrueRefs, replayPortfolio, replayWhenTrueRefs, verifyPatchAssertions, verifyPortfolioPatchAssertions, formatPatchVerification, loadReplayCorpus, openingReplayDiff, openingLayerPlanOf, portfolioChainInputOf, diagnoseZeroHitConjuncts, formatZeroHitDiagnostics } from "../plan-replay.js"
+import { replayPlan, replayPlanWhenTrueRefs, replayPortfolio, replayWhenTrueRefs, verifyPatchAssertions, verifyPortfolioPatchAssertions, formatPatchVerification, loadReplayCorpus, openingReplayDiff, openingLayerPlanOf, portfolioChainInputOf, diagnoseZeroHitConjuncts, formatZeroHitDiagnostics, oppEstimateGatedRuleKeysOf } from "../plan-replay.js"
 import type { ReplayCorpus, PlanReplayResult, PortfolioReplayGroupInput, PortfolioReplayResult, OpeningDiffInput } from "../plan-replay.js"
-import { lintPlan, checkDiscardBurn, shouldFeedBackDiscardBurn, DISCARD_BURN_RETRY_BUDGET } from "../fields-lint.js"
+import { lintPlan, splitLintFindings, checkDiscardBurn, shouldFeedBackDiscardBurn, DISCARD_BURN_RETRY_BUDGET } from "../fields-lint.js"
 import type { PlanLintContext, PlanLintFinding, PlanLintOptions } from "../fields-lint.js"
 import { collectPlanPatternStats } from "../pattern-stats.js"
 import { splitThenMiss, zeroHitBuckets } from "./thenmiss-split.js"
-import { formatOfficialCombinedStats, formatScopedVerdictDebtEntries, formatScopedVerdictDebtNote, officialCombinedStats, pendingScopedReviewEntries, pendingScopedReviewRefs, ruleVerdictCoverageIssues, scopedReviewCoverage } from "./reflect-integrity.js"
+import { formatOfficialCombinedStats, formatScopedVerdictDebtEntries, formatScopedVerdictDebtNote, officialCombinedStats, pendingScopedReviewEntries, pendingScopedReviewRefs, ruleVerdictCoverageIssues, scopedReviewCoverage, v3EvidenceRuleRefsOf } from "./reflect-integrity.js"
 import type { RuleVerdictLike } from "./reflect-integrity.js"
 import { assessArtifactQuality } from "./artifact-quality.js"
 // L1-FIX1（2026-10-10）：budget 归因读数的**逐局 trace 回落腿**复用 run 目录枚举的单一来源
@@ -216,7 +251,7 @@ import {
   type ReflectContextMode,
   type TraceRetentionReading,
 } from "./reflect-context-section.js"
-import { createDeckContext } from "@gi-tcg/llm-deck-analyzer"
+import { createDeckContext, type DeckContext } from "@gi-tcg/llm-deck-analyzer"
 import {
   countFailedMeshGroups,
   countMeshEdges,
@@ -264,6 +299,34 @@ import type { DecisionValueInstance } from "../decision-value.js"
 import type { RouteComparisonRecord } from "./decision-value-section.js"
 import { formalPortfolioGateIssues } from "./formal-portfolio-gate.js"
 import { closingNudgeText } from "./closing-nudge.js"
+import {
+  formatMetricReportReflectSection,
+  loadMetricReportEvidenceForReflect,
+  type LoadedMetricReportEvidence,
+} from "./metric-report-section.js"
+// WP1（V3 输入隔离）：V3 的四个输入面判据集中在 `v3-evidence-input.ts`（纯函数、零 IO）：
+// 参数面（必填 --seed-pools/--round + 关闭通道逐旗标点名）、池面（用 seed-pools/1 既有
+// machinery 取 E_r，含 r=0 的 E_0）、证据面（逐组审核池标签与逐局身份）、段/模块面
+// （关闭 opening-probe / branch-Q / route / 估值段，拒开执行模拟模块）。
+// 本文件只做装配（读盘/打印/接线），判据不在此重写。
+import {
+  auditV3Evidence,
+  v3ClosedChannelNotes,
+  v3DeniedModuleKinds,
+  v3EvidencePoolOf,
+  v3FlagErrors,
+  v3SectionEnabled,
+  type V3EvidenceAudit,
+} from "./v3-evidence-input.js"
+// V3 外传逐局记录的核对器：与**同一次** loader 调用重算出的 `evolution.records` 做完整
+// 多集合比对（缺行/注入/重数/数值/plan 身份篡改一律拒）。旧口径 `auditV3MetricBinding`
+// 只审身份、且把「同一局的不同指标」误判为重复，已从 V3 production 路径停用（WP1 纯函数保留）。
+import { compareV3MetricRecords, readSuppliedMetricRecords, v3MetricIdsFlagProblems } from "./v3-metric-records.js"
+// WP1 输出面：V3 的 patch 回注只含「实际应用的 op 数 + 静态阻断诊断」，不回注 base→next
+// 静态回放/断言/预测（反事实读数只进离线 replay-report）。非 V3 不调用。
+import { formatV3PatchFeedback } from "./v3-patch-feedback.js"
+// WP2：两个 CLI 共用的 E-only 指标/切片装配入口（冻结指标集 + id 选择 → 重算报告 + 切片 + 公开事件条件）
+import { loadV3EvolutionEvidence } from "../evolution/v3-evolution-loader.js"
 // W1.4（2026-09-26）：branch-Q 扫描读数段（归因管线 W1「branch-Q 产品化」，补价值模型路径
 // 退役后的逐决策点价值读数位）。渲染器/装载器落在 attribution 侧
 // （`learning/attribution/branch-q-scan-section.ts`），此处只做装配——与 `# Opening probe`
@@ -294,6 +357,7 @@ import {
 import { loadPortfolioWithValidation, computePortfolioId, type ResolvedPortfolio } from "../portfolio.js"
 import { adoptedUnitMap, applyRouteGraft, checkGraftUnits, planShapeSummary, type PlanAlternatesSidecar } from "../plan-graft.js"
 import { assetsManagerForVersion, checkRunDirVersions, resolveDeclaredPlanVersion } from "../version.js"
+import { RepositoryAuthorAssets } from "../repository-author-assets.js"
 import { bareFinalHasAccumulatedRevision, classifyFinalAdoption, corpusDiagnosticsRecord, createReplayReport, finalOpeningReplayDegradedLine, finalOpeningReplayOf, formatFinalOpeningReplayLine, hasOpeningReplayBasis, portfolioCorpusDiagnosticsRecord, recordFinalOpeningReplay, recordOverwriteCoverage, recordPatchReplay, recordResultClaims, writeReplayReport, type ReplayReport } from "./replay-report.js"
 import {
   assertPortfolioGroupIds,
@@ -382,8 +446,8 @@ interface ReflectArgs extends ReturnType<typeof parseP2Flags>, ReturnType<typeof
   /** 外部注记文件（UTF-8 文本，原文注入首轮 user 消息的 Operator-injected notes 段；实验性外部知识通道，如 A2 跨代归因结论） */
   noteFile: string | undefined
   /**
-   * 压缩提示词开关（--compression-prompt on|off，默认 on = 2026-09-11 压缩改造后的
-   * prompt）：off = 控制臂——与处理臂同代码、仅提示词/注入回注回到压缩改造前形态
+   * 压缩提示词开关（--compression-prompt on|off，reflect 默认 off；on = 压缩改造后的
+   * prompt）：off = 控制臂——与处理臂同代码、仅提示词/注入回注不带去重压缩要求
    * ① reflect 两变体 Discipline 去重三条 + `# Repetition stats` 说明段不拼；
    * ② `# Repetition stats` 注入段不注入；③ fields-lint 第 5 类 repetition 不回注
    *  （lint 纯函数 collectPlanPatternStats 保留，可随时复算）；**第 6 类 sequence
@@ -409,6 +473,40 @@ interface ReflectArgs extends ReturnType<typeof parseP2Flags>, ReturnType<typeof
    * （与 author / plan:validate 同口径），on 时放行含脚本的树做修订。
    */
   optionSequences: OptionSequencesMode
+  evolutionV3?: boolean
+  /**
+   * `--evolution-v4`（V4 独立 opt-in；**必须同时给 `--evolution-v3`**）：阶段三在反思侧的
+   * 两件事，缺省 false ⇒ 提示词与产物逐字节不变：
+   * ① 系统提示词叠 V4 覆盖（shared 基座的 `phaseClass` 段 + 末尾 `# V4 full-cycle diagnosis`
+   *    两分诊断段：阶段覆盖缺口 vs 意图内选错动作）；
+   * ② `--v3-sandbox` 同时开启时，沙盒命令额外接受 `scenario`（中盘转换 / 斩杀声明盘面），
+   *    提示词追加 `## Declared position` 段。
+   *
+   * 解析与拒绝逻辑在纯函数 `reflectEvolutionV4Issues`（可单测；`parseArgs` 只调用它）。
+   */
+  evolutionV4?: boolean
+  /** Independent patch-only arm; no full-cycle stage gate or solver. */
+  v4Stage1Patch?: boolean
+  /**
+   * `--v3-sandbox`（WP4，生产 Tool 臂专用，**必须同时给 `--evolution-v3` 且 `--patch`**）：
+   * 在修错回合里开放确定性规则沙盒（`dry_run_opening` / `simulate_line`）。
+   * 缺省 undefined ⇒ 与改动前逐字节相同（协议无 sandbox 命令、提示词无本段、
+   * harness 无 sandbox 键）；Mental 臂因此拿不到任何沙盒读数。
+   */
+  v3Sandbox?: boolean
+  /** 臂 B/C/D opt-in：定向修复 V3 系统提示词自相矛盾条款 */
+  v3PromptFix?: boolean
+  /** 臂 C opt-in：允许 Single 层 `opening.chooseActive` 无 `when` 默认首发覆盖 */
+  v3DefaultOpener?: boolean
+  /**
+   * V3 证据池配置（`--seed-pools <seed-pools/1.json>`）：**仅 V3 必填**，缺省 undefined。
+   *
+   * 语义 = 「本臂只读当代证据池 E_r」的唯一来源：`--round` 选代次、本旗标选池配置，
+   * 两者一起交给 `seed-pools.ts` 既有 machinery 取 E_r（含 r=0 的初始 E_0），
+   * 再用它审核每个 `--run-dir` 的逐局身份（判据见 `cli/v3-evidence-input.ts`）。
+   * 非 V3 传了也不读 ⇒ 默认路径零变。
+   */
+  seedPoolsPath: string | undefined
   /**
    * 决策纪律条款集（`--decision-discipline`，默认 off = 今日形态逐字节不变）。
    * **实验开关，不建议默认开启**；默认 off 的语义 = 旧捆绑包全关（连字节都不动）。
@@ -502,6 +600,34 @@ interface ReflectArgs extends ReturnType<typeof parseP2Flags>, ReturnType<typeof
   reflectStats: boolean
   reflectMetrics: boolean
   decisionValueAdoption: boolean
+  /**
+   * 冻结指标集配置（`--metric-set <plan-metric-set/1.json>`）与 id 子集（`--metric-ids a,b`）。
+   * **V3 生产路径必填**（指标必须来自配置文件 + id 选择，不由模型生成）；非 V3 不读。
+   */
+  metricSetPath: string | undefined
+  /** `--metric-ids` 的逗号分隔子集；缺省 = 全集（仍只取该冻结集里存在的 id） */
+  metricIds: string[] | undefined
+  /** 可选冻结机制指标报告（`--metric-report <path>`）与逐局记录（`--metric-records <path>`）；缺省 undefined = 零读取/零注入 */
+  metricReportPath: string | undefined
+  metricRecordsPath: string | undefined
+  /**
+   * **WP3 mutation 面的自述旁档**（`--population-mutation-note <path>`；**V3-only**）。
+   *
+   * 只在 `--evolution-v3` + `--patch` 组合下接受（其余组合启动即报错：旧臂零影响，
+   * 不会因为"传了但没读"而静默变成另一条口径）。给了它之后：
+   *
+   * 1. 系统提示词末尾追加一段「Mutation self-report」（**不改任何 `prompts/*.md`**，
+   *    故不传本旗标的旧臂提示词逐字节不变）——要求 final 在 `result` 里自带
+   *    `summary`（200–300 计量词公共设计说明，非 CoT、无 V/H）与 `mutationSummary`（2–4 句）；
+   * 2. 每个 final 先过这两段的采纳闸（不达标 ⇒ 当轮打回重来，**不由代码代写/截断**）；
+   * 3. 只当 `terminatedBy === "final"` 且落盘闸判定产物可用时，把被采纳 final 的自述
+   *    连同**实树的机制指纹**写成旁档（`wx`：目标已存在即失败，启动预检也会先拒一次）。
+   *
+   * 消费者 = `evolution/v3-population-actors.ts#runMutate`（读 `summary` / `mutationSummary` /
+   * `mechanism` 三个键；见 `cli/reflect-population-note.ts` 文件头）。salvage（轮次耗尽 /
+   * patch 兜底）**不写**旁档：那类产物不该被下游当成一次正式变异。
+   */
+  populationMutationNote: string | undefined
 }
 
 /**
@@ -520,6 +646,16 @@ const KNOWN_REFLECT_FLAGS: ReadonlySet<string> = new Set([
   "--evidence-owner-model", "--evidence-owner-deck-index",
   "--replay-search", "--replay-search-scope", "--replay-manifest", "--max-unique-games-read",
   "--reflect-stats", "--reflect-metrics", "--formal-gate-feedback", "--final-closing-nudge", "--decision-value-evidence", "--decision-value-adoption",
+  "--metric-report", "--metric-records", "--evolution-v3",
+  // V4 独立 opt-in（阶段三）：reflect 侧的 V4 条款覆盖 + 末尾诊断段；必须同时给 --evolution-v3
+  "--evolution-v4", "--v4-stage1-patch",
+  "--seed-pools", "--metric-set", "--metric-ids",
+  // WP4 修错回合沙盒（V3-only、布尔；缺省不出现 ⇒ 协议/提示词/产物逐字节不变）
+  "--v3-sandbox",
+  // V3 策略改进消融实验旗标（V3-only、布尔）
+  "--v3-prompt-fix", "--v3-default-opener",
+  // WP3 mutation 面（V3-only；见 ReflectArgs.populationMutationNote）
+  "--population-mutation-note",
 ])
 
 function parseArgs(): ReflectArgs {
@@ -538,17 +674,41 @@ function parseArgs(): ReflectArgs {
   const runDirs = (get("run-dir") ?? "").split(",").map((s) => s.trim()).filter((s) => s.length > 0)
   const out = get("out")
   const side = Number(get("side") ?? "0")
-  const evidenceRaw = get("evidence") ?? "oracle"
+  const evolutionV3 = args.includes("--evolution-v3")
+  // --evolution-v4（V4 独立 opt-in）：闸在纯函数里（可单测），这里只报错退出
+  const evolutionV4Issue = stage1PatchFlagIssue(args) ?? v4OptInIssue(args, "reflect")
+  if (evolutionV4Issue !== null) {
+    console.error(evolutionV4Issue)
+    process.exit(1)
+  }
+  const evolutionV4 = args.includes("--evolution-v4")
+  // --v3-sandbox（WP4）：生产 Tool 臂的修错回合沙盒。只在 --evolution-v3 下成立——
+  // 没有 Mental 对照臂时静默降级会让四臂对照的归因作废，所以启动即拒（不静默忽略）。
+  const v3Sandbox = args.includes("--v3-sandbox")
+  try {
+    assertV3SandboxGate({ v3Sandbox, evolutionV3 })
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exit(1)
+  }
+  const v3PromptFix = args.includes("--v3-prompt-fix")
+  const v3DefaultOpener = args.includes("--v3-default-opener")
+  if ((v3PromptFix || v3DefaultOpener) && !evolutionV3) {
+    console.error("--v3-prompt-fix / --v3-default-opener require --evolution-v3")
+    process.exit(1)
+  }
+  const evidenceRaw = get("evidence") ?? (evolutionV3 ? "engine-only" : "oracle")
   const portfolio = get("portfolio")
   const roundRaw = get("round")
   if (runDirs.length === 0 || !out || (side !== 0 && side !== 1) || (evidenceRaw !== "oracle" && evidenceRaw !== "oracle-lite" && evidenceRaw !== "engine-only")) {
-    console.error("usage: plan:reflect -- --run-dir <dir>[,<dir2>...] --side <0|1> --out <revised-plan.json|portfolio-out-dir> [--portfolio <portfolio.json>] [--round <N>] [--evidence oracle|oracle-lite|engine-only] [--reflect-stats on|off (default off; v4.0.0 engine-only)] [--temperature 0.2] [--seed N] [--model <name>] [--eval-suffix nn] [--turns 1] [--module-budget 12] [--per-turn-modules 4] --patch (requires --turns >= 2) [--max-patch-ops 8] [--stream] [--max-tokens 65536] [--thinking-effort <level>] [--force] [--no-thinking] [--note-file <path>] [--compression-prompt on|off] [--sequence-fields on|off] [--decision-discipline off|on|<clause,clause> (experimental; off by default)] [--option-sequences on|off (default off; validation-side only for reflect)] [--strength-gate off|on (default off; requires --patch; paired plan:gate over every evidence dir)] [--route-audit off|on (default off; requires --patch and --turns >= 3; mandatory route_audit before the first patch/switch_route/draft/final)] [--reflect-context on|off (default on; injects the own-deck + rule-referenced card-face section and labels every trace-derived readout with retained x/y traces vs the full batch; off = legacy prompt bytes)] [--formal-gate-feedback off|on (default off; recovery-only: run the tournament's formal loadPortfolioWithValidation on the candidate portfolio before reporting patch/draft/final passed, and feed the exact field paths back)] [--final-closing-nudge off|on (default off; recovery-only: when the working tree passes the formal gate and <=2 turns remain, require a bare final next turn)]")
+    console.error("usage: plan:reflect -- --run-dir <dir>[,<dir2>...] --side <0|1> --out <revised-plan.json|portfolio-out-dir> [--portfolio <portfolio.json>] [--round <N>] [--evidence oracle|oracle-lite|engine-only] [--reflect-stats on|off (default off; v4.0.0 engine-only)] [--temperature 0.2] [--seed N] [--model <name>] [--eval-suffix nn] [--turns 1] [--module-budget 12] [--per-turn-modules 4] --patch (requires --turns >= 2) [--max-patch-ops 8] [--stream] [--max-tokens 65536] [--thinking-effort <level>] [--force] [--no-thinking] [--note-file <path>] [--compression-prompt on|off (default off)] [--sequence-fields on|off] [--decision-discipline off|on|<clause,clause> (experimental; off by default)] [--option-sequences on|off (default off; validation-side only for reflect)] [--strength-gate off|on (default off; requires --patch; paired plan:gate over every evidence dir)] [--route-audit off|on (default off; requires --patch and --turns >= 3; mandatory route_audit before the first patch/switch_route/draft/final)] [--reflect-context on|off (default on; injects the own-deck + rule-referenced card-face section and labels every trace-derived readout with retained x/y traces vs the full batch; off = legacy prompt bytes)] [--formal-gate-feedback off|on (default off; recovery-only: run the tournament's formal loadPortfolioWithValidation on the candidate portfolio before reporting patch/draft/final passed, and feed the exact field paths back)] [--final-closing-nudge off|on (default off; recovery-only: when the working tree passes the formal gate and <=2 turns remain, require a bare final next turn)] [--metric-report <metric-report.json>] [--metric-records <metric-records.json>] [--evolution-v4 (requires --evolution-v3; full-cycle diagnosis + declared-position sandbox)] [--evolution-v3 --seed-pools <seed-pools.json> (V3 input isolation: evidence must be audited against E_r)] [--population-mutation-note <path> (V3-only, requires --evolution-v3 --patch: the accepted final must carry result.summary (200-300 measured words, no raw CoT / V-H) and result.mutationSummary (2-4 sentences); the note {summary, mutationSummary, mechanism} is written with wx only on a successful final)")
     process.exit(1)
   }
-  // --compression-prompt（压缩提示词 A/B，2026-09-13）：缺省 on；非法值启动报错（不静默兜底）
+  // --compression-prompt（压缩提示词 A/B，2026-09-13）：reflect 缺省 off；非法值启动报错（不静默兜底）
+  const rawCompressionPrompt = get("compression-prompt")
   let compressionPrompt: CompressionPromptMode
   try {
-    compressionPrompt = parseCompressionPromptMode(get("compression-prompt"))
+    compressionPrompt = rawCompressionPrompt === undefined ? "off" : parseCompressionPromptMode(rawCompressionPrompt)
   } catch (e) {
     console.error(e instanceof Error ? e.message : String(e))
     process.exit(1)
@@ -662,6 +822,32 @@ function parseArgs(): ReflectArgs {
     process.exit(1)
   }
   const patch = args.includes("--patch")
+  if (evolutionV3 && (evidenceRaw !== "engine-only" || optionSequences !== "off" || sequenceFields !== "on" || !patch)) {
+    throw new Error("--evolution-v3 requires --patch, engine-only evidence, sequence fields on and option sequences off")
+  }
+  // ── WP3 mutation 面（`--population-mutation-note`；**ONLY v3 reflect --patch**）─────────
+  // 判定顺序刻意在 `--patch requires --turns >= 2` 之前：本旗标的**唯一**调用方
+  // （`v3-population-actors.ts#runMutate`）按既成 argv 不携带 `--turns`，而 mutation 的最小
+  // 路径必须先有 2 轮可用（patch/draft → final）。缺省时抬到 `V3_MUTATION_DEFAULT_TURNS`；
+  // 显式给了 `--turns` 就完全按调用方预算（`--turns 1` 仍按既有判据拦截，不做静默放宽）。
+  let populationMutationNote: string | undefined
+  if (args.includes("--population-mutation-note")) {
+    if (!evolutionV3 || !patch) {
+      console.error(
+        "--population-mutation-note 只在 V3 mutation 面开放（需要 --evolution-v3 + --patch）："
+          + "该旁档是种群演员 mutate 的读取契约，其余臂传了也无处消费（旧行为逐字节不变）",
+      )
+      process.exit(1)
+    }
+    try {
+      populationMutationNote = parsePopulationMutationNotePath(get("population-mutation-note"))
+      assertPopulationMutationNoteAbsent(populationMutationNote)
+    } catch (e) {
+      console.error(e instanceof Error ? e.message : String(e))
+      process.exit(1)
+    }
+    if (!args.includes("--turns")) turns = Math.max(turns, V3_MUTATION_DEFAULT_TURNS)
+  }
   // M12（2026-09-19）：`--patch` 只在 agentic harness（--turns > 1）里可达。one-shot 路径
   // 既不给 patch 协议章节、也只接受 `revisedPlan`，但首轮 user 消息仍会被加上
   // 「# Revision mode … Output the first JSON command (patch / request_modules)」⇒ 模型被
@@ -692,6 +878,7 @@ function parseArgs(): ReflectArgs {
   const p1 = parseP1Flags(args,p2.replaySearch)
   if (p2.replaySearch && !p1.sourceAuthority) throw new Error("P2 requires --evidence-owner-model, --evidence-owner-deck-index and --round")
   if (p2.replaySearch || p1.reflectTwoStage || p1.digestMode === "stratified_coherent") {
+    if (args.includes("--v4-stage1-patch")) throw new Error("--v4-stage1-patch cannot run the alternative P1/P2 stage driver")
     if (!portfolio || !patch || evidenceRaw !== "engine-only" || turns < (p1.reflectTwoStage ? 3 : 2)) throw new Error(`P1 requires --portfolio --patch --evidence engine-only and --turns >= ${p1.reflectTwoStage ? 3 : 2}`)
     if (!Number.isSafeInteger(turns) || !Number.isSafeInteger(Number(get("max-patch-ops") ?? 8)) || Number(get("max-patch-ops") ?? 8) < 1) throw new Error("P1 requires finite positive integral budgets")
     if (routeAudit === "on" || strengthGate === "on" || formalGateFeedback || finalClosingNudge || decisionValueEvidence || decisionValueAdoption || get("note-file") !== undefined || args.includes("--force")) throw new Error("P1 does not accept external notes, force, recovery, route audit, strength gate or adoption modules")
@@ -708,6 +895,78 @@ function parseArgs(): ReflectArgs {
     console.error("--evidence engine-only 与 --eval-suffix 互斥（engine-only 不读任何 eval 产物）")
     process.exit(1)
   }
+  const metricReportFlagPresent = args.includes("--metric-report")
+  const metricReportPath = get("metric-report")
+  if (metricReportFlagPresent && (!metricReportPath || metricReportPath.trim().length === 0 || metricReportPath.startsWith("--"))) {
+    console.error("--metric-report 需要文件路径参数（例如 --metric-report path/to/metric-report.json）")
+    process.exit(1)
+  }
+  const metricRecordsFlagPresent = args.includes("--metric-records")
+  const metricRecordsPath = get("metric-records")
+  if (metricRecordsFlagPresent && (!metricRecordsPath || metricRecordsPath.trim().length === 0 || metricRecordsPath.startsWith("--"))) {
+    console.error("--metric-records 需要文件路径参数（例如 --metric-records path/to/metric-records.json）")
+    process.exit(1)
+  }
+  if (metricRecordsPath !== undefined && metricReportPath === undefined) {
+    console.error("--metric-records 不能单独使用，必须与 --metric-report 配对")
+    process.exit(1)
+  }
+  // ── V3 证据池配置（`--seed-pools <seed-pools/1.json>`；仅 V3 生效）──────────────
+  // 语义 = 「本臂只读 E_r」的唯一来源：非 V3 传了也不读（默认路径零变），
+  // V3 缺它就由 v3-evidence-input 的必填项判据拒（不做 header 自证）。
+  const metricSetFlagPresent = args.includes("--metric-set")
+  const metricSetPath = get("metric-set")
+  if (metricSetFlagPresent && (!metricSetPath || metricSetPath.trim().length === 0 || metricSetPath.startsWith("--"))) {
+    console.error("--metric-set 需要文件路径参数（例如 --metric-set path/to/metric-set.json）")
+    process.exit(1)
+  }
+  const metricIdsRaw = get("metric-ids")
+  if (args.includes("--metric-ids") && (metricIdsRaw === undefined || metricIdsRaw.trim().length === 0 || metricIdsRaw.startsWith("--"))) {
+    console.error("--metric-ids 需要逗号分隔的指标 id 列表（例如 --metric-ids hp_adv_r1,intent_cover_r1）")
+    process.exit(1)
+  }
+  const metricIds = metricIdsRaw === undefined
+    ? undefined
+    : metricIdsRaw.split(",").map((id) => id.trim()).filter((id) => id.length > 0)
+  const seedPoolsPath = get("seed-pools")
+  if (seedPoolsPath !== undefined && (seedPoolsPath.trim().length === 0 || seedPoolsPath.startsWith("--"))) {
+    console.error("--seed-pools 需要文件路径参数（例如 --seed-pools path/to/seed-pools.json）")
+    process.exit(1)
+  }
+  // ── V3 参数面判定（判据集中在 cli/v3-evidence-input.ts；非 V3 恒零拒绝）────────
+  // 放在所有旗标都解析完之后：一个启动只报一次、一次列全（不做静默 no-op）。
+  const strictReflectFlagsResult = strictReflectFlags(args, portfolio, patch, evidence)
+  const v3FlagProblems = [
+    ...v3FlagErrors({
+      evolutionV3,
+      seedPoolsPath: evolutionV3 ? seedPoolsPath : undefined,
+      metricSetPath: evolutionV3 ? metricSetPath : undefined,
+      round: roundRaw !== undefined ? Number(roundRaw) : undefined,
+      evidence: evidenceRaw,
+      noteFile: get("note-file"),
+      evalSuffix: get("eval-suffix"),
+      strengthGate,
+      routeAudit,
+      formalGateFeedback,
+      finalClosingNudge,
+      decisionValueEvidence: decisionValueEvidenceRaw === "on",
+      decisionValueAdoption: decisionValueAdoptionRaw === "on",
+      reflectStats: stats === "on",
+      reflectMetrics: metrics === "on",
+      reflectStrictValidation: strictReflectFlagsResult.reflectStrictValidation,
+      reflectRepairOnce: strictReflectFlagsResult.reflectRepairOnce,
+      patch,
+    }),
+    // V3 的 `--metric-ids` 必填（与 plan:rewrite 的 V3 参数面逐字对齐）：指标子集必须显式，
+    // 否则快慢两环的读数面不可复原。判据在 record-helper 里，仍汇入同一份错误清单。
+    ...(evolutionV3 ? v3MetricIdsFlagProblems({ metricIds }) : []),
+  ]
+  if (v3FlagProblems.length > 0) {
+    console.error("--evolution-v3 输入隔离校验失败：")
+    for (const problem of v3FlagProblems) console.error(`  - ${problem}`)
+    process.exit(1)
+  }
+  for (const note of v3ClosedChannelNotes(evolutionV3)) console.log(note)
   return {
     runDirs,
     out,
@@ -734,6 +993,12 @@ function parseArgs(): ReflectArgs {
     compressionPrompt,
     sequenceFields,
     optionSequences,
+    ...(evolutionV3 ? { evolutionV3 } : {}),
+    ...(evolutionV4 ? { evolutionV4 } : {}),
+    ...(args.includes("--v4-stage1-patch") ? { v4Stage1Patch: true } : {}),
+    seedPoolsPath: evolutionV3 ? seedPoolsPath : undefined,
+    metricSetPath,
+    metricIds,
     decisionClauses,
     strengthGate,
     routeAudit,
@@ -743,9 +1008,15 @@ function parseArgs(): ReflectArgs {
     decisionValueEvidence,
     decisionValueAdoption,
     ...p1,...p2,
-    ...strictReflectFlags(args, portfolio, patch, evidence),
+    ...strictReflectFlagsResult,
     reflectStats: stats === "on",
     reflectMetrics: metrics === "on",
+    metricReportPath,
+    metricRecordsPath,
+    populationMutationNote,
+    ...(v3Sandbox ? { v3Sandbox } : {}),
+    ...(v3PromptFix ? { v3PromptFix } : {}),
+    ...(v3DefaultOpener ? { v3DefaultOpener } : {}),
   }
 }
 
@@ -759,8 +1030,8 @@ function parseArgs(): ReflectArgs {
 const DEFAULT_REFLECT_MAX_TOKENS = 65536
 
 /** one-shot 路径的系统提示词按证据口径 + 压缩提示词 / 序列设施 / intent script 开关选取（harness 路径走 buildReflectSystemPrompt） */
-function oneShotSystemPrompt(evidence: EvidenceMode, compressionPrompt: CompressionPromptMode, sequenceFields: SequenceFieldsMode, decisionClauses: readonly DecisionClause[] = [], optionSequences: OptionSequencesMode = "off"): string {
-  return reflectSystemPrompt(evidence, compressionPrompt, sequenceFields, decisionClauses, optionSequences)
+function oneShotSystemPrompt(evidence: EvidenceMode, compressionPrompt: CompressionPromptMode, sequenceFields: SequenceFieldsMode, decisionClauses: readonly DecisionClause[] = [], optionSequences: OptionSequencesMode = "off", evolutionV3 = false, evolutionV4 = false): string {
+  return reflectSystemPrompt(evidence, compressionPrompt, sequenceFields, decisionClauses, optionSequences, evolutionV3, evolutionV4)
 }
 
 /**
@@ -774,12 +1045,21 @@ function validateWithSequence(
   ctx: PlanValidationContext,
   sequenceFields: SequenceFieldsMode,
   optionSequences: OptionSequencesMode,
+  evolutionV3 = false,
+  v4General = false,
 ): PlanValidationResult {
-  return validateGamePlan(plan, ctx, {
+  if (evolutionV3 && String(plan.version) !== "GamePlanV2") {
+    return { ok: false, warnings: [], issues: [{ path: "version", repairable: false, message: "V3 requires GamePlanV2" }] }
+  }
+  const validation = validateGamePlan(plan, ctx, {
+    ...(evolutionV3 ? { intentsRequireV2: true, strictV2IntentGuards: true } : {}),
     sequenceFields: sequenceFields === "on",
     // P1：off（缺省）⇒ `intent.script` 按未知键拒收（#21），on ⇒ 放行含脚本的树
     optionSequences: optionSequences === "on",
   })
+  if (!v4General || !validation.ok) return validation
+  const issues = v4StageGateIssues(plan, true).map(i => ({ ...i, repairable: false }))
+  return issues.length ? { ...validation, ok: false, issues } : validation
 }
 
 async function readJson<T>(path: string): Promise<T | null> {
@@ -850,12 +1130,13 @@ function finalizeMerged(
   predictionsOverride?: GamePlanV1["predictions"],
   lineage?: PlanLineageAnchor,
 ): { plan: GamePlanV1; dropped: string[] } {
-  const candidate = args.reflectStrictValidation ? structuredClone(raw) : normalizePlanNumericFields(raw)
+  const keepRaw = args.reflectStrictValidation || args.v4Stage1Patch
+  const candidate = keepRaw ? structuredClone(raw) : normalizePlanNumericFields(raw)
   if (predictionsOverride) candidate.predictions = predictionsOverride
   candidate.createdAt = new Date().toISOString()
   // 授权边界（纵深防御）：context 永远接管自原计划——即便上游解析漏了越界键也写不进来
   candidate.context = basePlan.context
-  const repaired = args.reflectStrictValidation ? { plan: candidate, dropped: [] } : autoRepairPlan(candidate, validCtx)
+  const repaired = keepRaw ? { plan: candidate, dropped: [] } : autoRepairPlan(candidate, validCtx)
   // 采样元数据（唯一写入点；键集见 game-plan-v1.ts 的 planSamplingMetaOf）。CG-L5-06/L5-07：
   // 上限与出处、实际模型名、流式开关（stream 恒写）一并自证。`sampling` 不进 planId（H12）。
   repaired.plan.sampling = planSamplingMetaOf({ ...args, model: args.model ?? process.env.OPENAI_MODEL })
@@ -898,6 +1179,7 @@ function markDiscardBurnRiskPortfolio(working: WorkingPortfolio, lintCtx: PlanLi
   return {
     general: markDiscardBurnRisk(working.general, lintCtx),
     singles: working.singles.map((s) => ({ ...s, plan: markDiscardBurnRisk(s.plan, lintCtx) })),
+    ...(working.generalRoutes !== undefined ? { generalRoutes: working.generalRoutes } : {}),
   }
 }
 
@@ -937,6 +1219,7 @@ function ruleRefWarnings(
   patchMode: boolean,
   portfolio?: ResolvedPortfolio,
   current?: { general: GamePlanV1; singles: readonly { label: string; plan: GamePlanV1 }[] },
+  evolutionV3 = false,
 ): string[] {
   const currentSingleOf = (label: string): GamePlanV1 | undefined =>
     current?.singles.find((s) => s.label === label)?.plan
@@ -950,7 +1233,7 @@ function ruleRefWarnings(
         })),
       ]
     : [{ basePlan, currentPlan: current?.general ?? basePlan }]
-  return verdictRuleRefWarnings(result.ruleVerdicts, { scopes, patchMode, isSyntheticRef: isSyntheticPatchRef })
+  return verdictRuleRefWarnings(result.ruleVerdicts, { scopes, patchMode, evolutionV3, isSyntheticRef: isSyntheticPatchRef })
 }
 
 /** run 目录分组（交叉对手证据包）：label = 目录 basename */
@@ -1274,7 +1557,7 @@ function formatAlternatesSection(loaded: LoadedAlternates, multi: boolean): stri
     "",
     ...lines,
     "",
-    `Note: candidate ${sidecar.chosenIndex} is the source of the current plan; the other candidates are only referenceable at the route level. Switching routes must go through the \`switch_route\` command, which performs **unit-level grafting** (opening / fallback / rules / phase:<phaseId>; at most 2 units per call and 2 per run) and is only available in \`--patch\` harness mode; a graft is re-checked by validate + static lint + static replay and must state a falsifiableClaim that the ablation pipeline can verify.`,
+    `Note: candidate ${sidecar.chosenIndex} is the source of the current plan; the other candidates are only referenceable at the route level. Switching routes must go through the \`switch_route\` command, which performs **unit-level grafting** (opening / fallback / rules / phase:<phaseId> / intent:<intentId>; at most 2 units per call and 2 per run) and is only available in \`--patch\` harness mode; a graft is re-checked by validate + static lint + static replay and must state a falsifiableClaim that the ablation pipeline can verify.`,
   ].join("\n")
 }
 
@@ -1326,6 +1609,30 @@ function oneShotProducts(opts: {
 async function main() {
   loadDotEnvFallback()
   const args = parseArgs()
+  const v3 = args.evolutionV3 ? { evolutionV3: true } : {}
+  const crossLayerV3 = args.evolutionV3
+    ? { evolutionV3: true, ...(args.v3DefaultOpener ? { allowSingleDefaultOpener: true } : {}) }
+    : {}
+  let metricReportEvidence: LoadedMetricReportEvidence | null = null
+  let metricReportSection = ""
+  if (args.metricReportPath !== undefined) {
+    try {
+      metricReportEvidence = await loadMetricReportEvidenceForReflect({
+        reportPath: args.metricReportPath,
+        ...(args.metricRecordsPath !== undefined ? { recordsPath: args.metricRecordsPath } : {}),
+      })
+    } catch (e) {
+      console.error(`[metric-report] 拒绝装载冻结指标报告：${e instanceof Error ? e.message : String(e)}`)
+      process.exit(1)
+    }
+    metricReportSection = formatMetricReportReflectSection(metricReportEvidence)
+    console.log(
+      `[metric-report] 注入冻结指标报告段（metricSetId=${metricReportEvidence.report.metricSetId}，`
+      + `seedUse=${metricReportEvidence.report.data.seedUse}，phase=${metricReportEvidence.report.data.phase}，`
+      + `metrics=${metricReportEvidence.report.metrics.length}，`
+      + `slices=${metricReportEvidence.sidecarMeta.sliceCount}，${metricReportSection.length} 字符）`,
+    )
+  }
   if (args.replaySearch || args.reflectTwoStage || args.digestMode === "stratified_coherent") {
     const { runReflectStages } = await import("./reflect-stage-driver.js")
     await runReflectStages(args)
@@ -1378,6 +1685,140 @@ async function main() {
     groups.push({ dir, label: basename(dir), plan: gPlan, summary, evalSummary, opponentNote: await opponentNoteOf(dir, args.side, gPlan) })
   }
 
+  // ── WP1：V3 证据审核（只读当代证据池 E_r；判据全在 cli/v3-evidence-input.ts）──────
+  // 顺序固定在「run 目录装载完、任何证据段装配之前」：审核不过就一局都不读，避免
+  // 「先把 V/H 旁档读进内存再报错」的假隔离。非 V3（evolutionV3 未设）恒跳过 ⇒ 默认
+  // 路径零读取、零打印、零行为变化。
+  let v3Evidence: V3EvidenceAudit | null = null
+  const v3ExtremeGameDirs = new Set<string>()
+  if (args.evolutionV3 === true) {
+    if (args.seedPoolsPath === undefined || args.round === undefined) {
+      // parseArgs 的必填项判据已经拦过；这里保留显式断路，防止后续改动绕过参数面。
+      console.error("[v3] 内部错误：V3 证据池配置或代次缺失（应由参数面提前拦截）")
+      process.exitCode = 1
+      return
+    }
+    let rawSeedPools: unknown
+    try {
+      rawSeedPools = JSON.parse(await readFile(args.seedPoolsPath, "utf-8")) as unknown
+    } catch (e) {
+      console.error(`[v3] 读取 --seed-pools 失败（${args.seedPoolsPath}）：${e instanceof Error ? e.message : String(e)}`)
+      process.exitCode = 1
+      return
+    }
+    const resolved = v3EvidencePoolOf(rawSeedPools, args.round)
+    if (resolved.pool === null || resolved.config === null) {
+      console.error(`[v3] 证据池解析失败（--seed-pools ${args.seedPoolsPath}，--round ${args.round}）：`)
+      for (const problem of resolved.errors) console.error(`  - ${problem}`)
+      process.exitCode = 1
+      return
+    }
+    v3Evidence = auditV3Evidence({
+      pool: resolved.pool,
+      deriveVersion: resolved.config.deriveVersion,
+      frozenAt: resolved.config.frozenAt,
+      groups: groups.map((g) => ({
+        label: g.label,
+        dir: g.dir,
+        summary: g.summary,
+        plan: {
+          ...(typeof g.plan.planId === "string" ? { planId: g.plan.planId } : {}),
+          ...(typeof g.plan.version === "string" ? { version: g.plan.version } : {}),
+        },
+      })),
+    })
+    if (!v3Evidence.ok) {
+      console.error(
+        `[v3] 证据身份审核失败（${resolved.pool.id}，E_${String(resolved.pool.round)}，`
+        + `${v3Evidence.errors.length} 项）：以下 run 目录不能用作本轮反思证据`,
+      )
+      for (const problem of v3Evidence.errors) console.error(`  - ${problem}`)
+      console.error("先按 E_r 重新跑证据批（plan:batch 写 seeds + seedPool），再反思——V3 不接受自证身份的证据目录。")
+      process.exitCode = 1
+      return
+    }
+    for (const note of v3Evidence.notes) console.log(note)
+
+    // ── WP2：V3 冻结指标生产路径（指标来自 --metric-set 配置 + --metric-ids 子集，不由模型生成）──
+    // 判据集中在上面的参数面（V3 必须给 --metric-set）；这里只装配 + fail closed。
+    // `--metric-report` / `--metric-records` 在 V3 下**只作核对输入**：loader 会用审核 run
+    // 重算报告，再逐字段比对；不一致即 errors 非空 ⇒ 不注入、退出。
+    if (args.metricSetPath === undefined) {
+      console.error("[v3] 内部错误：V3 指标集缺失（应由参数面提前拦截）")
+      process.exitCode = 1
+      return
+    }
+    let suppliedMetricReport: unknown
+    if (args.metricReportPath !== undefined) {
+      try {
+        suppliedMetricReport = JSON.parse(await readFile(args.metricReportPath, "utf-8")) as unknown
+      } catch (e) {
+        console.error(`[v3] 读取 --metric-report 失败（${args.metricReportPath}）：${e instanceof Error ? e.message : String(e)}`)
+        process.exitCode = 1
+        return
+      }
+    }
+    const evolution = await loadV3EvolutionEvidence({
+      runDirs: groups.map((g) => g.dir),
+      side: args.side,
+      round: args.round,
+      ...(args.seedPoolsPath !== undefined ? { seedPoolsPath: args.seedPoolsPath } : {}),
+      metricSetPath: args.metricSetPath,
+      ...(args.metricIds !== undefined ? { metricIds: args.metricIds } : {}),
+      ...(suppliedMetricReport !== undefined ? { suppliedReport: suppliedMetricReport } : {}),
+    })
+    for (const warning of evolution.warnings) console.warn(`[v3-metrics warn] ${warning}`)
+    if (evolution.errors.length > 0) {
+      console.error(`[v3] 冻结指标生产/核对失败（${evolution.errors.length} 项）：V3 不采用自报数值，也不注入未核实报告`)
+      for (const problem of evolution.errors) console.error(`  - ${problem}`)
+      process.exitCode = 1
+      return
+    }
+    metricReportSection = evolution.promptSection
+    for (const slice of evolution.slices) v3ExtremeGameDirs.add(slice.gameDir)
+    console.log(
+      `[v3-metrics] 重算并注入冻结指标段（metricSetId=${evolution.metricSetId}，pool=${evolution.poolId ?? "(unpooled)"}，`
+        + `r=${args.round}，records=${evolution.records.length}，slices=${evolution.slices.length}，`
+        + `publicEvents=${evolution.publicEvents.length}，${metricReportSection.length} 字符`
+        + `${evolution.suppliedReportCheck !== null ? `；外传报告核对=${evolution.suppliedReportCheck.ok ? "一致" : "不一致"}` : "；无外传报告"})`,
+    )
+
+    // ── WP2：外传报告 / 逐局记录在 V3 下**只作核对**，且一律不进提示词 ──────────────
+    // 报告：loader 已用本轮审核 run 重算并逐字段比对（不一致 ⇒ `evolution.errors` 非空，
+    // 上面已 fail closed）；指标段只取 `evolution.promptSection`（重算结果），外传报告文本与
+    // 旧代 extreme slices 的措辞**不进模型**。
+    // 逐局记录：旧口径（`auditV3MetricBinding`）只审身份、且把 `(dir,seed,planSide,gameDir)`
+    // 认领一次 ⇒ 既比不了数值/plan 身份，又把「同一局的不同指标（一行一指标）」误判成重复。
+    // 这里改成与**同一次** loader 调用重算出的 `evolution.records` 做完整多集合比对。
+    if (metricReportEvidence !== null) {
+      if (metricReportEvidence.recordsPath === null) {
+        console.log("[v3] 外传 --metric-report 只做报告级核对（未给 --metric-records）：逐局记录以本轮重算为准")
+      } else {
+        const supplied = await readSuppliedMetricRecords(metricReportEvidence.recordsPath)
+        if (supplied.records === null) {
+          console.error(`[v3] 无法核对 --metric-records：${supplied.error ?? "(未知原因)"}——V3 不猜，按失败处理`)
+          process.exitCode = 1
+          return
+        }
+        const check = compareV3MetricRecords({ supplied: supplied.records, recomputed: evolution.records })
+        if (!check.ok) {
+          console.error(
+            `[v3] 外传逐局记录与本轮重算不一致（${check.diffs.length} 项；supplied=${check.suppliedCount} 行，`
+            + `recomputed=${check.recomputedCount} 行，一致 ${check.matched} 行）：V3 不采用外传读数，`
+            + "请用本轮审核 run + 同一冻结指标集重算记录",
+          )
+          for (const problem of check.diffs) console.error(`  - ${problem}`)
+          process.exitCode = 1
+          return
+        }
+        console.log(
+          `[v3] 外传逐局记录核对通过：${check.matched}/${check.recomputedCount} 行与重算逐字节一致`
+            + `（supplied=${check.suppliedCount}）`,
+        )
+      }
+    }
+  }
+
   // ── portfolio 模式（Phase 3b）：装载 manifest + 逐组 portfolio.side0.json 断言 ──
   let portfolio: ResolvedPortfolio | null = null
   if (args.portfolio) {
@@ -1394,6 +1835,10 @@ async function main() {
   // 这里不再有「portfolio 未接强度闸」的告警（旧告警已随本批接线删除）。
   // 本侧主计划：portfolio 模式 = manifest 的 general（组内 plan.sideN.json 仍各自读，用于 legacy 断言/告警）
   const plan = portfolio ? portfolio.general : groups[0].plan
+  if (args.evolutionV3) {
+    if ([plan, ...(portfolio?.singles.map(s => s.plan) ?? [])].some(p => String(p.version) !== "GamePlanV2")) throw new Error("--evolution-v3 requires GamePlanV2 in every evolving layer")
+    await reserveV3Output(args.out, portfolio ? "directory" : "file")
+  }
   const v4OptIn = args.reflectStats || args.reflectMetrics || args.reflectStrictValidation || args.reflectRepairOnce
   if (v4OptIn) checkReflectV4Inputs(groups, portfolio)
 
@@ -1436,6 +1881,9 @@ async function main() {
   const cardFace = buildCardFaceTable({ gameVersion: planVersion })
   // assets 仅供 harness 模块取数（card_detail/character_detail）——第 4 类校核已不消费资产数据
   const assets = assetsManagerForVersion(planVersion)
+  const moduleAssets = process.env.GI_TCG_AUTHOR_ASSETS === "repository" && planVersion === "v4.0.0"
+    ? new RepositoryAuthorAssets(planVersion)
+    : assets
   // deck 供 then.skill_def_id 存在性校核（decode 为静态映射，零网络）
   //
   // ⑭ 打出时机（2026-10-20）：卡类真值面 = 引擎权威类型（`getData(gv).entities`）。
@@ -1457,11 +1905,15 @@ async function main() {
   // lint 的纯函数计算（collectPlanPatternStats）保留，随时可离线复算。
   // ⑥ 旗标链（2026-09-15）**不受该门控**：它是序列设施（F1/F2）的探针、非压缩文案，
   // 恒默认产出（要单独静默只有 PlanLintOptions.sequence，v1 无 CLI 旗标接线）。
-  const lintOpts: PlanLintOptions = { repetition: args.compressionPrompt === "on" }
+  const lintOpts: PlanLintOptions = {
+    ...(args.evolutionV3 ? { evolutionV3: true } : {}),
+    repetition: args.compressionPrompt === "on",
+    discardBurnAdvisory: DISCARD_BURN_RETRY_BUDGET > 0,
+  }
 
   const cardFaceLinesOf = (p: GamePlanV1, prefix = ""): string[] =>
     lintPlan(p, lintCtx, lintOpts)
-      .filter((f) => f.kind === "card-face")
+      .filter((f) => f.kind === "card-face" && !f.advisory)
       .map((f) => `${prefix}${f.path} ${f.message}`)
   const cardFaceLines: string[] = portfolio !== null
     ? [
@@ -1513,7 +1965,9 @@ async function main() {
   const multi = groups.length > 1
   // 多对手合并时全量摘要按组均分行数预算（防 prompt 体量随组数膨胀）
   const fullBatchStats = args.reflectStats ? await reflectStatsSection(groups, args.side) : null
-  const digestBudget = Math.max(80, Math.floor(420 / groups.length))
+  const digestBudget = args.evolutionV3 === true
+    ? Math.max(32, Math.floor(64 / groups.length))
+    : Math.max(80, Math.floor(420 / groups.length))
   const evidences = await Promise.all(groups.map((g) => extractDecisionEvidence(g.dir, args.side, {
     evalSuffix: args.evalSuffix,
     evidence: args.evidence,
@@ -1523,7 +1977,8 @@ async function main() {
     evalSuffix: args.evalSuffix,
     evidence: args.evidence,
     label: multi ? g.label : undefined,
-    maxLines: multi ? digestBudget : undefined,
+    maxLines: args.evolutionV3 === true || multi ? digestBudget : undefined,
+    ...(args.evolutionV3 === true ? { v3Compact: { extremeGameDirs: v3ExtremeGameDirs } } : {}),
   })))
 
   // ── 模块解析上下文（惰性资源的构造依赖）──
@@ -1533,6 +1988,7 @@ async function main() {
   // applySwitchRoute / check / finalGate）作用域不变，只是声明点提前；惰性语义保留
   // （未被任何路径真正需要时不会装载语料/GameData）。
   const moduleCtxBase = () => ({
+    evolutionV4: args.evolutionV4,
     runDir: groups[0].dir,
     // portfolio 模式：即使单组也带 runDirs（组 label + singleLabel 供分层矩阵/fallback_report 用）
     runDirs: (multi || portfolio !== null)
@@ -1542,13 +1998,28 @@ async function main() {
     evalSuffix: args.evalSuffix,
     // modules 只认两值：oracle-lite 在这里被翻译成 engine-only ⇒ 模块层零泄漏面
     evidence: pointwiseEvidence,
-    assets,
+    assets: moduleAssets,
     // fewshot_plan 同牌组闸（shared 模块，与 author 同一判据）：被修订计划各层的
     // 己方牌表。portfolio 的 general 与 singles 可能各自不同 ⇒ 全带上，任一命中即拒送
     // （判据见 cli/fewshot-plan-deck.ts；不传 ⇒ 模块层按「无法核对」不送）。
     ownDeckCodes: [plan.context?.deckCode, ...(portfolio?.singles.map((s) => s.plan.context?.deckCode) ?? [])],
     ...(portfolio !== null ? { portfolio } : {}),
   })
+  /**
+   * 模块解析器的开放限制（WP1）：V3 拒开 `plan_simulate` / `cf_simulate`（执行模拟/外部估值），
+   * 其余 kind 保留（只读 E_r 已执行 trace，且已被 engine-only 门控住 eval 分支）。
+   * 非 V3 ⇒ `denyKinds` 为空数组，`createModuleResolver` 行为与旧实现逐字节一致。
+   * 判据集中来源：`cli/v3-evidence-input.ts` 的 `v3DeniedModuleKinds`。
+   */
+  const moduleResolverOptsOf = () => {
+    const denyKinds = v3DeniedModuleKinds(args.evolutionV3 === true)
+    return denyKinds.length === 0
+      ? {}
+      : {
+          denyKinds,
+          denyNote: "V3 反思臂不开放执行模拟或外部估值模块；本臂只读已审核 E_r 的已执行动作轨迹",
+        }
+  }
   // ── 惰性资源：GameData（静态求值用）与本侧回放语料（授权边界：plan-replay.ts）──
   // 版本按被修订计划解析（V1 版本钉扎）；plan_simulate / verifyPatchAssertions / M1 的
   // 遮蔽证据（whenTrueRefs）等回放数据注入点全部经 ensureGameData / ensureCorpus 同口径取数
@@ -1672,13 +2143,15 @@ async function main() {
           const corpus = corpora.get(g.label)
           if (corpus === undefined) continue
           const singleLabel = singleLabelByGroup.get(g.label)
-          const singlePlan = singleLabel !== undefined
-            ? portfolio.singles.find((s) => s.label === singleLabel)?.plan
+          const singleEntry = singleLabel !== undefined
+            ? portfolio.singles.find((s) => s.label === singleLabel)
             : undefined
           whenTrueRefsByGroup[i] = replayWhenTrueRefs({
             general: g.plan,
-            ...(singleLabel !== undefined && singlePlan !== undefined ? { single: { plan: singlePlan, label: singleLabel } } : {}),
-            layered: true,
+            ...(singleLabel !== undefined && singleEntry !== undefined
+              ? { single: { plan: singleEntry.plan, label: singleLabel, ...(singleEntry.mode !== undefined ? { mode: singleEntry.mode } : {}) } }
+              : {}),
+            layered: true, ...v3,
           }, corpus, gd)
           replayCorpusByGroup[i] = corpus
         }
@@ -1733,13 +2206,15 @@ async function main() {
   groups.forEach((g, i) => {
     const summary = g.summary
     // 只收集规则键；对手代次仍留在各组 summary / opponentNote 中，不在此合并统计。
-    collectEvidenceKeys(summary.perRuleHits)
-    collectEvidenceKeys(summary.perRuleThenMiss)
-    collectEvidenceKeys(summary.perRuleThenMissAvailability)
-    collectEvidenceKeys(summary.perRuleThenMissPreviewFiltered)
-    collectEvidenceKeys(summary.perRuleThenMissDisabled)
-    collectEvidenceKeys(thenMissBudgetByGroup[i])
-    collectEvidenceKeys(g.evalSummary?.perRule)
+    if (args.evolutionV3 !== true) {
+      collectEvidenceKeys(summary.perRuleHits)
+      collectEvidenceKeys(summary.perRuleThenMiss)
+      collectEvidenceKeys(summary.perRuleThenMissAvailability)
+      collectEvidenceKeys(summary.perRuleThenMissPreviewFiltered)
+      collectEvidenceKeys(summary.perRuleThenMissDisabled)
+      collectEvidenceKeys(thenMissBudgetByGroup[i])
+      collectEvidenceKeys(g.evalSummary?.perRule)
+    }
     const n = (summary.games as number) ?? 0
     const thenMiss = summary.perRuleThenMiss as Record<string, number> | undefined
     // 2026-09-13 实验修正：thenMiss 三分。availability-miss = 候选集里根本没有该动作
@@ -1755,6 +2230,15 @@ async function main() {
       // L1-FIX1：第 4 个输入是**叠加读数**（不参与三分换算；见 thenmiss-split.ts / trace.ts）
       thenMissBudgetByGroup[i],
     )
+    if (args.evolutionV3 === true) {
+      // V3 快环只复核 constraint 异常与本次改动。总 thenMiss 中的良性子集不得进入必填域。
+      for (const ref of v3EvidenceRuleRefsOf({
+        constraintByRule: split.constraintByRule,
+        perRuleThenMissDisabled: summary.perRuleThenMissDisabled,
+        thenMissBudget: thenMissBudgetByGroup[i],
+        evalPerRule: g.evalSummary?.perRule,
+      })) evidenceRuleRefs.add(ref)
+    }
     // availability 读数：只给总量 + Top-N（行数预算；全集可从 trace 复算）
     const availabilityEntries = Object.entries(split.availabilityByRule).sort((a, b) => b[1] - a[1])
     const availabilityTop = Object.fromEntries(availabilityEntries.slice(0, 10))
@@ -1841,10 +2325,10 @@ async function main() {
         ? portfolio?.singles.find((s) => s.label === singleLabel)?.plan
         : undefined
       const refs = portfolio !== null
-        ? [...collectReplayDeclaredRuleKeys(g.plan, { kind: "general" })]
+        ? [...collectReplayDeclaredRuleKeys(g.plan, { kind: "general" }, v3)]
         : [...collectRuleRefs(g.plan)]
       if (portfolio !== null && singleLabel !== undefined && singlePlan !== undefined) {
-        refs.push(...collectReplayDeclaredRuleKeys(singlePlan, { kind: "single", label: singleLabel }))
+        refs.push(...collectReplayDeclaredRuleKeys(singlePlan, { kind: "single", label: singleLabel }, v3))
       }
       const buckets = zeroHitBuckets(
         refs,
@@ -1861,19 +2345,38 @@ async function main() {
       // 的 when 是真的为真过，把它们混进 "removed by revision" 会误导删除动作。
       const shadowedZeroHit: string[] = (buckets as { shadowedZeroHit?: string[] }).shadowedZeroHit ?? []
       const shadowedSet = new Set(shadowedZeroHit)
-      const neverMatched = buckets.neverMatched.filter((ref) => !shadowedSet.has(ref))
+      const nonShadowedNeverMatched = buckets.neverMatched.filter((ref) => !shadowedSet.has(ref))
+      const estimateGatedSet = new Set(
+        oppEstimateGatedRuleKeysOf(
+          portfolio !== null
+            ? {
+              general: g.plan,
+              ...(singleLabel !== undefined && singlePlan !== undefined ? { single: { plan: singlePlan, label: singleLabel } } : {}),
+              layered: true, ...v3,
+            }
+            : { general: g.plan },
+        ),
+      )
+      const estimateGatedNeverMatched = nonShadowedNeverMatched.filter((ref) => estimateGatedSet.has(ref))
+      const neverMatched = nonShadowedNeverMatched.filter((ref) => !estimateGatedSet.has(ref))
       for (const ref of buckets.deadByConstraint.map((b) => b.ref)) zeroHitWarningRefs.add(ref)
       for (const ref of neverMatched) zeroHitWarningRefs.add(ref)
       for (const ref of shadowedZeroHit) zeroHitWarningRefs.add(ref)
+      const smallSampleSingleNote = portfolio !== null && n <= 16
+        ? " — note: in small opponent groups (N<=16), situational single:<label>:* rules may legitimately stay keep as insufficient-sample; do NOT delete them solely for 0 hits"
+        : ""
       block.push(`Zero-hit rule warning (perRuleHits=0 AND constraint-miss > 0 — when matched and same-kind candidates existed, but this rule's own filters excluded every candidate: the genuine dead-rule signal, fix these first): ${JSON.stringify(Object.fromEntries(buckets.deadByConstraint.map((b) => [b.ref, b.constraint])))}`)
-      block.push(`Zero-hit rule warning (perRuleHits=0 with no then-miss record at all — when never became true: "removed by revision" or never effective): ${JSON.stringify(neverMatched)}`)
+      block.push(`Zero-hit rule warning (perRuleHits=0 with no then-miss record at all — when never became true${smallSampleSingleNote}): ${JSON.stringify(neverMatched)}`)
+      if (estimateGatedNeverMatched.length > 0) {
+        block.push(`Zero-hit rules gated by opp.estimate.* (NOT observable in static replay — archived state signatures omit reveal tracking, so 0-hit / cum 0 is a measurement blind spot, NOT a dead rule; do NOT delete or tighten these rules on this reading alone): ${JSON.stringify(estimateGatedNeverMatched)}`)
+      }
       if (neverMatched.length > 0 && replayCorpusByGroup[i] !== undefined && cachedGameData !== undefined) {
         const diags = diagnoseZeroHitConjuncts(
           portfolio !== null
             ? {
               general: g.plan,
               ...(singleLabel !== undefined && singlePlan !== undefined ? { single: { plan: singlePlan, label: singleLabel } } : {}),
-              layered: true,
+              layered: true, ...v3,
             }
             : { general: g.plan },
           new Set(neverMatched),
@@ -1906,6 +2409,7 @@ async function main() {
   if (portfolio) {
     const advice = buildLayerRoutingAdvice(groups.map((g) => ({
       label: g.label,
+      ...v3,
       singleLabel: singleLabelByGroup.get(g.label),
       perRuleThenMiss: g.summary.perRuleThenMiss as Record<string, unknown> | undefined,
       perRuleHits: g.summary.perRuleHits as Record<string, unknown> | undefined,
@@ -1943,7 +2447,7 @@ async function main() {
       ].filter(Boolean)
       const head = `${fullDigest.totalPoints} action points${extraRows.length > 0 ? ` + ${extraRows.join(" + ")}` : ""}`
       const legend = engineOnly || oracleLite
-        ? `<fallback>=no rule matched, engine fallback used; <engine-pick>=selectCard always takes candidate #1 (engine-delegated, excluded from coverage/fallback stats — not a coverage gap); thenMiss=when all true but then zero-hit${fullDigest.omittedAligned > 0 ? `; ${fullDigest.omittedAligned} more regular lines omitted by the line limit` : ""}`
+        ? `<fallback>=no rule matched, engine fallback used; <engine-pick>=selectCard always takes candidate #1 (engine-delegated, excluded from coverage/fallback stats — not a coverage gap); thenMiss=when all true but then zero-hit${args.evolutionV3 === true ? `; ${fullDigest.omittedPoints ?? 0} points omitted by V3 compact retention; use request_modules for targeted evidence` : fullDigest.omittedAligned > 0 ? `; ${fullDigest.omittedAligned} more regular lines omitted by the line limit` : ""}`
         : `✗ blunder=${fullDigest.blunders}, ~ divergence=${fullDigest.divergences}, ✓=matches oracle, <fallback>=no rule matched, engine fallback used, <engine-pick>=selectCard always takes candidate #1 (engine-delegated, excluded from coverage/fallback stats)${fullDigest.omittedAligned > 0 ? `; ${fullDigest.omittedAligned} more ✓ points omitted by the line limit` : ""}`
       evidenceParts.push(`## Full decision-point digest${hdr}${traceDenominator} (${head}: ${legend})\n${fullDigest.lines.join("\n")}`)
     }
@@ -1959,14 +2463,22 @@ async function main() {
     const kinds = engineOnly || oracleLite
       ? [{ kind: "fallback_report" }, { kind: "fallback_detail" }]
       : [{ kind: "fallback_report" }]
-    const served = await createModuleResolver("reflect", moduleCtxBase())(kinds)
+    // 默认注入面同样走本臂的模块开放限制（V3 拒开的 kind 在这里也不会被注入；
+    // 非 V3 时 denyKinds 为空数组 ⇒ 行为与旧实现逐字节一致）
+    const served = await createModuleResolver("reflect", moduleCtxBase(), moduleResolverOptsOf())(kinds)
     defaultModulesText = `# Default injected modules${args.reflectContext === "on" && traceRetentions.length > 0 ? ` (trace-scoped; ${formatTraceRetentionLines(traceRetentions)} The "in total" counts inside are over these retained traces only, NOT the full batch.)` : ""}\n\n${served.map((m) => `## ${m.key}\n${m.content}`).join("\n\n")}\n\n`
   }
 
+  // WP1：V3 只回注「实际应用的 op 数 + 静态阻断诊断」，不再回注 base→next 的静态回放核验
+  // （那是未实打候选行为的预测）。首轮引导文案必须与真实回注一致——承诺了却不给，模型会
+  // 反复等待/自行脑补读数。非 V3 仍用原句，逐字节不变。
+  const patchFeedbackPromise = args.evolutionV3 === true
+    ? "feeds back the applied op count and the blocking static diagnostics"
+    : "feeds back static-replay verification"
   const patchIntro = args.patch
     ? portfolio !== null
-      ? `\n\n# Revision mode\n\nThis round enables **patch revision mode (two-layer portfolio)**: do not resend the full plan — in the restricted ops, revise/remove ruleRefs must carry the layer prefix (\`general:…\` / \`single:<label>:…\`), and add/set_fallback must carry the \`layer\` key (see the system prompt's patch revision protocol and two-layer discipline). For Single-layer **floor** rules (\`rules[]\` / \`phases[].rules[]\`, NOT \`intents[].rules[]\`), \`add\` and \`revise\` ops also support optional \`"insertBefore": "global:<priority>"\`, \`"phase:<phaseId>:<priority>"\`, or \`"intent:<intentId>:<priority>"\` (\`"insertBefore": null\` on \`revise\` removes it) so a Single rule splices before a specific General rule instead of preempting the entire General chain. The harness merges per layer server-side and feeds back static-replay verification. Untouched rules are kept by default.`
-      : `\n\n# Revision mode\n\nThis round enables **patch revision mode**: do not resend the full plan — submit restricted ops (see the system prompt's patch revision protocol); the harness merges them server-side and feeds back static-replay verification. Untouched rules are kept by default.`
+      ? `\n\n# Revision mode\n\nThis round enables **patch revision mode (two-layer portfolio)**: do not resend the full plan — in the restricted ops, revise/remove ruleRefs must carry the layer prefix (\`general:…\` / \`single:<label>:…\`), and add/set_fallback must carry the \`layer\` key (see the system prompt's patch revision protocol and two-layer discipline). For Single-layer **floor** rules (\`rules[]\` / \`phases[].rules[]\`, NOT \`intents[].rules[]\`), \`add\` and \`revise\` ops also support optional \`"insertBefore": "global:<priority>"\`, \`"phase:<phaseId>:<priority>"\`, or \`"intent:<intentId>:<priority>"\` (\`"insertBefore": null\` on \`revise\` removes it) so a Single rule splices before a specific General rule instead of preempting the entire General chain. The harness merges per layer server-side and ${patchFeedbackPromise}. Untouched rules are kept by default.`
+      : `\n\n# Revision mode\n\nThis round enables **patch revision mode**: do not resend the full plan — submit restricted ops (see the system prompt's patch revision protocol); the harness merges them server-side and ${patchFeedbackPromise}. Untouched rules are kept by default.`
     : ""
   // 计划 JSON 用紧凑格式（缩减 prompt 体量，长推理请求对 token 数敏感）
   // portfolio 模式：原计划 = 两层结构（general + singles 各层树，LLM 需看到全部层才能写层化 ruleRef）
@@ -2002,7 +2514,9 @@ async function main() {
         }
       : plan
     try {
-      const deckCtx = await createDeckContext(deckCode, assets)
+      const deckCtx = process.env.GI_TCG_AUTHOR_ASSETS === "repository" && planVersion === "v4.0.0"
+        ? (new RepositoryAuthorAssets(planVersion).deckDetail(deckCode).ctx as unknown as DeckContext)
+        : await createDeckContext(deckCode, assets)
       deckContextSection = formatDeckContextSection({
         deckCode,
         gameVersion: planVersion,
@@ -2022,7 +2536,7 @@ async function main() {
   //  ruleRefs 带层前缀（general:… / single:<label>:…）。──
   // 压缩提示词 A/B（2026-09-13）：--compression-prompt off（控制臂）时该段整体不注入
   //  （③ 项）；lint 回注同步关闭（④ 项，见下方 lintPlan 调用点）。
-  const compressionOn = args.compressionPrompt === "on"
+  const compressionOn = !args.evolutionV3 && args.compressionPrompt === "on"
   const repetitionLayers: RepetitionLayer[] = !compressionOn
     ? []
     : portfolio !== null
@@ -2071,7 +2585,11 @@ async function main() {
   let openingProbeSection = ""
   // route-audit on 时的装载结果（opening 候选 = 证据闭集的一部分；off ⇒ 恒 null）
   let openingProbeGroupsForAudit: Awaited<ReturnType<typeof loadOpeningProbeGroups>> | null = null
-  if (portfolio !== null && args.routeAudit !== "on") {
+  if (!v3SectionEnabled("opening-probe", args.evolutionV3 === true)) {
+    // WP1：V3 关闭该段。opening-probe 是 run 目录旁档，没有逐局身份可与 E_r 对齐
+    // ⇒ 历史代/另一棵树的旁档会借道进入本轮反思。判据见 cli/v3-evidence-input.ts。
+    console.log("[v3] opening-probe 段关闭：旁档无逐局身份，无法核对是否属于本轮 E_r")
+  } else if (portfolio !== null && args.routeAudit !== "on") {
     console.log("[opening-probe] portfolio 模式：跳过 opening 正证据段（旁档为单树产物，逐层分节为扩展点）")
   } else if (portfolio !== null) {
     // ── portfolio × route-audit（2026-10-27，路线级反思批的消费侧最小接线）──────────
@@ -2130,7 +2648,11 @@ async function main() {
   //  纪律：段内明写归因读数是读数、不是强度证据（强度裁决只走 plan:gate / plan:arena）；
   //  候选截断点的 regret 是下界；噪声内点标 n/a。portfolio 模式跳过（单树产物）。
   let branchQScanSection = ""
-  if (portfolio !== null) {
+  if (!v3SectionEnabled("branch-q-scan", args.evolutionV3 === true)) {
+    // WP1：V3 关闭该段。branch-Q 扫描是逐决策点的价值读数（价值模型路径产物）=预测估值，
+    // 不是 E_r 已执行动作的读数。
+    console.log("[v3] branch-Q 扫描段关闭：逐决策点价值读数属预测估值，不由已执行动作直接读出")
+  } else if (portfolio !== null) {
     console.log("[branch-q-scan] portfolio 模式：跳过 branch-Q 扫描段（旁档为单树产物，逐层分节为扩展点）")
   } else {
     const branchQScanGroups = await loadBranchQScanGroups(groups.map((g) => ({ label: g.label, dir: g.dir })), args.side)
@@ -2182,7 +2704,7 @@ async function main() {
   // `adoptionFeedbackForTree`），从而让「本轮已删除规则」立即关闭历史 stale finding。
   let decisionValueAdoptionInstances: DecisionValueInstance[] | null = null
   let decisionValueAdoptionRoutes: RouteComparisonRecord[] = []
-  if (args.decisionValueEvidence || args.decisionValueAdoption) {
+  if (v3SectionEnabled("decision-value", args.evolutionV3 === true) && (args.decisionValueEvidence || args.decisionValueAdoption)) {
     const decisionValue = await buildDecisionValueReflectSections({
       runDirs: groups.map((g) => g.dir),
       side: args.side,
@@ -2224,7 +2746,13 @@ async function main() {
    */
   const adoptionFeedbackForTree = createAdoptionFeedbackResolver({
     enabled: args.decisionValueAdoption,
-    instances: decisionValueAdoptionInstances,
+    // WP1：V3 下把这条**估值侧路反馈**的输入面清空（采纳反馈会用估值结论改写 patch 判定）。
+    // 注意关闭的只是「反馈」，不是 patch 本身：patch 的合并/累加（原子 patchSet、
+    // workingPlan / workingPortfolio）完全走另一条路径，不读本 resolver ⇒ 已累计的
+    // patch 不会因为关掉反馈而丢失；静态回放核验（formatPatchVerification，读的是
+    // E_r 已执行动作轨迹）照旧回注。非 V3 时本表达式恒等于 `decisionValueAdoptionInstances`
+    // ⇒ 默认路径零变。
+    instances: v3SectionEnabled("decision-value", args.evolutionV3 === true) ? decisionValueAdoptionInstances : null,
     routes: decisionValueAdoptionRoutes,
     feedbackOf: adoptionFeedbackOf,
     log: (message) => console.log(message),
@@ -2266,9 +2794,15 @@ async function main() {
     if (anchorAssertionSection !== "") console.log(`[anchor-assertions] 注入锚点断言校核段（${anchorAssertionSection.length} 字符）`)
   }
   // ── 替代路线参考（--candidates 旁档；switch_route 换轴素材）──
-  const alternates = await loadAlternatesForRun(groups, args.side)
+  // WP1：V3 不装载该旁档（连读都不读）。alternates 是 plan:author 的候选旁档，等同换轴
+  // 材料，而 V3 不开放 switch_route；更关键的是旁档没有逐局身份可与 E_r 对齐。
+  const alternates = v3SectionEnabled("alternates", args.evolutionV3 === true)
+    ? await loadAlternatesForRun(groups, args.side)
+    : null
   let alternatesSection = ""
-  if (portfolio !== null) {
+  if (v3SectionEnabled("alternates", args.evolutionV3 === true) === false) {
+    console.log("[v3] 替代路线参考段与 switch_route 关闭：候选旁档无逐局身份，且 V3 不开放换轴")
+  } else if (portfolio !== null) {
     if (alternates !== null) console.log("[alternates] portfolio 模式：跳过替代路线参考段与 switch_route（单树产物）")
   } else if (alternates !== null) {
     alternatesSection = formatAlternatesSection(alternates, groups.length > 1)
@@ -2324,65 +2858,77 @@ async function main() {
   // 工作树修改**之前**被拒。off（缺省）⇒ 不装载、不注入、不构造（零行为差）。
   let routeAuditEvidenceSection = ""
   let routeAuditEvidence: RouteAuditEvidence | null = null
+  // WP1：V3 下该分支不可达——`--route-audit on` 在参数面即被拒（见 v3-evidence-input 的
+  // 关闭通道表：route 证据依赖 alternates 与 opening 候选，两者在 V3 都不可用）。这里保留
+  // 原门控形态，闭合由参数面强制执行（不重复实现第二套判据）。
   if (args.routeAudit === "on") {
-    // R3：证据闭集必须与本轮**实际注入的正文**一致。
-    // - 锚点断言段在 portfolio 明确跳过（锚点树是单树产物）⇒ 不读侧档、不产 anchor refs；
-    // - 替代路线段在 portfolio 明确跳过（`alternatesSection` 恒空、switch_route 被拒）⇒
-    //   alternates 传 null，alternate refs 一律不可引用。
-    // 单树路径保持原样（anchor / alternates 正文与引用都可装载）。
-    const anchorRefsByGroup = portfolio === null
-      ? await loadAnchorRefsForRouteAudit(groups.map((g) => ({ label: g.label, dir: g.dir })), args.side)
-      : null
-    const layers = portfolio !== null ? ["general", ...portfolio.singles.map((s) => `single:${s.label}`)] : undefined
-    routeAuditEvidence = buildRouteAuditEvidence({
-      portfolio: portfolio !== null,
-      groups: groups.map((g, i) => ({
-        label: g.label,
-        summary: g.summary,
-        digest: digests[i] !== undefined ? { totalPoints: digests[i].totalPoints, declareEnds: digests[i].declareEnds } : undefined,
-        ...(thenMissBudgetByGroup[i] !== undefined ? { thenMissBudget: thenMissBudgetByGroup[i] } : {}),
-        // 闭集 = 本轮证据键 ∪ 零命中告警键。后者同样在 scoped verdict 必填域里
-        // （verdictCoverageInputOf 的 zeroHitRefs），若不可引用则模型无法用本轮最硬的
-        // 缺陷证据（死规则）论证分支：实测 A.on k1/k2/k3 各因此被拒 1 轮（global:45）。
-        // 两者都是本文件同轮机械派生，并入不扩大"只有本轮真实证据键可引用"的口径。
-        ruleRefs: [...evidenceRuleRefs, ...zeroHitWarningRefs],
-        ...(openingProbeGroupsForAudit !== null ? { openingProbe: openingProbeGroupsForAudit.find((x) => x.label === g.label) } : {}),
-        ...(anchorRefsByGroup !== null ? { anchorRefs: anchorRefsByGroup.get(g.label) ?? [] } : {}),
-      })),
-      ...(layers !== undefined ? { layers } : {}),
-      alternates: portfolio === null && alternates !== null
-        ? alternates.sidecar.candidates.map((c) => ({ index: c.index, chosen: c.index === alternates.sidecar.chosenIndex }))
-        : null,
-      // P1-7：复合提交的整包绑定必须从**被替换计划**分叉（binding.parentPlanId = 基线 planId）。
-      // 审计在改树前提交，故基线 = 装载自文件的计划（portfolio 逐层）。缺该键 ⇒ 复合分支不授权。
-      ...(portfolio === null
-        ? {
-          basePlanId: plan.planId,
-          // D4：声明 id 与内容寻址 id 必须一致；不一致 ⇒ 复合分支拒绝并提示重寻址。
-          basePlanIdComputed: computePlanId(plan),
-        }
-        : {
-          layerBasePlanIds: Object.fromEntries([
-            ["general", portfolio.general.planId] as const,
-            ...portfolio.singles.map((s) => [`single:${s.label}`, s.plan.planId] as const),
-          ]),
-          layerBasePlanIdComputed: Object.fromEntries([
-            ["general", computePlanId(portfolio.general)] as const,
-            ...portfolio.singles.map((s) => [`single:${s.label}`, computePlanId(s.plan)] as const),
-          ]),
-        }),
-    })
-    routeAuditEvidenceSection = formatRouteAuditEvidenceSection(routeAuditEvidence)
-    console.log(
-      `[route-audit] 注入路线审计证据段（${groups.length} 组；规则键 ${routeAuditEvidence.ruleRefs.size} 个；`
-      + `opening 候选 ${routeAuditEvidence.groups.reduce((n, g) => n + g.openingCandidates.length, 0)} 个；`
-      + `anchor refs ${routeAuditEvidence.anchorRefs.size} 个；alternates ${routeAuditEvidence.alternates?.length ?? 0} 个；${routeAuditEvidenceSection.length} 字符`
-      + `${portfolio !== null ? "；portfolio 未注入锚点/替代路线正文 ⇒ 这两类引用不进闭集" : ""}）`,
-    )
+    // WP1：V3 关闭 route 证据段（判据同源：v3-evidence-input 的关闭段表）。该段由
+    // alternates + opening 候选拼成，两者在 V3 都不可用；`--route-audit on` 本身也在
+    // 参数面被拒，这里是第二道结构性闸（保持「不注入」不依赖单一判据）。
+    if (!v3SectionEnabled("route-audit-evidence", args.evolutionV3 === true)) {
+      console.log("[v3] route 证据段关闭：该段由 alternates 与 opening 候选拼成，两者在 V3 都不可用")
+    } else {
+      // R3：证据闭集必须与本轮**实际注入的正文**一致。
+      // - 锚点断言段在 portfolio 明确跳过（锚点树是单树产物）⇒ 不读侧档、不产 anchor refs；
+      // - 替代路线段在 portfolio 明确跳过（`alternatesSection` 恒空、switch_route 被拒）⇒
+      //   alternates 传 null，alternate refs 一律不可引用。
+      // 单树路径保持原样（anchor / alternates 正文与引用都可装载）。
+      const anchorRefsByGroup = portfolio === null
+        ? await loadAnchorRefsForRouteAudit(groups.map((g) => ({ label: g.label, dir: g.dir })), args.side)
+        : null
+      const layers = portfolio !== null ? ["general", ...portfolio.singles.map((s) => `single:${s.label}`)] : undefined
+      routeAuditEvidence = buildRouteAuditEvidence({
+        portfolio: portfolio !== null,
+        groups: groups.map((g, i) => ({
+          label: g.label,
+          summary: g.summary,
+          digest: digests[i] !== undefined ? { totalPoints: digests[i].totalPoints, declareEnds: digests[i].declareEnds } : undefined,
+          ...(thenMissBudgetByGroup[i] !== undefined ? { thenMissBudget: thenMissBudgetByGroup[i] } : {}),
+          // 闭集 = 本轮证据键 ∪ 零命中告警键。后者同样在 scoped verdict 必填域里
+          // （verdictCoverageInputOf 的 zeroHitRefs），若不可引用则模型无法用本轮最硬的
+          // 缺陷证据（死规则）论证分支：实测 A.on k1/k2/k3 各因此被拒 1 轮（global:45）。
+          // 两者都是本文件同轮机械派生，并入不扩大"只有本轮真实证据键可引用"的口径。
+          ruleRefs: [...evidenceRuleRefs, ...zeroHitWarningRefs],
+          ...(openingProbeGroupsForAudit !== null ? { openingProbe: openingProbeGroupsForAudit.find((x) => x.label === g.label) } : {}),
+          ...(anchorRefsByGroup !== null ? { anchorRefs: anchorRefsByGroup.get(g.label) ?? [] } : {}),
+        })),
+        ...(layers !== undefined ? { layers } : {}),
+        alternates: portfolio === null && alternates !== null
+          ? alternates.sidecar.candidates.map((c) => ({ index: c.index, chosen: c.index === alternates.sidecar.chosenIndex }))
+          : null,
+        // P1-7：复合提交的整包绑定必须从**被替换计划**分叉（binding.parentPlanId = 基线 planId）。
+        // 审计在改树前提交，故基线 = 装载自文件的计划（portfolio 逐层）。缺该键 ⇒ 复合分支不授权。
+        ...(portfolio === null
+          ? {
+            basePlanId: plan.planId,
+            // D4：声明 id 与内容寻址 id 必须一致；不一致 ⇒ 复合分支拒绝并提示重寻址。
+            basePlanIdComputed: computePlanId(plan),
+          }
+          : {
+            layerBasePlanIds: Object.fromEntries([
+              ["general", portfolio.general.planId] as const,
+              ...portfolio.singles.map((s) => [`single:${s.label}`, s.plan.planId] as const),
+            ]),
+            layerBasePlanIdComputed: Object.fromEntries([
+              ["general", computePlanId(portfolio.general)] as const,
+              ...portfolio.singles.map((s) => [`single:${s.label}`, computePlanId(s.plan)] as const),
+            ]),
+          }),
+      })
+      routeAuditEvidenceSection = formatRouteAuditEvidenceSection(routeAuditEvidence)
+      console.log(
+        `[route-audit] 注入路线审计证据段（${groups.length} 组；规则键 ${routeAuditEvidence.ruleRefs.size} 个；`
+        + `opening 候选 ${routeAuditEvidence.groups.reduce((n, g) => n + g.openingCandidates.length, 0)} 个；`
+        + `anchor refs ${routeAuditEvidence.anchorRefs.size} 个；alternates ${routeAuditEvidence.alternates?.length ?? 0} 个；${routeAuditEvidenceSection.length} 字符`
+        + `${portfolio !== null ? "；portfolio 未注入锚点/替代路线正文 ⇒ 这两类引用不进闭集" : ""}）`,
+      )
+    }
   }
   // 压缩提示词 off（控制臂）时 repetitionSection 为空串——按条件段渲染，不留多余空行。
   // 意图网段恒注入（恒非空）：有 `# Repetition stats` 时紧随其后，否则紧随 `# Card-face checks`。
-  const user = `${planSection}\n\n${deckContextSection !== "" ? `${deckContextSection}\n\n` : ""}# Battle stats (authoritative; treat these as ground truth)\n\n${statsText}\n\n${oracleLiteSection !== "" ? `${oracleLiteSection}\n\n` : ""}${evidenceText ? `# Decision-point evidence (position-level diagnostic material${args.reflectContext === "on" && traceRetentions.length > 0 ? `; trace-scoped — ${formatTraceRetentionLines(traceRetentions)}` : ""})\n\n${evidenceText}\n\n` : ""}${cardFaceSection}\n\n${repetitionSection !== "" ? `${repetitionSection}\n\n` : ""}${intentMeshSection}\n\n${openingProbeSection !== "" ? `${openingProbeSection}\n\n` : ""}${branchQScanSection !== "" ? `${branchQScanSection}\n\n` : ""}${latePlaySection !== "" ? `${latePlaySection}\n\n` : ""}${decisionValueSection !== "" ? `${decisionValueSection}\n\n` : ""}${anchorAssertionSection !== "" ? `${anchorAssertionSection}\n\n` : ""}${alternatesSection !== "" ? `${alternatesSection}\n\n` : ""}${routeAuditEvidenceSection !== "" ? `${routeAuditEvidenceSection}\n\n` : ""}${noteSection !== "" ? `${noteSection}\n\n` : ""}${defaultModulesText}${patchIntro ? `${patchIntro}\n\n` : ""}Output ${args.patch ? `the first JSON command (${args.routeAudit === "on" ? "route_audit" : "patch"} / request_modules${alternatesSection !== "" && args.routeAudit !== "on" ? " / switch_route" : ""})` : "the ReflectPlanResultV1 JSON"}.`
+  const user = args.v4Stage1Patch
+    ? `${planSection}\n\nObserved evidence: ${JSON.stringify(groups.map((g, i) => ({ group: g.label, games: g.summary.games, wins: g.summary.wins, avgRounds: g.summary.avgRounds, fallbackExamples: evidences[i]!.fallbackLines.slice(0, 2), threatExamples: evidences[i]!.threatLines.slice(0, 2) })))}\nInclude a short predictionPostmortem with your patch. After a successful patch reply with {"action":"final"}; if the harness requests outstanding reviews, put ruleVerdicts in final.result. Never resend a plan.`
+    : `${planSection}\n\n${deckContextSection !== "" ? `${deckContextSection}\n\n` : ""}# Battle stats (authoritative; treat these as ground truth)\n\n${statsText}\n\n${oracleLiteSection !== "" ? `${oracleLiteSection}\n\n` : ""}${evidenceText ? `# Decision-point evidence (position-level diagnostic material${args.reflectContext === "on" && traceRetentions.length > 0 ? `; trace-scoped — ${formatTraceRetentionLines(traceRetentions)}` : ""})\n\n${evidenceText}\n\n` : ""}${cardFaceSection}\n\n${repetitionSection !== "" ? `${repetitionSection}\n\n` : ""}${intentMeshSection}\n\n${openingProbeSection !== "" ? `${openingProbeSection}\n\n` : ""}${branchQScanSection !== "" ? `${branchQScanSection}\n\n` : ""}${latePlaySection !== "" ? `${latePlaySection}\n\n` : ""}${decisionValueSection !== "" ? `${decisionValueSection}\n\n` : ""}${metricReportSection !== "" ? `${metricReportSection}\n\n` : ""}${anchorAssertionSection !== "" ? `${anchorAssertionSection}\n\n` : ""}${alternatesSection !== "" ? `${alternatesSection}\n\n` : ""}${routeAuditEvidenceSection !== "" ? `${routeAuditEvidenceSection}\n\n` : ""}${noteSection !== "" ? `${noteSection}\n\n` : ""}${defaultModulesText}${patchIntro ? `${patchIntro}\n\n` : ""}Output ${args.patch ? `the first JSON command (${args.routeAudit === "on" ? "route_audit" : "patch"} / request_modules${alternatesSection !== "" && args.routeAudit !== "on" ? " / switch_route" : ""})` : "the ReflectPlanResultV1 JSON"}.`
 
   const totalN = groups.reduce((s, g) => s + ((g.summary.games as number) ?? 0), 0)
   const totalBlunders = evidences.reduce((s, e) => s + e.blunderLines.length, 0)
@@ -2402,7 +2948,16 @@ async function main() {
     let workingPlan: GamePlanV1 = plan
     // portfolio 模式：分层工作闭包（初始 = 装载的 ResolvedPortfolio 结构；legacy 恒 null）
     let workingPortfolio: WorkingPortfolio | null = portfolio !== null
-      ? { general: portfolio.general, singles: portfolio.singles.map((s) => ({ label: s.label, opponentDeckCode: s.opponentDeckCode, plan: s.plan })) }
+      ? {
+          general: portfolio.general,
+          singles: portfolio.singles.map((s) => ({
+            label: s.label,
+            opponentDeckCode: s.opponentDeckCode,
+            plan: s.plan,
+            ...(s.mode !== undefined ? { mode: s.mode } : {}),
+          })),
+          ...(portfolio.generalRoutes !== undefined ? { generalRoutes: portfolio.generalRoutes } : {}),
+        }
       : null
     // 受控恢复 B3：工作树是否通过正式门（基树按定义通过；每次 gate 结果更新）
     let formalGatePassed = true
@@ -2565,6 +3120,8 @@ async function main() {
      */
     const cfClaimEvals: CfClaimEval[] = []
     const cfClaimNoteSuffixOf = async (raw: unknown): Promise<string> => {
+      // Retrospective simulator outcomes are not an input to either V3 arm.
+      if (args.evolutionV3) return ""
       // 装配与裁决在 cli/cf-claim-io.ts 的 cfClaimPatchSuffixOf（可单测的端到端边界；本处只收集）
       const result = await cfClaimPatchSuffixOf({
         claim: raw,
@@ -2591,17 +3148,35 @@ async function main() {
     }
 
     // 提示词家族只认两值：oracle-lite → oracle 家族（见 evidence-extract.promptVariantMode）
-    const buildSystem = buildReflectSystemPrompt(true, {
+    const buildSystem = args.v4Stage1Patch ? compactReflectPatchSystem(true, args.maxPatchOps) : buildReflectSystemPrompt(true, {
       maxTurns: args.turns,
       moduleBudget: args.moduleBudget,
       perTurnModules: args.perTurnModules,
       maxPatchOps: args.maxPatchOps,
-    }, args.patch, promptVariantMode(args.evidence), args.compressionPrompt, args.sequenceFields, args.decisionClauses, args.optionSequences, args.routeAudit)
+    }, args.patch, promptVariantMode(args.evidence), args.compressionPrompt, args.sequenceFields, args.decisionClauses, args.optionSequences, args.routeAudit, args.evolutionV3, args.evolutionV4 === true)
+
+    // WP3 mutation 面：只在本旗标在场时把自述要求段拼到系统提示词**末尾**。
+    // 为什么不改 `prompts/*.md`：那些模板有 sha 基线，且不传本旗标的旧臂必须逐字节不变
+    // （拼装判据在 `composePopulationMutationSystem` 里，双分支由单测按数据钉住）。
+    const rawReflectSystem = composePopulationMutationSystem(buildSystem, args.populationMutationNote)
+    const independentLabels = portfolio !== null
+      ? portfolio.singles.filter((s) => s.mode === "independent").map((s) => `single:${s.label}`)
+      : []
+    const allIndependentSingles = portfolio !== null && portfolio.singles.length > 0 && portfolio.singles.every((s) => s.mode === "independent")
+    const fixedReflectSystem = args.v3PromptFix || args.v3DefaultOpener || allIndependentSingles
+      ? applyV3PromptFixes(rawReflectSystem, {
+          defaultOpener: args.v3DefaultOpener === true,
+          independentSingle: allIndependentSingles,
+        })
+      : rawReflectSystem
+    const reflectSystem = independentLabels.length > 0 && !allIndependentSingles
+      ? `${fixedReflectSystem}\n\n# Independent Single routing notice\n\n- These Singles run in standalone \`mode: "independent"\` (no General fallback, no \`insertBefore\`, require non-empty \`opening.chooseActive\`): ${independentLabels.join(", ")}.`
+      : fixedReflectSystem
 
     // prompt 落盘：泄漏审计可机检（S-M1 验收：engine-only 全程无 oracle 字样进入 prompt）
     const promptOut = portfolio !== null ? join(args.out, "reflect.prompt.txt") : `${args.out}.prompt.txt`
     await mkdir(portfolio !== null ? args.out : dirname(args.out), { recursive: true })
-    await writeFile(promptOut, `# SYSTEM\n\n${buildSystem}\n\n# USER（首轮）\n\n${user}\n`, "utf-8")
+    await writeFile(promptOut, `# SYSTEM\n\n${reflectSystem}\n\n# USER（首轮）\n\n${user}\n`, "utf-8")
 
     // ── route_audit 命令（`--route-audit on`）：只做校验与保存，**不改工作树** ──────────
     // 校验顺序 = 严格 schema（未知键）→ 证据闭集（存在 / 跨组 / 错层）→ 五分支条件；
@@ -2644,15 +3219,18 @@ async function main() {
        * - 索引只用于**被拒绝时**的错误文案（给同层可用键 + 动作/卡 + 最近候选）；成功路径、
        *   原子性、轮次、采样参数一律不受影响。
        */
-      const patchAnchorIndex: PatchAnchorIndex | undefined = args.decisionValueAdoption
-        ? patchAnchorIndexOf(workingPortfolio ?? workingPlan)
+      const patchAnchorIndex: PatchAnchorIndex | undefined = args.decisionValueAdoption || args.evolutionV3
+        ? patchAnchorIndexOf(workingPortfolio ?? workingPlan, v3)
         : undefined
       /** 合并侧的同源选项（同一索引对象；off ⇒ 空对象 ⇒ applyPlanPatch 的旧文案逐字节不变） */
-      const patchAnchorOpts: { anchorIndex?: PatchAnchorIndex } = {
+      const patchFlags = { ...v3, ...(args.evolutionV4 ? { evolutionV4: true } : {}), ...(args.v4Stage1Patch ? { frozenPatchMode: "stage1" as const } : {}) }
+      const patchAnchorOpts = {
+        ...patchFlags,
         ...(patchAnchorIndex !== undefined ? { anchorIndex: patchAnchorIndex } : {}),
-        ...(strict ? { preserveRawFields: true } : {}),
+        ...(strict || args.v4Stage1Patch ? { preserveRawFields: true } : {}),
       }
       const parsed = parsePlanPatchCommand(cmd, {
+        ...patchFlags,
         maxOps: args.maxPatchOps,
         ...(patchAnchorIndex !== undefined ? { anchorIndex: patchAnchorIndex } : {}),
       })
@@ -2678,7 +3256,7 @@ async function main() {
             ops: binding.ops,
             ...(binding.predictions !== undefined ? { predictions: binding.predictions as never } : {}),
           },
-          { maxOps: MAX_ATOMIC_SET_OPS },
+          { maxOps: MAX_ATOMIC_SET_OPS, ...(args.evolutionV4 ? patchFlags : {}) },
         )
         if (!audited.ok) {
           return { ok: false, issues: audited.errors.map((issue) => `audited candidate payload was rejected by the patch parser: ${issue}`) }
@@ -2718,6 +3296,12 @@ async function main() {
         // ── portfolio 目标：分层合并（plan-patch.ts 新重载；ops 带层前缀 general:… / single:<label>:…）──
         const applied = applyPlanPatch(workingPortfolio, effectiveCmd, patchAnchorOpts)
         if (!applied.ok) return strict ? strict.reject("patch", cmd, workingPortfolio, applied.errors, false) : { ok: false, issues: applied.errors }
+        if (args.v4Stage1Patch) {
+          const data = await ensureGameData()
+          const issues = [{ label: "general", plan: applied.portfolio.general }, ...applied.portfolio.singles]
+            .flatMap(({ label, plan }) => compactPatchLayerIssues(plan, { ...validCtxOf(plan), data }, args.sequenceFields === "on").map(i => `${label} ${i}`))
+          if (issues.length) return { ok: false, issues }
+        }
         if (strict) {
           const overrides = effectiveCmd.predictions
           const general = applied.portfolio.general
@@ -2771,9 +3355,9 @@ async function main() {
               workingTreePlanId: old.plan.planId,
             })
             : { plan: s.plan, dropped: [] as string[] }
-          nextSingles.push({ label: s.label, opponentDeckCode: old.opponentDeckCode, plan: fin.plan })
+          nextSingles.push({ label: s.label, opponentDeckCode: old.opponentDeckCode, plan: fin.plan, ...(old.mode !== undefined ? { mode: old.mode } : {}) })
           droppedAll.push(...fin.dropped)
-          const v = validateWithSequence(fin.plan, validCtxOf(fin.plan), args.sequenceFields, args.optionSequences)
+          const v = validateWithSequence(fin.plan, validCtxOf(fin.plan), args.sequenceFields, args.optionSequences, args.evolutionV3)
           if (!v.ok) issues.push(...v.issues.map((i) => `single:${s.label} ${i.path}: ${i.message}`))
           validationWarnings.push(...v.warnings.map((w) => `single:${s.label} ${w.path} ${w.message}`))
         }
@@ -2806,7 +3390,8 @@ async function main() {
           if (!commit.ok) return { ok: false, issues: commit.errors }
           atomicRecord = commit.record
         }
-        const gv = validateWithSequence(genFinal.plan, validCtxOf(genFinal.plan), args.sequenceFields, args.optionSequences)
+        const gv = validateWithSequence(genFinal.plan, validCtxOf(genFinal.plan), args.sequenceFields, args.optionSequences, args.evolutionV3, args.evolutionV4)
+        if (args.evolutionV3) issues.push(...portfolioCrossLayerIssues({ general: genFinal.plan, singles: nextSingles }, crossLayerV3).map(i => `${i.layerLabel} ${i.path}: ${i.message}`))
         if (!gv.ok) issues.push(...gv.issues.map((i) => `general ${i.path}: ${i.message}`))
         validationWarnings.push(...gv.warnings.map((w) => `general ${w.path} ${w.message}`))
         // 受控恢复（--formal-gate-feedback on）：合并后的候选 portfolio 先过一遍与 tournament
@@ -2827,10 +3412,15 @@ async function main() {
         const gd = await ensureGameData()
         const groupInputs: PortfolioReplayGroupInput[] = groups.map((g) => ({
           label: g.label,
+          ...v3,
           singleLabel: singleLabelByGroup.get(g.label),
           corpus: corpora.get(g.label)!,
         }))
-        const nextPortfolio: WorkingPortfolio = { general: genFinal.plan, singles: nextSingles }
+        const nextPortfolio: WorkingPortfolio = {
+          general: genFinal.plan,
+          singles: nextSingles,
+          ...(workingPortfolio.generalRoutes !== undefined ? { generalRoutes: workingPortfolio.generalRoutes } : {}),
+        }
         const baseReplay = replayPortfolio(initialPortfolio!, groupInputs, gd)
         const nextReplay = replayPortfolio(nextPortfolio, groupInputs, gd)
         const assertions = verifyPortfolioPatchAssertions(applied.appliedOps, groupInputs, initialPortfolio!, nextPortfolio, gd)
@@ -2867,9 +3457,17 @@ async function main() {
           // 波 2：opening 命中面读数（文本侧同一读数的机器可读版本）
           openingReplay: openingDiff,
         })
-        lastPatchNote = formatPortfolioPatchVerification({ opsCount: applied.appliedOps.length, assertions, base: baseReplay, next: nextReplay, lintFindings: lint, openingDiff })
-          + `\n\n${formatMeshClaimNote(meshClaims)}`
-          + await cfClaimNoteSuffixOf(parsed.cmd.counterfactualClaim)
+        // WP1：V3 只回注「实际应用的 op 数 + 静态阻断诊断」。base→next 静态回放、逐 op
+        // 断言、opening 命中面差值都是**未实打候选行为的预测（反事实）**，不得进模型输入；
+        // 它们仍完整写进上面的 replayReport（离线审计面），patch 累计也照旧。
+        lastPatchNote = args.evolutionV3 === true
+          ? formatV3PatchFeedback({
+            appliedOps: applied.appliedOps.length,
+            blocking: splitLintFindings(lint).blocking,
+          })
+          : formatPortfolioPatchVerification({ opsCount: applied.appliedOps.length, assertions, base: baseReplay, next: nextReplay, lintFindings: splitLintFindings(lint).blocking, openingDiff })
+            + `\n\n${formatMeshClaimNote(meshClaims)}`
+            + await cfClaimNoteSuffixOf(parsed.cmd.counterfactualClaim)
         workingPortfolio = nextPortfolio
         // 原子提交成功：记录 patchSetId（落 reflection sidecar；不进计划 / planId），并**立即**
         // 写独立 accepted-patchset sidecar（salvage 不得覆盖/丢失）。
@@ -2914,6 +3512,10 @@ async function main() {
       // legacy 单树路径（逐字节不变）
       const applied = applyPlanPatch(workingPlan, effectiveCmd, patchAnchorOpts)
       if (!applied.ok) return { ok: false, issues: applied.errors }
+      if (args.v4Stage1Patch) {
+        const issues = compactPatchLayerIssues(applied.plan, { ...validCtx, data: await ensureGameData() }, args.sequenceFields === "on")
+        if (issues.length) return { ok: false, issues }
+      }
       // 授权边界收尾：parent/createdAt/context 强制接管 + 死规则 auto-repair + planId
       // 谱系（D10）：published = 初始装载的计划（`plan`）；直接工作树 = 本次合并前的 workingPlan
       //（首条 patch 时它就是上代文件本身 ⇒ 不写 derivedFrom；后续 patch 时它是无文件的中间树 ⇒
@@ -2935,7 +3537,7 @@ async function main() {
         if (!commit.ok) return { ok: false, issues: commit.errors }
         atomicRecord = commit.record
       }
-      const validation = validateWithSequence(finalized.plan, validCtx, args.sequenceFields, args.optionSequences)
+      const validation = validateWithSequence(finalized.plan, validCtx, args.sequenceFields, args.optionSequences, args.evolutionV3, args.evolutionV4)
       if (!validation.ok) {
         return { ok: false, issues: validation.issues.map((i) => `${i.path}: ${i.message}`) }
       }
@@ -2961,9 +3563,16 @@ async function main() {
         // 波 2：opening 命中面读数
         openingReplay: openingDiff,
       })
-      lastPatchNote = formatPatchVerification({ opsCount: applied.appliedOps.length, assertions, base: baseReplay, next: nextReplay, lintFindings: lint, openingDiff })
-        + `\n\n${formatMeshClaimNote(meshClaims)}`
-        + await cfClaimNoteSuffixOf(parsed.cmd.counterfactualClaim)
+      // WP1：V3 只回注「实际应用的 op 数 + 静态阻断诊断」（同 portfolio 分支的判据；
+      // 反事实回放/断言/opening 差值只进离线 replayReport，不进模型输入）。
+      lastPatchNote = args.evolutionV3 === true
+        ? formatV3PatchFeedback({
+          appliedOps: applied.appliedOps.length,
+          blocking: splitLintFindings(lint).blocking,
+        })
+        : formatPatchVerification({ opsCount: applied.appliedOps.length, assertions, base: baseReplay, next: nextReplay, lintFindings: splitLintFindings(lint).blocking, openingDiff })
+          + `\n\n${formatMeshClaimNote(meshClaims)}`
+          + await cfClaimNoteSuffixOf(parsed.cmd.counterfactualClaim)
       workingPlan = finalized.plan
       // 原子提交成功：记录 patchSetId（落 reflection sidecar；不进计划 / planId），并**立即**
       // 写独立 accepted-patchset sidecar（salvage 不得覆盖/丢失）。
@@ -3049,7 +3658,7 @@ async function main() {
         publishedPlan: plan,
         workingTreePlanId: workingPlan.planId,
       })
-      const validation = validateWithSequence(finalized.plan, validCtx, args.sequenceFields, args.optionSequences)
+      const validation = validateWithSequence(finalized.plan, validCtx, args.sequenceFields, args.optionSequences, args.evolutionV3, args.evolutionV4)
       if (!validation.ok) {
         return { ok: false, issues: validation.issues.map((i) => `${i.path}: ${i.message}`) }
       }
@@ -3071,7 +3680,11 @@ async function main() {
           openingReplay: openingDiff,
         })
       }
-      const verification = formatPatchVerification({ opsCount: applied.length, assertions: [], base: baseReplay, next: nextReplay, lintFindings: lint, openingDiff })
+      // WP1：V3 下换轴（switch_route）本身已不可达（alternates 段与 --route-audit 都关闭），
+      // 这里仍按同一口径只回注 op 数与静态阻断诊断，避免将来重开换轴时把反事实回放带回来。
+      const verification = args.evolutionV3 === true
+        ? formatV3PatchFeedback({ appliedOps: applied.length, blocking: splitLintFindings(lint).blocking })
+        : formatPatchVerification({ opsCount: applied.length, assertions: [], base: baseReplay, next: nextReplay, lintFindings: splitLintFindings(lint).blocking, openingDiff })
       // verdict 合成：换轴进 ruleVerdicts（ruleRef = 链锚点；opening/fallback 的消融臂为扩展点）
       for (const unit of applied) {
         const ruleRef = unit === "opening" ? "opening" : unit === "fallback" ? "fallback" : unit === "rules" ? "global" : unit
@@ -3119,8 +3732,8 @@ async function main() {
 
     const declaredVerdictRefs = workingPortfolio !== null
       ? new Set<string>([
-          ...collectRuleKeys(workingPortfolio.general, { kind: "general" }),
-          ...workingPortfolio.singles.flatMap((s) => [...collectRuleKeys(s.plan, { kind: "single", label: s.label })]),
+          ...collectRuleKeys(workingPortfolio.general, { kind: "general" }, v3),
+          ...workingPortfolio.singles.flatMap((s) => [...collectRuleKeys(s.plan, { kind: "single", label: s.label }, v3)]),
         ])
       : collectRuleKeys(plan)
     const verdictCoverageInputOf = (result: ReflectResult) => {
@@ -3162,7 +3775,7 @@ async function main() {
      *   changedRefs ⇒ 与收尾那一次覆盖检查的输入一致）。patch 成功路径不传。
      */
     const scopedVerdictDebtNote = (extraVerdicts: readonly RuleVerdictLike[] = []): string | null => {
-      if (routeAuditState === null && !args.decisionValueAdoption) return null
+      if (routeAuditState === null && !args.decisionValueAdoption && args.evolutionV3 !== true) return null
       const verdicts = [...patchVerdicts, ...routeVerdicts, ...extraVerdicts]
       const changedRefs = new Set<string>([
         ...patchVerdicts.filter((v) => v.verdict !== "keep").map((v) => v.ruleRef),
@@ -3178,7 +3791,7 @@ async function main() {
         zeroHitRefs: zeroHitWarningRefs,
         evidenceRefs: evidenceRuleRefs,
       }
-      if (args.decisionValueAdoption) {
+      if (args.decisionValueAdoption || args.evolutionV3 === true) {
         return formatScopedVerdictDebtEntries(pendingScopedReviewEntries(verdicts, input), { changedRefs: [...changedRefs] })
       }
       return formatScopedVerdictDebtNote(pendingScopedReviewRefs(verdicts, input))
@@ -3202,7 +3815,7 @@ async function main() {
       inner: (action: "draft" | "final", payload: unknown, pos?: AgentLoopTurnPosition) => Promise<PayloadCheck<ReflectCandidate>>,
     ) => async (action: "draft" | "final", payload: unknown, pos?: AgentLoopTurnPosition): Promise<PayloadCheck<ReflectCandidate>> => {
       const checked = await inner(action, payload, pos)
-      if (checked.ok || !args.decisionValueAdoption) return checked
+      if (checked.ok || (!args.decisionValueAdoption && args.evolutionV3 !== true)) return checked
       const debt = scopedVerdictDebtNote(submittedRuleVerdictsOf(payload))
       if (debt === null) return checked
       return { ...checked, issues: [...checked.issues, debt] }
@@ -3228,10 +3841,88 @@ async function main() {
 
     const requestsFile = join(args.out, "reflect.requests.jsonl")
     if (args.reflectMetrics) await writeFile(requestsFile, "", { flag: "wx" })
+
+    /**
+     * WP3 mutation 面（`--population-mutation-note`）：final 采纳的**最后一道闸**。
+     *
+     * 位置刻意在 `check` **最外层**（`withScopedVerdictDebtOf` 之外）：内层先跑完所有既有硬门
+     * （schema / validate / lint / 覆盖 / 换轴 / 形式门…），只有它全过了才看自述——这样回注给
+     * 模型的错误清单里不会混进"树还没修好就先被问文案"的噪音，也不改变任何既有判定的顺序。
+     *
+     * 语义：自述不达标 ⇒ 本 final 打回（`ok:false` + issues），模型在同一 run 的剩余轮次里
+     * 重发（COR 式修错，与静态修错同形）；**绝不**由代码代写、截断或从早期草稿捡一份。
+     * 达标 ⇒ 记下两段文本，等落盘闸确认这次 run 真的以 `final` 收尾（且产物可用）才写旁档。
+     *
+     * `ok===false` / draft 一律原样透传：draft 里的自述不算数（只认被采纳的 final）。
+     */
+    let acceptedPopulationNote: AcceptedPopulationMutationNote | null = null
+    const withPopulationMutationNoteOf = (
+      inner: (
+        action: "draft" | "final",
+        payload: unknown,
+        pos?: AgentLoopTurnPosition,
+        thoughtSummary?: unknown,
+      ) => Promise<PayloadCheck<ReflectCandidate>>,
+    ) => async (
+      action: "draft" | "final",
+      payload: unknown,
+      pos?: AgentLoopTurnPosition,
+      thoughtSummary?: unknown,
+    ): Promise<PayloadCheck<ReflectCandidate>> => {
+      const checked = await inner(action, payload, pos, thoughtSummary)
+      if (args.populationMutationNote === undefined) return checked
+      if (!checked.ok || action !== "final") return checked
+      const extracted = extractPopulationMutationNote(payload, thoughtSummary)
+      if (!extracted.ok) return { ok: false, issues: extracted.issues }
+      acceptedPopulationNote = extracted.note
+      return checked
+    }
+
+    /**
+     * WP4 修错回合沙盒（`--v3-sandbox`，生产 Tool 臂专用）。
+     *
+     * 缺省 `null` ⇒ 协议不注册 `applySandbox`、提示词不追加沙盒段、harness 无
+     * `sandbox` 键 ⇒ Mental 臂的提示词与产物**逐字节不变**。
+     *
+     * `draft` 闭包喂**当前工作树**（patch 合并后的最新版）：这才是模型此刻在改的那棵
+     * 树；portfolio 模式取 general 层的卡组码（单树取自身 context）。
+     */
+    const sandboxHandler = v3SandboxCorrectionEnabled({ v3Sandbox: args.v3Sandbox === true, evolutionV3: args.evolutionV3 === true })
+      ? createV3SandboxCorrection({
+        deckCode: workingPortfolio === null ? workingPlan.context.deckCode : workingPortfolio.general.context.deckCode,
+        gameVersion: workingPlan.context.gameVersion ?? "",
+        // V4 声明盘面（中盘转换 / 斩杀）：只有 `--evolution-v4` 才放行 `scenario` 命令键
+        v4Scenarios: args.evolutionV4 === true,
+        draft: () => workingPlan,
+        // portfolio（两层）模式：reflect 的**当前目标**若是 Single 层，喂有效组合
+        // General + 该层 Single（`opening.chooseActive: []` 继承 General 首发才是真语义）。
+        // 单树模式没有 General ⇒ 不喂组合，走单树语义（不冒充）。
+        ...(workingPortfolio === null
+          ? {}
+          : {
+              layeredDraft: () => layeredDraftOf({
+                general: workingPortfolio!.general,
+                singles: workingPortfolio!.singles.map((single) => single.plan),
+                current: workingPlan,
+              }),
+            }),
+      })
+      : null
+    if (sandboxHandler !== null) {
+      console.log(`[reflect harness] 修错回合沙盒已启用（COR<=${V3_SANDBOX_COR_MAX}：每次受理的调用追加 1 轮，总预算 ${sandboxHandler.maxCalls}）`)
+    }
     const outcome = await runAgentLoop<ReflectCandidate>({
       label: "reflect",
+      ...(args.v4Stage1Patch ? { commandEnvelopeIssue: (raw: unknown) => frozenPatchEnvelopeIssue(raw, true) } : {}),
       ...(strict ? { strictCandidate: { repairOnce: args.reflectRepairOnce, claimRepair: () => strict.claimRepair() }, maxFreeRetries: 0 } : {}),
-      system: buildSystem,
+      // Tool 臂：沙盒段只在这里追加（Mental 臂根本不会走到这一行）
+      system: sandboxHandler === null ? reflectSystem : `${reflectSystem}\n\n${v3SandboxSystemSection()}${v4SandboxScenarioSection(args.evolutionV4 === true)}`,
+      ...(sandboxHandler === null
+        ? {}
+        : {
+            applySandbox: (payload: unknown, pos?: AgentLoopTurnPosition) => sandboxHandler.apply(payload, pos),
+            sandboxCorrection: { max: sandboxHandler.maxCalls },
+          }),
       initialUser: user,
       maxTurns: args.turns,
       showTurnBudget: true,
@@ -3265,10 +3956,18 @@ async function main() {
                 planRef: portfolio.singles.find((x) => x.label === s.label)?.planRef ?? s.label,
                 plan: s.plan,
                 planId: s.plan.planId,
+                ...(s.mode !== undefined ? { mode: s.mode } : {}),
               })),
+              ...(workingPortfolio.generalRoutes !== undefined ? { generalRoutes: workingPortfolio.generalRoutes } : {}),
               portfolioId: computePortfolioId({
                 generalId: workingPortfolio.general.planId,
-                singles: workingPortfolio.singles.map((s) => ({ label: s.label, opponentDeckCode: s.opponentDeckCode, planId: s.plan.planId })),
+                singles: workingPortfolio.singles.map((s) => ({
+                  label: s.label,
+                  opponentDeckCode: s.opponentDeckCode,
+                  planId: s.plan.planId,
+                  ...(s.mode !== undefined ? { mode: s.mode } : {}),
+                })),
+                ...(workingPortfolio.generalRoutes !== undefined ? { generalRoutes: workingPortfolio.generalRoutes } : {}),
               }),
             }
           : undefined
@@ -3281,14 +3980,14 @@ async function main() {
           gameData: gd,
           // 卡面事实表（与 fields-lint 第 4 类同源）：character_detail 技能行 base dmg 标记
           cardFace,
-        })(requests)
+        }, moduleResolverOptsOf())(requests)
       },
       applyPatch: args.patch ? applyPatchCmd : undefined,
-      applySwitchRoute: args.patch && alternates !== null && portfolio === null ? applyRouteSwitchCmd : undefined,
+      applySwitchRoute: !args.v4Stage1Patch && args.patch && alternates !== null && portfolio === null ? applyRouteSwitchCmd : undefined,
       applyRouteAudit: args.routeAudit === "on" ? applyRouteAuditCmd : undefined,
       // final 前路径（t2）：draft/final 被拒时追加当前欠账清单（仅 --decision-value-adoption on；
       // 包裹器只加文本，`ok` / 轮次 / 硬门全部不变）。
-      check: withScopedVerdictDebtOf(async (_action, payload, pos) => {
+      check: withPopulationMutationNoteOf(withScopedVerdictDebtOf(async (_action, payload, pos) => {
         let result = payload as ReflectResult | null
         let barePatchFinal = false
         const hasResultObject = result !== null && typeof result === "object" && !Array.isArray(result)
@@ -3391,9 +4090,9 @@ async function main() {
           if (!prepared) {
             return { ok: false, issues: ["missing revisedPlan (in portfolio mode submit layered revisions via patch, or let the final carry a full general draft)"] }
           }
-          const warnings = ruleRefWarnings(result, base, args.patch, portfolio ?? undefined, workingPortfolio ?? undefined)
+          const warnings = ruleRefWarnings(result, base, args.patch, portfolio ?? undefined, workingPortfolio ?? undefined, args.evolutionV3)
           const lint = lintPlan(prepared.revised, lintCtx, lintOpts)
-          const validation = validateWithSequence(prepared.revised, ctx, args.sequenceFields, args.optionSequences)
+          const validation = validateWithSequence(prepared.revised, ctx, args.sequenceFields, args.optionSequences, args.evolutionV3, args.evolutionV4)
           if (!validation.ok) {
             const issues = validation.issues.map((i) => `${i.path}: ${i.message}`)
             if (prepared.dropped.length > 0) {
@@ -3420,7 +4119,15 @@ async function main() {
             }
           }
           // 全量稿被采纳：general 层替换，singles 保持（后续 patch 继续基于该稿）
-          const nextPortfolio: WorkingPortfolio = { general: prepared.revised, singles: workingPortfolio.singles }
+          const nextPortfolio: WorkingPortfolio = {
+            general: prepared.revised,
+            singles: workingPortfolio.singles,
+            ...(workingPortfolio.generalRoutes !== undefined ? { generalRoutes: workingPortfolio.generalRoutes } : {}),
+          }
+          if (args.evolutionV3) {
+            const issues = portfolioCrossLayerIssues(nextPortfolio, crossLayerV3)
+            if (issues.length) return { ok: false, issues: issues.map(i => `${i.layerLabel} ${i.path}: ${i.message}`) }
+          }
           if (exactPackageAcceptedRecord !== null) {
             const accepted = exactPackageAcceptedRecord
             const acceptedPlan = accepted.layer === "general"
@@ -3486,7 +4193,8 @@ async function main() {
             console.log(`[reflect] 弃牌自相残杀校验命中 general 层 ${burn.defIds.length} 个 defId（${burn.defIds.join(", ")}）→ 回注重试（独立预算 ${burnRetries}/${DISCARD_BURN_RETRY_BUDGET}）`)
             return { ok: false, issues: [], advisoryIssues: burn.issues, lintFindings: lint }
           }
-          const lintNote = lint.length > 0 ? `; static lint ${lint.length} findings: ${lint.slice(0, 4).map((f) => `${f.path} ${f.message}`).join("; ")}` : ""
+          const feedback = splitLintFindings(lint).blocking
+          const lintNote = feedback.length > 0 ? `; static lint ${feedback.length} findings: ${feedback.slice(0, 4).map((f) => `${f.path} ${f.message}`).join("; ")}` : ""
           const statsNote = `general rules=${prepared.revised.rules?.length ?? 0}, phases=${prepared.revised.phases?.length ?? 0}, fallback=${prepared.revised.fallback?.policy}, planId=${prepared.revised.planId}; singles=${workingPortfolio.singles.map((s) => `${s.label}:${s.plan.planId}`).join(",") || "(empty)"}, verdicts=${result.ruleVerdicts?.length ?? 0}`
             + (prepared.dropped.length > 0 ? `; ${autoRepairNote(prepared.dropped)}` : "")
             + (warnings.length > 0 ? `; advisory warnings: ${warnings.join("; ")}` : "")
@@ -3510,9 +4218,9 @@ async function main() {
           }
         }
         // 链级 ruleRef 按当前工作树（workingPlan，patch 合并后）解析；闭集仍按初始 plan
-        const warnings = ruleRefWarnings(result, plan, args.patch, undefined, { general: workingPlan, singles: [] })
+        const warnings = ruleRefWarnings(result, plan, args.patch, undefined, { general: workingPlan, singles: [] }, args.evolutionV3)
         const lint = lintPlan(prepared.revised, lintCtx, lintOpts)
-        const validation = validateWithSequence(prepared.revised, validCtx, args.sequenceFields, args.optionSequences)
+        const validation = validateWithSequence(prepared.revised, validCtx, args.sequenceFields, args.optionSequences, args.evolutionV3, args.evolutionV4)
         if (!validation.ok) {
           const issues = validation.issues.map((i) => `${i.path}: ${i.message}`)
           if (prepared.dropped.length > 0) {
@@ -3572,7 +4280,8 @@ async function main() {
           console.log(`[reflect] 弃牌自相残杀校验命中 ${burn.defIds.length} 个 defId（${burn.defIds.join(", ")}）→ 回注重试（独立预算 ${burnRetries}/${DISCARD_BURN_RETRY_BUDGET}）`)
           return { ok: false, issues: [], advisoryIssues: burn.issues, lintFindings: lint }
         }
-        const lintNote = lint.length > 0 ? `; static lint ${lint.length} findings: ${lint.slice(0, 4).map((f) => `${f.path} ${f.message}`).join("; ")}` : ""
+        const feedback = splitLintFindings(lint).blocking
+        const lintNote = feedback.length > 0 ? `; static lint ${feedback.length} findings: ${feedback.slice(0, 4).map((f) => `${f.path} ${f.message}`).join("; ")}` : ""
         const statsNote = `revisedPlan rules=${prepared.revised.rules?.length ?? 0}, phases=${prepared.revised.phases?.length ?? 0}, fallback=${prepared.revised.fallback?.policy}, verdicts=${result.ruleVerdicts?.length ?? 0}`
           + (prepared.dropped.length > 0 ? `; ${autoRepairNote(prepared.dropped)}` : "")
           + (warnings.length > 0 ? `; advisory warnings: ${warnings.join("; ")}` : "")
@@ -3580,7 +4289,7 @@ async function main() {
           + (burn.defIds.length > 0 ? `; discard-burn risk ${burn.defIds.join(", ")} (accepted, recorded as sampling.discardBurnRisk)` : "")
           + lintNote
         return { ok: true, issues: [], result: { result, revised: prepared.revised, warnings }, statsNote, lintFindings: lint }
-      }),
+      })),
       finalGate: args.patch
         ? async (candidate) => {
             if (workingPortfolio !== null) {
@@ -3588,7 +4297,13 @@ async function main() {
               const current = candidate.workingPortfolio ?? workingPortfolio
               const currentId = computePortfolioId({
                 generalId: current.general.planId,
-                singles: current.singles.map((s) => ({ label: s.label, opponentDeckCode: s.opponentDeckCode, planId: s.plan.planId })),
+                singles: current.singles.map((s) => ({
+                  label: s.label,
+                  opponentDeckCode: s.opponentDeckCode,
+                  planId: s.plan.planId,
+                  ...(s.mode !== undefined ? { mode: s.mode } : {}),
+                })),
+                ...(current.generalRoutes !== undefined ? { generalRoutes: current.generalRoutes } : {}),
               })
               if (currentId === initialPortfolioId) {
                 // route-audit 的 keep 分支：本次「无修订」是**审计授权的结论**，不是未完成
@@ -3605,6 +4320,7 @@ async function main() {
               const gd = await ensureGameData()
               const groupInputs: PortfolioReplayGroupInput[] = groups.map((g) => ({
                 label: g.label,
+                ...v3,
                 singleLabel: singleLabelByGroup.get(g.label),
                 corpus: corpora.get(g.label)!,
               }))
@@ -3637,7 +4353,11 @@ async function main() {
               const nextReplay = replayPortfolio(current, groupInputs, gd)
               const report = appendGateReport([
                 lastPatchNote ?? "(full draft; no patch-level verification)",
-                formatPortfolioPatchVerification({ opsCount: appliedPatchOps, assertions: [], base: baseReplay, next: nextReplay }),
+                // WP1：V3 下不回注 base→next 的静态回放核验（未实打候选行为的预测）。
+                // 该分支在 V3 不可达（--strength-gate 在参数面被拒），只兜住将来重开强度闸。
+                ...(args.evolutionV3 === true
+                  ? []
+                  : [formatPortfolioPatchVerification({ opsCount: appliedPatchOps, assertions: [], base: baseReplay, next: nextReplay })]),
               ].join("\n"), strength.lines)
               if (!strength.pass) return { passed: false, report }
               return { passed: true, report }
@@ -3688,7 +4408,11 @@ async function main() {
             const nextReplay = replayPlan(candidate.revised, corpus, gd)
             const report = appendGateReport([
               lastPatchNote ?? "(full draft; no patch-level verification)",
-              `Final verification: fallback rate ${(baseReplay.fallbackRate * 100).toFixed(1)}% → ${(nextReplay.fallbackRate * 100).toFixed(1)}% (static replay).`,
+              // WP1：V3 下不回注 base→next 的 fallback 率差值（静态回放 = 未实打候选行为的预测）。
+              // 该分支在 V3 不可达（--strength-gate 在参数面被拒），此处只兜住将来重开强度闸。
+              ...(args.evolutionV3 === true
+                ? []
+                : [`Final verification: fallback rate ${(baseReplay.fallbackRate * 100).toFixed(1)}% → ${(nextReplay.fallbackRate * 100).toFixed(1)}% (static replay).`]),
             ].join("\n"), strength.lines)
             if (!strength.pass) return { passed: false, report }
             return { passed: true, report }
@@ -3710,7 +4434,7 @@ async function main() {
 
     // patch 模式轮次耗尽（或有 patch/换轴后被 turn_cap 回退到旧 draft）：以当前合并结果兜底产出
     let finalResult = outcome.result
-    if (!strict && args.patch && outcome.status !== "final" && (appliedPatchOps > 0 || patchVerdicts.length > 0 || routeVerdicts.length > 0)) {
+    if (!args.v4Stage1Patch && !strict && args.patch && outcome.status !== "final" && (appliedPatchOps > 0 || patchVerdicts.length > 0 || routeVerdicts.length > 0)) {
       const synthesized: ReflectResult = {
         basePlanId: plan.planId,
         predictionPostmortem: postmortem ?? "(turn cap reached; no postmortem provided and no full rule review completed)",
@@ -3729,7 +4453,7 @@ async function main() {
           publishedPlan: plan,
           workingTreePlanId: workingPlan.planId,
         })
-        const validation = prepared ? validateWithSequence(prepared.revised, validCtx, args.sequenceFields, args.optionSequences) : { ok: false, issues: [] }
+        const validation = prepared ? validateWithSequence(prepared.revised, validCtx, args.sequenceFields, args.optionSequences, args.evolutionV3, args.evolutionV4) : { ok: false, issues: [] }
         if (prepared && validation.ok) {
           finalResult = { result: synthesized, revised: prepared.revised, warnings: [] }
           outcome.stats.error = undefined
@@ -3796,6 +4520,7 @@ async function main() {
             inputs = groups.map((g) => {
               const groupInput: PortfolioReplayGroupInput = {
                 label: g.label,
+                ...v3,
                 singleLabel: singleLabelByGroup.get(g.label),
                 corpus: corpora.get(g.label)!,
               }
@@ -3827,6 +4552,40 @@ async function main() {
         }
       } catch (e) {
         console.log(finalOpeningReplayDegradedLine(`语料装载失败：${e instanceof Error ? e.message : String(e)}`))
+      }
+    }
+
+    // ── WP3 mutation 面的自述旁档（`--population-mutation-note`；V3-only）──────────────
+    // 落盘条件 = **三个都成立**：① 本 run 以 `final` 收尾（salvage / failed 不写——旁档是
+    // 「这次变异被采纳」的自述凭据，写给未采纳的树等于替演员撒谎）；② 落盘闸判定产物可用
+    // （`afterWrite` 只在 `quality.admissible` 时被调用）；③ 被采纳 final 的自述已过采纳闸。
+    // 与正式产物**同点收尾**：两处 landing 的 `afterWrite` 是成功路径的最后一步（portfolio
+    // 那处还要推进 manifest），所以「有旁档 ⇔ 有可用产物」不会脱钩。
+    // 写失败（wx 命中已存在 / 权限 / 磁盘）不改判产物本身，但必须让本进程以非零退出：
+    // 少一份旁档的 mutation 对下游（演员读三键）等于没产物，静默成功只会推迟失败。
+    let populationNoteWriteFailed = false
+    const writePopulationNoteForLanded = async (landedPlan: GamePlanV1): Promise<void> => {
+      if (args.populationMutationNote === undefined) return
+      if (outcome.stats.terminatedBy !== "final") return
+      if (acceptedPopulationNote === null) {
+        // 采纳闸本该拦住「final 无自述」；真走到这里说明闸被绕过 —— 宁可报错也不写半份旁档
+        populationNoteWriteFailed = true
+        console.error("[population-mutation-note] final 已采纳但自述缺失（内部不一致）：拒绝写 mutation 旁档")
+        return
+      }
+      try {
+        await writePopulationMutationNote({
+          notePath: args.populationMutationNote,
+          summary: acceptedPopulationNote.summary,
+          mutationSummary: acceptedPopulationNote.mutationSummary,
+          plan: landedPlan,
+        })
+        console.log(`[population-mutation-note] 已写 ${args.populationMutationNote}（wx；summary ${acceptedPopulationNote.summary.length} 字符 / mutationSummary ${acceptedPopulationNote.mutationSummary.length} 字符）`)
+      } catch (e) {
+        populationNoteWriteFailed = true
+        const message = e instanceof Error ? e.message : String(e)
+        console.error(`[population-mutation-note] 旁档落盘失败：${message}`)
+        console.error(`  目标：${args.populationMutationNote}（wx 落盘，已存在即失败；本 run 的正式产物仍在 ${args.out}）`)
       }
     }
 
@@ -3874,8 +4633,17 @@ async function main() {
             ...finalResult!.result,
             ...atomicPatchSetSidecarKeys(),
             ...(auditRecord !== null && auditRecord !== undefined ? { routeAudit: auditRecord } : {}),
+            ...(metricReportEvidence !== null ? { metricReport: metricReportEvidence.sidecarMeta } : {}),
           }
           await writeFile(join(args.out, "reflect.reflection.json"), `${JSON.stringify(reflectionOut, null, 2)}\n`, "utf-8")
+          // WP3：mutation 自述旁档与正式产物同点收尾（general 层 = 被采纳的 General 树）
+          const landedGeneral = landedWorkingPortfolio?.general ?? finalResult?.workingPortfolio?.general
+          if (landedGeneral === undefined) {
+            populationNoteWriteFailed = true
+            console.error("[population-mutation-note] portfolio 的 general 层不可用：拒绝写 mutation 旁档")
+          } else {
+            await writePopulationNoteForLanded(landedGeneral)
+          }
         },
       })
       if (!landing.planWritten) {
@@ -3883,6 +4651,11 @@ async function main() {
         console.error(`未落盘 ${args.out}/plans（失败即不落盘；planWritten=false 已记入 ${args.out}/reflect.harness.json，sidecar 作为诊断证据保留）`)
         reportLandingCleanup(landing)
         process.exitCode = landing.exitCode
+        return
+      }
+      if (populationNoteWriteFailed) {
+        console.error("reflect：计划已落盘，但 mutation 自述旁档未能写出 —— 本 run 不构成可采纳的 mutation 产物（非零退出）")
+        process.exitCode = 1
         return
       }
       const landed = landedWorkingPortfolio!
@@ -3928,8 +4701,11 @@ async function main() {
           // P1-7：原子提交的 `patchSetId` / `patchSets`（含整包绑定）；无 ⇒ 不写键。
           ...atomicPatchSetSidecarKeys(),
           ...(routeAuditState?.audit !== null && routeAuditState?.audit !== undefined ? { routeAudit: routeAuditState.audit } : {}),
+          ...(metricReportEvidence !== null ? { metricReport: metricReportEvidence.sidecarMeta } : {}),
         }
         await writeFile(`${args.out}.reflection.json`, `${JSON.stringify(reflectionOut, null, 2)}\n`, "utf-8")
+        // WP3：mutation 自述旁档与正式产物同点收尾（单树 = 落盘的最终树）
+        await writePopulationNoteForLanded(finalResult!.revised)
       },
     })
     if (!landing.planWritten) {
@@ -3937,6 +4713,11 @@ async function main() {
       console.error(`未落盘 ${args.out}（失败即不落盘；planWritten=false 已记入 ${args.out}.harness.json，sidecar 作为诊断证据保留）`)
       reportLandingCleanup(landing)
       process.exitCode = landing.exitCode
+      return
+    }
+    if (populationNoteWriteFailed) {
+      console.error("reflect：计划已落盘，但 mutation 自述旁档未能写出 —— 本 run 不构成可采纳的 mutation 产物（非零退出）")
+      process.exitCode = 1
       return
     }
     const revised = landing.plan!
@@ -3952,7 +4733,14 @@ async function main() {
 
   // 一次 LLM 反思 + 至多一次携校验错误的修复重试（与 author 同策略）
   // prompt 落盘：泄漏审计可机检（S-M1 验收：engine-only 全程无 oracle 字样进入 prompt）
-  const oneShotSystem = oneShotSystemPrompt(promptVariantMode(args.evidence), args.compressionPrompt, args.sequenceFields, args.decisionClauses, args.optionSequences)
+  const rawOneShotSystem = oneShotSystemPrompt(promptVariantMode(args.evidence), args.compressionPrompt, args.sequenceFields, args.decisionClauses, args.optionSequences, args.evolutionV3, args.evolutionV4 === true)
+  const oneShotAllIndependent = portfolio !== null && portfolio.singles.length > 0 && portfolio.singles.every((s) => s.mode === "independent")
+  const oneShotSystem = args.v3PromptFix || args.v3DefaultOpener || oneShotAllIndependent
+    ? applyV3PromptFixes(rawOneShotSystem, {
+        defaultOpener: args.v3DefaultOpener === true,
+        independentSingle: oneShotAllIndependent,
+      })
+    : rawOneShotSystem
   const oneShotPromptOut = portfolio !== null ? join(args.out, "reflect.prompt.txt") : `${args.out}.prompt.txt`
   await mkdir(portfolio !== null ? args.out : dirname(args.out), { recursive: true })
   await writeFile(oneShotPromptOut, `# SYSTEM\n\n${oneShotSystem}\n\n# USER（首轮）\n\n${user}\n`, "utf-8")
@@ -3961,8 +4749,8 @@ async function main() {
   let lastIssues: string[] = []
   const oneShotDeclaredRefs = portfolio !== null
     ? new Set<string>([
-        ...collectRuleKeys(portfolio.general, { kind: "general" }),
-        ...portfolio.singles.flatMap((s) => [...collectRuleKeys(s.plan, { kind: "single", label: s.label })]),
+        ...collectRuleKeys(portfolio.general, { kind: "general" }, v3),
+        ...portfolio.singles.flatMap((s) => [...collectRuleKeys(s.plan, { kind: "single", label: s.label }, v3)]),
       ])
     : collectRuleKeys(plan)
   const oneShotCoverageInputOf = (candidate: ReflectResult) => ({
@@ -4018,7 +4806,7 @@ async function main() {
       for (const d of prepared.dropped) console.log(`  - ${d}`)
     }
 
-    const validation = validateWithSequence(prepared.revised, validCtx, args.sequenceFields, args.optionSequences)
+    const validation = validateWithSequence(prepared.revised, validCtx, args.sequenceFields, args.optionSequences, args.evolutionV3, args.evolutionV4)
     if (validation.ok) {
       const coverageIssues = ruleVerdictCoverageIssues(result.ruleVerdicts, oneShotCoverageInputOf(result))
       if (coverageIssues.length > 0) {
@@ -4081,7 +4869,13 @@ async function main() {
     // one-shot portfolio 模式：LLM 的 revisedPlan = 新 general 层，singles 保留原样；产物目录式
     const working: WorkingPortfolio = {
       general: revised,
-      singles: portfolio.singles.map((s) => ({ label: s.label, opponentDeckCode: s.opponentDeckCode, plan: s.plan })),
+      singles: portfolio.singles.map((s) => ({
+        label: s.label,
+        opponentDeckCode: s.opponentDeckCode,
+        plan: s.plan,
+        ...(s.mode !== undefined ? { mode: s.mode } : {}),
+      })),
+      ...(portfolio.generalRoutes !== undefined ? { generalRoutes: portfolio.generalRoutes } : {}),
     }
     const tag = portfolioTag!
     // ③ 弃牌自相残杀留痕（落盘前检查点，逐层）：命中层写 `sampling.discardBurnRisk` + 警告行
@@ -4093,7 +4887,10 @@ async function main() {
       afterWrite: async (written) => {
         // manifest 按落盘后的树写出（lineage 与文件内容同源；one-shot 不标 salvage，二者本应一致）
         await writePortfolioManifest({ outDir: args.out, tag, working: workingFromLanded({ working: landedWorking, outDir: args.out, tag, written }) })
-        await writeFile(join(args.out, "reflect.reflection.json"), `${JSON.stringify(result, null, 2)}\n`, "utf-8")
+        const reflectionOut = metricReportEvidence !== null
+          ? { ...result, metricReport: metricReportEvidence.sidecarMeta }
+          : result
+        await writeFile(join(args.out, "reflect.reflection.json"), `${JSON.stringify(reflectionOut, null, 2)}\n`, "utf-8")
       },
     })
     if (!landing.planWritten) {
@@ -4114,7 +4911,10 @@ async function main() {
     products: [{ path: args.out, plan: landedRevised }],
     salvage: false,
     afterWrite: async () => {
-      await writeFile(`${args.out}.reflection.json`, `${JSON.stringify(result, null, 2)}\n`, "utf-8")
+      const reflectionOut = metricReportEvidence !== null
+        ? { ...result, metricReport: metricReportEvidence.sidecarMeta }
+        : result
+      await writeFile(`${args.out}.reflection.json`, `${JSON.stringify(reflectionOut, null, 2)}\n`, "utf-8")
     },
   })
   if (!single.planWritten) {

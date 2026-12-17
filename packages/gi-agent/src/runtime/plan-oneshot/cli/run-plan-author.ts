@@ -58,7 +58,12 @@
  * 不加前缀）——锚点模式此前缀语义未定义，不要在该模式下比较。
  */
 
+import { reserveV3Output } from "../v3-output.js"
+// 只取**零 import** 的预算缺省：作者 CLI 的冷启动不能经由 v3-config 提前拉进
+// `@gi-tcg/core`（源码模式下会把 esbuild `__name` 助手的初始化顺序打坏）。
+import { V3_AUTHOR_TURNS_DEFAULT, V3_AUTHOR_TURNS_MIN } from "../evolution/v3-budget-defaults.js"
 import { appendFile, writeFile, mkdir, readFile } from "node:fs/promises"
+import { existsSync } from "node:fs"
 import { dirname } from "node:path"
 import { DEFAULT_ASSETS_MANAGER, type AssetsManager } from "@gi-tcg/assets-manager"
 import getData from "@gi-tcg/data"
@@ -66,10 +71,13 @@ import type { GameData, Version } from "@gi-tcg/core"
 import { CURRENT_VERSION } from "@gi-tcg/core"
 import { createDeckContext } from "@gi-tcg/llm-deck-analyzer"
 import { chatCompletion, extractJson, loadDotEnvFallback, resolveMaxTokensDetail, parsePositiveIntFlag, parseFiniteNumberFlag, type MaxTokensSource } from "./llm.js"
-import { ANCHOR_SYSTEM_PROMPT, authorSystemPrompt, authorSystemPromptFor, buildCandidateReviewSystemPrompt, formatPromptSidecar, parseCompressionPromptMode, parseDecisionClauses, parseOptionSequencesMode, parseSequenceFieldsMode, parseStrategyForm, type CompressionPromptMode, type DecisionClause, type OptionSequencesMode, type SequenceFieldsMode, type StrategyFormMode } from "./plan-prompts.js"
+import { portfolioCrossLayerIssues } from "../rule-chain.js"
+import { ANCHOR_SYSTEM_PROMPT, applyV3PromptFixes, applyV4AuthorOverlay, authorSystemPrompt, authorSystemPromptFor, buildCandidateReviewSystemPrompt, formatPromptSidecar, parseCompressionPromptMode, parseDecisionClauses, parseOptionSequencesMode, parseSequenceFieldsMode, parseStrategyForm, type CompressionPromptMode, type DecisionClause, type OptionSequencesMode, type SequenceFieldsMode, type StrategyFormMode } from "./plan-prompts.js"
 import { runAgentLoop } from "./agent-loop.js"
+import type { AgentLoopTurnPosition } from "./agent-loop.js"
 import { failAuthorWithoutArtifact, landAgenticPlan, markDiscardBurnRiskPlan, discardBurnRiskWarningLine, writeHarnessSidecars } from "./plan-landing.js"
 import { createModuleResolver, oneLine } from "./modules.js"
+import { v3DeniedModuleKinds } from "./v3-evidence-input.js"
 import { assessArtifactQuality, type ArtifactQualityAssessment, type ArtifactQualityTermination } from "./artifact-quality.js"
 import { renderDeckDetail, skillIdsByCore } from "./deck-detail.js"
 import { runCandidateSession } from "./candidate-session.js"
@@ -80,6 +88,9 @@ import { cardCountMapOf } from "../fields.js"
 import { buildSkillOwnerIndex, type CardVocabulary, type SkillOwnerIndex } from "../action-ref-provenance.js"
 import { validateGamePlan, computePlanId, autoRepairPlan, normalizePlanNumericFields, autoRepairCounts, autoRepairNote } from "../validate.js"
 import { applyFirstGenerationLineage } from "../plan-lineage.js"
+import { v4StageGateIssues } from "../v4-stage-gate.js"
+export { v4StageGateIssues } from "../v4-stage-gate.js"
+import { v4OptInEnabled, v4OptInIssue } from "./plan-v4-flags.js"
 import type { PlanValidationOptions } from "../validate.js"
 import type { PlanValidationContext } from "../validate.js"
 import { lintPlan, lintIssueLines, shouldFeedBackLint, checkDiscardBurn, shouldFeedBackDiscardBurn, DISCARD_BURN_RETRY_BUDGET, type DiscardBurnCheck, type PlanLintContext, type PlanLintFinding, type PlanLintOptions } from "../fields-lint.js"
@@ -91,15 +102,60 @@ import { RepositoryAuthorAssets } from "../repository-author-assets.js"
 import { buildAlternatesSidecar } from "../plan-graft.js"
 import { candidateMechanismDiffOf, PLAN_MECHANISM_AXES, isPlanMechanismAxis, type CandidateMechanismDiff } from "../plan-diff.js"
 import { applyPromptPrefix, readPromptPrefix } from "./prompt-prefix.js"
+import {
+  buildPopulationAuthorNote,
+  formatPopulationExcludeSection,
+  formatPopulationThoughtSummarySection,
+  formatPopulationThForwardSection,
+  parsePopulationExclude,
+  parsePopulationThForward,
+  populationThoughtSummaryIssues,
+} from "./population-author-note.js"
 import { deriveMeshSkeleton, type MeshSkeletonInput, type MeshSkeletonOutput } from "../mesh-skeleton.js"
 import { countMeshSkeleton, formatMeshSkeletonSection } from "./mesh-skeleton-section.js"
 import { anchorWithComboLines, buildScriptSkeleton, countScriptSkeletonAssembly } from "./script-skeleton-section.js"
 import { deriveScriptSkeletons } from "../script-skeleton.js"
 import { compileComboLines } from "../script-compile.js"
 import { loadCharacterSkillProfiles } from "../../../knowledge/character-skill-profiles.js"
-import { buildRouteCompareFollowUp, buildRouteCompareRecord, buildRouteCompareStage, isV2RouteCompareStageEnabled, routeCompareAdmission, validateRouteCompareCommand, type RouteCompareStage, type RouteCompareSubmission } from "./v2-route-compare.js"
+import { ROUTE_COMPARE_V3_CONTRACT, ROUTE_R1_START_DICE, buildRouteCompareFollowUp, buildRouteCompareRecord, buildRouteCompareStage, buildRouteCompareV3FollowUp, buildRouteCompareV3Record, buildRouteCompareV3Stage, isV2RouteCompareStageEnabled, isV3RouteCompareStageEnabled, routeCompareAdmission, validateRouteCompareCommand, validateRouteCompareV3Command, type RouteCompareAnyStage, type RouteCompareSubmission, type RouteCompareV3Submission } from "./v2-route-compare.js"
+import {
+  V3_SANDBOX_COR_MAX,
+  assertV3SandboxGate,
+  createV3SandboxCorrection,
+  v3SandboxCorrectionEnabled,
+  v3SandboxSystemSection,
+  v4SandboxScenarioSection,
+} from "./v3-sandbox-correction.js"
 
-interface AuthorArgs {
+export interface AuthorArgs {
+  evolutionV3?: boolean
+  /**
+   * `--evolution-v4`（V4 独立 opt-in；**必须同时给 `--evolution-v3`**）。
+   *
+   * 只做两件阶段三的事，缺省（undefined/false）⇒ 旧臂逐字节不变：
+   * ① **提示词**：系统提示词叠加 V4 条款（`phaseClass` 三类阶段词表 + 四条结构要求，并反转
+   *    V3 的「意图不得复刻阶段切换」那句），见 `plan-prompts.ts` 的 `applyV4AuthorOverlay`；
+   * ② **结构校验**：接收边界（one-shot / harness / candidates 三条路径）在 `validateGamePlan`
+   *    通过后，再跑独立的 `v4-stage-gate`（Opening/Convert/Close 覆盖 + 跨阶段出边 +
+   *    拒绝仅 `round == 1`），issue 走**同一条 `--repair` 回注通道**。
+   *
+   * 不碰 `validate.ts`（通用字段校验由另一条工作线扩展），也不改 `plan-player-io.ts` /
+   * `batch-runner.ts` / postfreeze：本旗标只影响起草期的提示词与接收校验。
+   */
+  evolutionV4?: boolean
+  /**
+   * `--v3-sandbox`（生产 Tool 臂专用，**必须同时给 `--evolution-v3`**）：
+   * 在 harness 的修错回合里开放确定性规则沙盒（`dry_run_opening` / `simulate_line`）。
+   * 缺省 undefined ⇒ 与改动前逐字节相同（协议无 sandbox 命令、提示词无本段、harness 无
+   * sandbox 键）；Mental 臂因此拿不到任何沙盒读数。
+   */
+  v3Sandbox?: boolean
+  /** 臂 B/C/D opt-in：定向修复 V3 系统提示词自相矛盾条款 */
+  v3PromptFix?: boolean
+  /** 臂 C opt-in：允许 Single 层 `opening.chooseActive` 无 `when` 默认首发覆盖 */
+  v3DefaultOpener?: boolean
+  /** 臂 D opt-in：Single 层作为独立自包含 `GamePlanV2`（不继承 General、禁用 `insertBefore`） */
+  v3IndependentSingle?: boolean
   deck: string
   opponent: { kind: "mirror" } | { kind: "known_deck"; deckCode: string } | { kind: "unknown_deck" }
   /**
@@ -223,6 +279,25 @@ interface AuthorArgs {
    * - 无任何条款复现 bundle 的行为修复；bundle `on` 在 d1 稳健受害（−18.8/−18.7/−28.1pp）。
    */
   decisionClauses: DecisionClause[]
+  /**
+   * WP3 种群起草（**三个旗标都 V3-only**：缺 `--evolution-v3` 启动报错；缺省 ⇒ 提示词、
+   * 校验、落盘与改动前逐字节一致）。
+   *
+   * - `--population-exclude <file>`：机制排除表路径（`V3PopulationExcludeV1`，纯结构字符串）。
+   *   只是**提示词**输入：本代个体必须换一条结构轴，不参与任何读数。
+   * - `--population-author-note <path>`：TH 旁档目标路径。给了它 ⇒ 最终稿必须自带顶层
+   *   `thoughtSummary`（200–300 计量词、非 CoT、无 V/H），校验通过后**只**为被采纳的 final
+   *   落这份旁档；draft 里的 TH 一律忽略。
+   * - `--population-th-forward <file>`：把**已采纳**的 TH 原样带过来（refresh 的 Single 起草）。
+   *   给了它 ⇒ 不向模型要 General TH（提示词明说不许重写），TH 文本只来自这份文件。
+   */
+  populationExcludeFile?: string
+  /** `main()` 读入并校验后的机制排除表（空数组 = 初代无排除，仍然照常回注结构差异段） */
+  populationExclude?: string[]
+  populationAuthorNote?: string
+  populationThForwardFile?: string
+  /** `main()` 读入并校验后的 TH 正文（只有 `--population-th-forward` 路径有值） */
+  populationThForward?: string
 }
 
 /**
@@ -247,12 +322,31 @@ const KNOWN_AUTHOR_FLAGS: ReadonlySet<string> = new Set([
   "--stream", "--no-thinking", "--turns", "--module-budget", "--per-turn-modules",
   "--game-version", "--prompt-prefix", "--compression-prompt", "--sequence-fields",
   "--strategy-form", "--decision-discipline", "--deck-detail-markers", "--option-sequences",
-  "--candidate-differentiation",
+  "--candidate-differentiation", "--evolution-v3",
+  // V4 独立 opt-in（阶段三：全周期状态机提示词 + 结构闸；必须同时给 --evolution-v3）
+  "--evolution-v4",
+  // WP4 修错回合沙盒（V3-only、布尔；缺省不出现 ⇒ 协议/提示词/产物逐字节不变）
+  "--v3-sandbox",
+  // V3 策略改进消融实验旗标（V3-only、布尔；缺省不出现 ⇒ 提示词/校验/产物逐字节不变）
+  "--v3-prompt-fix", "--v3-default-opener", "--v3-independent-single",
+  // WP3 种群起草（V3-only；缺省不出现 ⇒ 提示词/校验/落盘逐字节不变）
+  "--population-exclude", "--population-author-note", "--population-th-forward",
 ])
 /** 不接值的布尔旗标（其余已知旗标都吃一个值——值可合法地以 `--` 开头，如 `--prompt-prefix "--x"`） */
 const AUTHOR_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
-  "--mirror", "--unknown", "--anchor", "--no-thinking", "--stream",
+  "--mirror", "--unknown", "--anchor", "--no-thinking", "--stream", "--evolution-v3", "--evolution-v4", "--v3-sandbox", "--v3-prompt-fix", "--v3-default-opener", "--v3-independent-single",
 ])
+
+/**
+ * 路径类旗标的值：给出就必须是**非空路径**（空串/纯空白 ⇒ 启动报错，不静默当缺省）。
+ * 只做形态检查，不碰文件系统（读文件在 `main()`，那里才有 async IO 与明确错误面）。
+ */
+function readOptionalPathFlag(value: string | undefined, flag: string): string | undefined {
+  if (value === undefined) return undefined
+  const trimmed = value.trim()
+  if (trimmed.length === 0) throw new Error(`${flag} 需要非空的文件路径`)
+  return trimmed
+}
 
 /**
  * 纯函数：解析 plan:author 的 argv（默认取 `process.argv`）。
@@ -275,14 +369,31 @@ export function parseArgs(argv: readonly string[] = process.argv.slice(2)): Auth
   const deck = get("deck")
   const out = get("out")
   if (!deck || !out) {
-    throw new Error("usage: plan:author -- --deck <code> (--opponent-deck <code> | --mirror | --unknown | --opponent-set <file>) [--general-plan <general.json> (Single only, excludes --opponent-set)] --out <plan.json> [--anchor] [--candidates 3] [--candidate-differentiation on|off] [--author <name>] [--repair N] [--temperature 0.2] [--seed N] [--model <name>] [--max-tokens 65536] [--thinking-effort <level>] [--stream] [--turns 1] [--module-budget 12] [--per-turn-modules 4] [--game-version v6.6.0] [--no-thinking] [--prompt-prefix <text>] [--compression-prompt on|off] [--sequence-fields on|off] [--strategy-form v1|v2] [--decision-discipline off|on|<clause,clause> (experimental; off by default)] [--option-sequences on|off (default off; only affects --strategy-form v2)] [--deck-detail-markers on|off]")
+    throw new Error("usage: plan:author -- --deck <code> (--opponent-deck <code> | --mirror | --unknown | --opponent-set <file>) [--general-plan <general.json> (Single only, excludes --opponent-set)] --out <plan.json> [--anchor] [--candidates 3] [--candidate-differentiation on|off] [--author <name>] [--repair N] [--temperature 0.2] [--seed N] [--model <name>] [--max-tokens 65536] [--thinking-effort <level>] [--stream] [--turns 1] [--module-budget 12] [--per-turn-modules 4] [--game-version v6.6.0] [--no-thinking] [--prompt-prefix <text>] [--compression-prompt on|off] [--sequence-fields on|off] [--strategy-form v1|v2] [--decision-discipline off|on|<clause,clause> (experimental; off by default)] [--option-sequences on|off (default off; only affects --strategy-form v2)] [--deck-detail-markers on|off] [--evolution-v3] [--evolution-v4 (requires --evolution-v3; full-cycle stage prompt + stage gate)] [--population-exclude <file>] [--population-author-note <path>] [--population-th-forward <file>] (the three --population-* flags are V3-only)")
   }
   // --compression-prompt（压缩提示词 A/B，2026-09-13）：缺省 on；非法值启动报错（不静默兜底）
   const compressionPrompt = parseCompressionPromptMode(get("compression-prompt"))
   // --sequence-fields（序列设施 A/B，2026-09-14）：缺省 on；非法值启动报错（不静默兜底）
   const sequenceFields = parseSequenceFieldsMode(get("sequence-fields"))
   // --strategy-form（起草形态 V1/V2，P2）：缺省 v1；非法值启动报错（不静默兜底）
-  const strategyForm = parseStrategyForm(get("strategy-form"))
+  const evolutionV3 = args.includes("--evolution-v3")
+  // --v3-sandbox（WP4）：生产 Tool 臂的修错回合沙盒。只在 --evolution-v3 下成立——
+  // 没有 Mental 对照臂时静默降级会让四臂对照的归因作废，所以启动即拒（不静默忽略）。
+  const v3Sandbox = args.includes("--v3-sandbox")
+  assertV3SandboxGate({ v3Sandbox, evolutionV3 })
+  const v3PromptFix = args.includes("--v3-prompt-fix")
+  const v3DefaultOpener = args.includes("--v3-default-opener")
+  const v3IndependentSingle = args.includes("--v3-independent-single")
+  if ((v3PromptFix || v3DefaultOpener || v3IndependentSingle) && !evolutionV3) {
+    throw new Error("--v3-prompt-fix / --v3-default-opener / --v3-independent-single require --evolution-v3")
+  }
+  // --evolution-v4（V4 独立 opt-in；阶段三）：V4 是 **V3 之上的增量**（V4 条款的锚点住在
+  // V3 的产物里、结构闸判的是 V3 的 GamePlanV2 意图图），所以缺 V3 时启动即拒——不能让
+  // "V4 臂"悄悄跑成 V3 臂，也不能让 V4 闸套在 V1 计划上。
+  const evolutionV4 = v4OptInEnabled(args)
+  const evolutionV4Issue = v4OptInIssue(args, "author")
+  if (evolutionV4Issue !== null) throw new Error(evolutionV4Issue)
+  const strategyForm = parseStrategyForm(get("strategy-form") ?? (evolutionV3 ? "v2" : undefined))
   // --deck-detail-markers（牌表结构化标记）：缺省 on；非法值启动报错（不静默兜底）
   const deckDetailMarkersRaw = get("deck-detail-markers")
   if (deckDetailMarkersRaw !== undefined && deckDetailMarkersRaw !== "on" && deckDetailMarkersRaw !== "off") {
@@ -294,8 +405,31 @@ export function parseArgs(argv: readonly string[] = process.argv.slice(2)): Auth
   // --option-sequences（intent script 宏动作序列 A/B，方案 B P1）：**缺省 off**（今日形态逐字节
   // 不变）；非法值启动报错（不静默兜底）。只在 `--strategy-form v2` 下才改变提示词（嵌套门控）。
   const optionSequences = parseOptionSequencesMode(get("option-sequences"))
+  if (evolutionV3 && (strategyForm !== "v2" || optionSequences !== "off" || sequenceFields !== "on")) {
+    throw new Error("--evolution-v3 requires V2, --sequence-fields on and --option-sequences off")
+  }
   // --prompt-prefix（临时趣味注入通道）：拼到计划起草提示词最开头；缺省/空串 = 不注入
   const promptPrefix = readPromptPrefix(args)
+  if (evolutionV3 && (args.includes("--anchor") || promptPrefix !== undefined || decisionClauses.length > 0)) {
+    throw new Error("--evolution-v3 excludes legacy anchor, free prompt prefixes and decision-discipline variants")
+  }
+  // ── WP3 种群起草（三个旗标都 V3-only；缺省 ⇒ 后面一切分支都不进）──────────────────
+  //
+  // 为什么强制 V3：机制排除表 / TH 旁档 / TH 继承都是**种群**概念，只对
+  // `--evolution-v3`（GamePlanV2 + 三轮协议）成立。让旧臂带上它们会造出"看起来是种群、
+  // 实际没跑种群协议"的产物——宁可在 argv 层直接拒。
+  const populationExcludeFile = readOptionalPathFlag(get("population-exclude"), "--population-exclude")
+  const populationAuthorNote = readOptionalPathFlag(get("population-author-note"), "--population-author-note")
+  const populationThForwardFile = readOptionalPathFlag(get("population-th-forward"), "--population-th-forward")
+  const populationFlagsPresent = populationExcludeFile !== undefined
+    || populationAuthorNote !== undefined
+    || populationThForwardFile !== undefined
+  if (populationFlagsPresent && !evolutionV3) {
+    throw new Error(
+      "--population-exclude / --population-author-note / --population-th-forward 都是 --evolution-v3 专用旗标："
+        + "种群起草只在 V3（GamePlanV2 + 三轮协议）成立，旧臂请去掉这些旗标",
+    )
+  }
   // r0 多候选起草：2..4 的整数；v1 仅 one-shot（harness 组合为扩展点）
   const candidateDifferentiationRaw = get("candidate-differentiation")
   if (candidateDifferentiationRaw !== undefined && candidateDifferentiationRaw !== "on" && candidateDifferentiationRaw !== "off") {
@@ -315,7 +449,15 @@ export function parseArgs(argv: readonly string[] = process.argv.slice(2)): Auth
   //  · 正整数 ⇒ `parsePositiveIntFlag`；  · 有限数 ⇒ `parseFiniteNumberFlag`；
   //  · 共享助手不含的额外腿（≥0 整数 / ≥0 有限数 / 整数）就地断言，文案自述其约束。
   // 此前 `Number(get(...))` 无校验：`--turns abc` → NaN ⇒ `NaN > 1` 为假 ⇒ **静默退回 one-shot**。
-  const turns = parsePositiveIntFlag("--turns", get("turns"), 1)
+  // `--evolution-v3` 的缺省轮次是 9（不是 3）：三轮只够"声明→草稿→定稿"各一次，任何一次
+  // 被拒就没有纠正余地；官方 Flash 实战在默认 3 轮下交不出合格草稿。下限仍是 3。
+  const turns = parsePositiveIntFlag("--turns", get("turns"), evolutionV3 ? V3_AUTHOR_TURNS_DEFAULT : 1)
+  if (evolutionV3 && turns < V3_AUTHOR_TURNS_MIN) throw new Error(`--evolution-v3 requires --turns >= ${V3_AUTHOR_TURNS_MIN} for route_compare`)
+  // 修错回合只在 harness 循环里存在：one-shot 没有"可以花掉一次工具调用的下一轮"，
+  // 配了也只是静默无效果，所以启动即拒（与 --evolution-v3 的 turns 闸同口径）。
+  if (v3Sandbox && turns < 2) {
+    throw new Error("--v3-sandbox requires the harness loop (--turns > 1): a one-shot run has no correction turn to spend a sandbox call on")
+  }
   const repairRaw = get("repair")
   const repair = parseFiniteNumberFlag("--repair", repairRaw, 2)
   if (repairRaw !== undefined && (!Number.isInteger(repair) || repair < 0)) {
@@ -359,10 +501,34 @@ export function parseArgs(argv: readonly string[] = process.argv.slice(2)): Auth
   if (generalPlanFile !== undefined && !args.includes("--opponent-deck")) {
     throw new Error("--general-plan 仅用于 Single 起草，必须同时指定 --opponent-deck")
   }
+  if (v3IndependentSingle && generalPlanFile !== undefined) {
+    throw new Error("--v3-independent-single 与 --general-plan 互斥：independent Single 不继承 General")
+  }
+  if (v3IndependentSingle && !args.includes("--opponent-deck")) {
+    throw new Error("--v3-independent-single 仅用于 Single 起草，必须指定 --opponent-deck")
+  }
+  // 种群旗标的模式归属（**按语义**而不是按方便）：
+  // - `--population-exclude` 是"本代个体换一条结构轴"，只对 General 起草成立——Single 是
+  //   对手特化，不该被种群排除表约束；带进 Single 只会让提示词自相矛盾；
+  // - `--population-th-forward` 是"已有被采纳的 General TH 原样带过来"，只对 Single 起草成立
+  //   （General 起草要么自己给 TH，要么走 mutate 的 reflect 面）；
+  // - `--population-author-note` 两条都成立：Single 侧就是"per-Single 显式说明"那条通道。
+  if (populationExcludeFile !== undefined && generalPlanFile !== undefined) {
+    throw new Error("--population-exclude 只用于 General 起草：Single 是对手特化，不受种群机制排除表约束")
+  }
+  if (populationThForwardFile !== undefined && generalPlanFile === undefined) {
+    throw new Error("--population-th-forward 只用于 Single 起草（--general-plan）：带过来的 General TH 是 Single 的既有输入")
+  }
   // 输出上限的取值与出处（CG-L5-06，2026-10-23；`resolveMaxTokens` 的薄封装同判据）：
   // 两者都写进 sampling（`maxTokens` / `maxTokensSource`），产物自证"这份计划在多大
   // 上限下写的、上限从哪条通道来"。解析只做一次，两个 return 分支共用。
   const maxTokensDetail = resolveMaxTokensDetail(get("max-tokens"), get("model"), DEFAULT_AUTHOR_MAX_TOKENS)
+  // 种群旗标（只在场时出现；缺省对象为空 ⇒ return 形状与改动前逐字节一致）
+  const populationArgs = {
+    ...(populationExcludeFile !== undefined ? { populationExcludeFile } : {}),
+    ...(populationAuthorNote !== undefined ? { populationAuthorNote } : {}),
+    ...(populationThForwardFile !== undefined ? { populationThForwardFile } : {}),
+  }
   if (opponentSetFile !== undefined) {
     // G2：General 起草模式与单对手参数互斥；MVP 不支持 --anchor 跨对手锚点
     if (args.includes("--opponent-deck") || args.includes("--mirror") || args.includes("--unknown")) {
@@ -372,6 +538,12 @@ export function parseArgs(argv: readonly string[] = process.argv.slice(2)): Auth
       throw new Error("--anchor 与 --opponent-set 同用暂不支持：锚点阶段（赛前策略分析）面向单一对手，跨对手版留待后续版本。请去掉 --anchor 或改用单对手模式。")
     }
     return {
+      ...(evolutionV3 ? { evolutionV3 } : {}),
+      ...(evolutionV4 ? { evolutionV4 } : {}),
+      ...(v3Sandbox ? { v3Sandbox } : {}),
+      ...(v3PromptFix ? { v3PromptFix } : {}),
+      ...(v3DefaultOpener ? { v3DefaultOpener } : {}),
+      ...(v3IndependentSingle ? { v3IndependentSingle } : {}),
       deck,
       opponent: { kind: "unknown_deck" }, // D3：General 计划声明 unknown_deck（prepareCandidate 强制覆盖）
       opponentSetFile,
@@ -400,6 +572,7 @@ export function parseArgs(argv: readonly string[] = process.argv.slice(2)): Auth
       decisionClauses,
       optionSequences,
       deckDetailMarkers,
+      ...populationArgs,
     }
   }
   let opponent: AuthorArgs["opponent"]
@@ -413,6 +586,12 @@ export function parseArgs(argv: readonly string[] = process.argv.slice(2)): Auth
     opponent = { kind: "known_deck", deckCode: oppCode }
   }
   return {
+    ...(evolutionV3 ? { evolutionV3 } : {}),
+    ...(evolutionV4 ? { evolutionV4 } : {}),
+    ...(v3Sandbox ? { v3Sandbox } : {}),
+    ...(v3PromptFix ? { v3PromptFix } : {}),
+    ...(v3DefaultOpener ? { v3DefaultOpener } : {}),
+    ...(v3IndependentSingle ? { v3IndependentSingle } : {}),
     deck,
     opponent,
     ...(generalPlanFile !== undefined ? { generalPlanFile } : {}),
@@ -441,6 +620,7 @@ export function parseArgs(argv: readonly string[] = process.argv.slice(2)): Auth
     decisionClauses,
     optionSequences,
     deckDetailMarkers,
+    ...populationArgs,
   }
 }
 
@@ -556,6 +736,11 @@ ${text}`
   return renderDeckDetail(ctx, gameData, (charDefId) => assetSkillIdsOf(assets, charDefId, gameData), markers, cardFace)
 }
 
+/** Population rewrites use the same version-pinned own deck faces as authoring. */
+export async function v3OwnDeckFaces(deckCode: string, version: Version): Promise<string> {
+  return describeDeckDetail(deckCode, authorAssetsForVersion(version), gameDataOf(version), true, cardFaceOf(version))
+}
+
 /** 对手信息文本（含已知牌表的详情）；镜像复用己方详情，未知不给数据 */
 async function describeOpponent(args: AuthorArgs, assets: AuthorAssets): Promise<string> {
   if (args.opponent.kind === "known_deck") {
@@ -611,7 +796,7 @@ const V2_SINGLE_INCREMENT = `V2 two-layer execution & cross-layer ordering (\`in
 - Keep \`when\` and \`entry_when\` concise and reachable (2–5 high-signal conjuncts; avoid stacking 7+ conjuncts or point-equality HP gates like \`hp == 6\`). Avoid under-constrained triggers: pin \`opp.threat.burstReady == true\` and \`opponent.active.defId\` / \`opponent.characters.<id>.alive == true\` when guarding a specific enemy threat (never rely on \`opponent.active.energy\` alone), and gate proactive \`switchActive\` to a named teammate on \`self.characters.<id>.hp >= N\`.`
 
 /** General→Single：紧凑规则索引 + 非 action 公共段全文；one-shot 另附完整 General。 */
-export function generalPlanPromptSection(plan: GamePlanV1, fullText?: string, strategyForm: StrategyFormMode = "v1"): string {
+export function generalPlanPromptSection(plan: GamePlanV1, fullText?: string, strategyForm: StrategyFormMode = "v1", evolutionV3 = false, opts?: { v3PromptFix?: boolean; v3DefaultOpener?: boolean }): string {
   const globalPriorities = (plan.rules ?? []).map((r) => r.priority)
   const phaseLines = (plan.phases ?? []).map((p) => `- phase ${p.phaseId}: ${p.rules.length} rule(s), priorities [${p.rules.map((r) => r.priority).join(", ")}], phase when ${JSON.stringify(p.when ?? [])}`)
   const intents = (plan as unknown as { intents?: ReadonlyArray<{ id?: unknown; intentId?: unknown; entry_when?: unknown; rules?: ReadonlyArray<{ priority?: unknown }> }> }).intents
@@ -636,13 +821,20 @@ export function generalPlanPromptSection(plan: GamePlanV1, fullText?: string, st
     : `## Complete General JSON (one-shot delivery)\n\n\`\`\`json\n${fullText.trim()}\n\`\`\``
   const incrementGuide = strategyForm === "v1"
     ? `\n\n${V1_SINGLE_INCREMENT}`
-    : `\n\n${V2_SINGLE_INCREMENT}`
+    : evolutionV3
+      ? (opts?.v3DefaultOpener === true
+          ? "\n\nUse independent V2 intents for matchup-specific branches. Anchor Single floor rules with insertBefore; override opening.chooseActive with a counterfactual: reason naming one General opener characterDefId (you may omit when for an unconditional default opener override or use an observable board/hand condition)."
+          : "\n\nUse independent V2 intents for matchup-specific branches. Anchor Single floor rules with insertBefore; leave chooseActive empty unless a concrete opening counterfactual justifies an override.")
+      : `\n\n${V2_SINGLE_INCREMENT}`
   const intentBlock = intentLine !== undefined
     ? `${intentLine}\n${perIntentLines.length > 0 ? `${perIntentLines.join("\n")}\n` : ""}`
     : ""
+  const executionDesc = evolutionV3 && opts?.v3PromptFix === true
+    ? "At execution, Single intents/unanchored floor run as [single.head, general.head, single.floor(unanchored), general.floor], while floor rules with insertBefore splice before the named General rule."
+    : "Every action and non-action decision tries Single first and descends to General when unmatched."
   return `# Finalized General layer (planId=${plan.planId})
 
-The General layer is already finalized. Write only the specialized increment for this exact opponent; keep common rules in General and do not duplicate them. Every action and non-action decision tries Single first and descends to General when unmatched.${incrementGuide}
+The General layer is already finalized. Write only the specialized increment for this exact opponent; keep common rules in General and do not duplicate them. ${executionDesc}${incrementGuide}
 
 ## General structure index
 
@@ -669,7 +861,7 @@ ${full}`
  * ⑤ `opening` 与 `fallback` 齐备（Single 执行时的公共下探面；缺了等于没有 General）。
  * 本函数**不改写**计划：装载进来的原文同时供提示词索引与 `general_plan` 模块分段读取。
  */
-export function parseFinalizedGeneralPlan(text: string, deck: string): GamePlanV1 {
+export function parseFinalizedGeneralPlan(text: string, deck: string, evolutionV3 = false): GamePlanV1 {
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
@@ -684,6 +876,7 @@ export function parseFinalizedGeneralPlan(text: string, deck: string): GamePlanV
   if (version !== "GamePlanV1" && version !== "GamePlanV2") {
     throw new Error(`expected GamePlanV1/GamePlanV2, got ${String(version)}`)
   }
+  if (evolutionV3 && version !== "GamePlanV2") throw new Error("--evolution-v3 requires a finalized GamePlanV2 General as input to Single authoring")
   if (plan.context?.deckCode !== deck) {
     throw new Error("General context.deckCode 与本次 --deck 不一致：Single 只能读取同一副牌写出的 General")
   }
@@ -706,7 +899,34 @@ export function assessAuthorArtifact(plan: GamePlanV1, terminatedBy: ArtifactQua
   return quality
 }
 
+/**
+ * WP3 种群提示词段（**只在旗标在场时拼**；缺省返回空数组 ⇒ 提示词逐字节不变）。
+ *
+ * 三段互不依赖、各由自己的旗标门控：
+ * - 排除表（`--population-exclude`）：只给结构指纹，逼出结构差异；
+ * - TH 要求（`--population-author-note` 且**不是** carry-forward）：要求 final 自带公共说明；
+ * - TH 继承（`--population-th-forward`）：把已采纳的 General TH 原样交给 Single，明说不要重写。
+ *
+ * 纪律：这些段落里**不出现**任何参照树、任何读数（V/H）——排除表是纯结构字符串，
+ * TH 是已采纳的公共说明，两者都在 `main()` 里先校验过。
+ */
+export function populationPromptSections(args: AuthorArgs): string[] {
+  const sections: string[] = []
+  if (args.populationExclude !== undefined) {
+    sections.push(formatPopulationExcludeSection(args.populationExclude))
+  }
+  if (args.populationThForward !== undefined) {
+    sections.push(formatPopulationThForwardSection(args.populationThForward))
+  } else if (args.populationAuthorNote !== undefined) {
+    sections.push(formatPopulationThoughtSummarySection(args.populationAuthorNote))
+  }
+  return sections
+}
+
 export async function buildUserPrompt(args: AuthorArgs, anchorJson: string | null, assets: AuthorAssets, meshSection: string, scriptSection: string): Promise<string> {
+  if (args.evolutionV3 && (anchorJson !== null || meshSection !== "" || scriptSection !== "")) {
+    throw new Error("--evolution-v3 excludes anchors and mechanical skeletons in the author prompt")
+  }
   const parts: string[] = []
   parts.push(`# Your deck (share code ${args.deck})\n\n${await describeDeckDetail(args.deck, assets, gameDataOf(args.gameVersion), args.deckDetailMarkers, cardFaceOf(args.gameVersion))}`)
   if (args.opponentSetCodes) {
@@ -730,12 +950,22 @@ export async function buildUserPrompt(args: AuthorArgs, anchorJson: string | nul
 
 Important: the deck-table id restriction applies only to the **action ids you write in \`then\` / \`opening\`** (\`card_def_id\`, \`skill_def_id\`, switch/mulligan/selectCard targets): those must come from this game version and be ids your deck can actually reach. Characters / skills / switch / mulligan targets must appear in **your own** deck table above. The one exception is \`card_def_id\`: it may also name an **existing action card outside your deck list** when your own cards or skills can generate it into hand (for example a card a character skill creates) — that rule is accepted, but its source is **unverified**: it is a declared intent, not a proven executable play, so do not claim this deck can obtain it. An invented id, or an id that is not an action card, fails validation. It does **not** restrict \`when\` condition fields — but in this General layer the robustness discipline above still governs \`when\` (keep it opponent-agnostic; referencing one opponent's defIds is that opponent's Single layer's job). ${outputInstruction(args)}${gameVersionNote(args)}`)
     // --prompt-prefix：拼到计划起草提示词最开头（仅此处一次；重试/后续轮复用同一条已注入文本）
+    // WP3 种群段（排除表 / TH 要求 / TH 继承）：只有对应旗标在场才非空
+    parts.push(...populationPromptSections(args))
     return applyPromptPrefix(parts.join("\n\n"), args.promptPrefix)
   }
   parts.push(await describeOpponent(args, assets))
   if (args.generalPlan !== undefined) {
-    parts.push(generalPlanPromptSection(args.generalPlan, args.turns === 1 ? args.generalPlanText : undefined, args.strategyForm))
+    parts.push(generalPlanPromptSection(
+      args.generalPlan,
+      args.turns === 1 ? args.generalPlanText : undefined,
+      args.strategyForm,
+      args.evolutionV3,
+      args.v3PromptFix || args.v3DefaultOpener ? { v3PromptFix: args.v3PromptFix, v3DefaultOpener: args.v3DefaultOpener } : undefined,
+    ))
     if (args.strategyForm === "v1") parts.push(V1_TARGET_GUIDE)
+  } else if (args.v3IndependentSingle) {
+    parts.push("# Independent Single mode (`mode: \"independent\"`)\n\nDraft a **complete, self-contained `GamePlanV2`** specifically for this opponent. Do NOT assume any General fallback, do NOT emit `insertBefore` on any rule, and you MUST provide a non-empty `opening.chooseActive` plus complete `intents`, `rules`, and `fallback`.")
   }
   // ── 机械骨架段（仅 v2；位置 = 对手信息之后、锚点/指令之前）──
   if (meshSection !== "") parts.push(meshSection)
@@ -757,6 +987,8 @@ ${anchorJson}
 
 Important: the deck-table id restriction applies only to the **action ids you write in \`then\` / \`opening\`** (\`card_def_id\`, \`skill_def_id\`, switch/mulligan/selectCard targets): those must come from this game version and be ids your deck can actually reach. Characters / skills / switch / mulligan targets must appear in your deck table above. The one exception is \`card_def_id\`: it may also name an **existing action card outside your deck list** when your own cards or skills can generate it into hand — that rule is accepted, but its source is **unverified**: a declared intent, not a proven executable play, and never a claim that this deck can obtain it. An invented id, or an id that is not an action card, fails validation. It does **not** restrict \`when\` condition fields — \`when\` ${args.generalPlan !== undefined && args.strategyForm === "v1" ? "may reference a defId when supported by the matchup, taken" : "may and should reference defIds"} from the **opponent** deck table above, e.g. \`opp.estimate.holdP.<opponent card defId>\`, \`opp.hand.hasCardP.<opponent card defId>\`, \`opponent.characters.<opponent character defId>.hp\`. ${outputInstruction(args)}${gameVersionNote(args)}`)
   // --prompt-prefix：拼到计划起草提示词最开头（仅此处一次）
+  // WP3 种群段（排除表 / TH 要求 / TH 继承）：只有对应旗标在场才非空
+  parts.push(...populationPromptSections(args))
   return applyPromptPrefix(parts.join("\n\n"), args.promptPrefix)
 }
 
@@ -952,6 +1184,9 @@ export function prepareCandidate(parsed: unknown, args: AuthorArgs, validCtx: Pl
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("not a plan object")
   }
+  if (args.evolutionV3 && (parsed as { version?: unknown }).version !== "GamePlanV2") {
+    throw new Error("--evolution-v3 requires a GamePlanV2 draft")
+  }
   const plan = normalizePlanNumericFields(parsed as GamePlanV1)
   // 系统字段覆盖（LLM 可能漏掉 context 等对象，先补壳再覆盖，交给校验兜底）
   plan.createdAt = new Date().toISOString()
@@ -966,6 +1201,27 @@ export function prepareCandidate(parsed: unknown, args: AuthorArgs, validCtx: Pl
   // 先机械修复死规则（引用非牌表 defId），再走校验
   const repaired = autoRepairPlan(plan, validCtx)
   const out = repaired.plan
+  if (args.evolutionV3 && args.generalPlan) {
+    const issues = portfolioCrossLayerIssues(
+      { general: args.generalPlan, singles: [{ label: "matchup", plan: out }] },
+      { evolutionV3: true, allowSingleDefaultOpener: args.v3DefaultOpener === true },
+    )
+    if (issues.length) throw new Error(issues.map(i => `${i.path}: ${i.message}`).join("; "))
+  }
+  if (args.evolutionV3 && args.v3IndependentSingle) {
+    const intentsList = ((out as unknown as { intents?: ReadonlyArray<{ rules?: ReadonlyArray<{ insertBefore?: unknown }> }> }).intents ?? [])
+    const hasInsertBefore = [
+      ...(out.rules ?? []),
+      ...(out.phases ?? []).flatMap((p) => p.rules),
+      ...intentsList.flatMap((intent) => intent.rules ?? []),
+    ].some((r) => typeof (r as { insertBefore?: unknown }).insertBefore === "string")
+    if (hasInsertBefore) {
+      throw new Error("rules.insertBefore: --v3-independent-single forbids insertBefore on independent Single rules")
+    }
+    if (!out.opening?.chooseActive || out.opening.chooseActive.length === 0) {
+      throw new Error("opening.chooseActive: --v3-independent-single requires non-empty opening.chooseActive")
+    }
+  }
   // 采样元数据（唯一写入点；键集见 game-plan-v1.ts 的 planSamplingMetaOf）。CG-L5-06/L5-07：
   // 除 temperature/seed/anchor/reasoningEffort 外，同时自证本次生效的输出上限与出处、
   // 实际模型名、流式开关（stream 恒写，false 也写）。`sampling` 不进 planId（H12）。
@@ -1032,8 +1288,8 @@ function autoRepairNoteZh(dropped: readonly string[]): string {
 }
 
 /** author 侧 lint 选项（② 压缩提示词控制臂只门控 repetition；口径同 reflect 路径） */
-function authorLintOptions(compressionPrompt: "on" | "off"): PlanLintOptions {
-  return { repetition: compressionPrompt === "on" }
+function authorLintOptions(compressionPrompt: "on" | "off", evolutionV3 = false): PlanLintOptions {
+  return { repetition: compressionPrompt === "on", ...(evolutionV3 ? { evolutionV3 } : {}) }
 }
 
 /**
@@ -1055,6 +1311,8 @@ export function authorValidationOptions(args: AuthorArgs): PlanValidationOptions
     optionSequences: args.optionSequences === "on",
     // 起草 V2：`intents` 只能挂在 GamePlanV2 上（M4；v1 臂不传 ⇒ 旧行为逐字节不变）
     intentsRequireV2: args.strategyForm === "v2",
+    // Strategy 1：仅 V2 起草开启严格意图/局部规则护栏（归档装载与 V1 不受影响）
+    strictV2IntentGuards: args.strategyForm === "v2",
   }
 }
 
@@ -1266,11 +1524,20 @@ async function evaluateCandidateDraft(
     return { ok: false, issues: [message] }
   }
   const validation = validateGamePlan(plan, validCtx, authorValidationOptions(args))
+  // V4 结构闸（`--evolution-v4` 独有）：先于 lint 回注，与 validate 走同一条 --repair 通道
+  const stageIssues = v4StageGateIssues(plan, args.evolutionV4 && args.generalPlanFile === undefined)
+  if (stageIssues.length > 0) {
+    const issues = stageIssues.map((i) => `${i.path}: ${i.message}`)
+    console.log(`[candidate ${ctx.index}] attempt ${ctx.attempt}: ${issues.length} 个 V4 阶段结构问题（回注重试）`)
+    for (const issue of issues.slice(0, 10)) console.log(`  - ${issue}`)
+    await record(issues, [])
+    return { ok: false, issues }
+  }
   if (validation.ok) {
     // 静态 lint 回注（2026-09-13）：候选路径与 one-shot / harness 同口径；lint 是
     // warning——最后一次 attempt 一律接受（预算耗尽后放行，不阻断候选产出）。
     // 卡面 ctx（2026-09-20）：与 one-shot / harness 共用同一份（含 cardFace + deck）。
-    const lint = lintPlan(plan, lintCtx, authorLintOptions(args.compressionPrompt))
+    const lint = lintPlan(plan, lintCtx, authorLintOptions(args.compressionPrompt, args.evolutionV3))
     const lintIssues = lintIssueLines(lint)
     // B1：合法稿先记兜底账（含 lint 快照），再决定是否回注——回注的正是这份稿
     state.valid.set(ctx.index, { plan, archetype, mechanisms, attempt: ctx.attempt, lintFindings: lintIssues })
@@ -1298,7 +1565,7 @@ async function reviewCandidates(
   anchorJson: string | null,
   candidates: readonly AuthorCandidate[],
 ): Promise<CandidateReviewVerdict | null> {
-  const system = buildCandidateReviewSystemPrompt(candidates.length)
+  const system = buildCandidateReviewSystemPrompt(candidates.length, args.evolutionV4)
   const parts: string[] = []
   if (anchorJson !== null) {
     parts.push(`# Pre-game strategy anchor (review basis)\n\n\`\`\`json\n${anchorJson}\n\`\`\``)
@@ -1483,23 +1750,76 @@ async function mainCandidates(
 }
 
 /** harness 有界 agent 循环路径（--turns N>1） */
-async function mainAgentic(args: AuthorArgs, validCtx: PlanValidationContext, user: string, assets: AuthorAssets, system: string, lintCtx: PlanLintContext, routeCompare: RouteCompareStage | null, routeCompareFollowUp: string): Promise<void> {
+async function mainAgentic(args: AuthorArgs, validCtx: PlanValidationContext, user: string, assets: AuthorAssets, system: string, lintCtx: PlanLintContext, routeCompare: RouteCompareAnyStage | null, routeCompareFollowUp: string): Promise<void> {
   // lint 回注预算（2026-09-13）：与 one-shot 的 --repair 同源（回注闸 = shouldFeedBackLint）。
   // lint 是 warning，只能在预算内触发重试；用尽后一律放行（不阻断 final / 落盘）。
   let lintFeedbackUsed = 0
   // ③ 弃牌自相残杀的回注次数（独立预算 = DISCARD_BURN_RETRY_BUDGET）与本稿风险 defId
   let burnRetries = 0
   let landedBurnRisk: number[] = []
-  // V2 首段路线对照（stage ≠ null = 门控成立）：被受理的提交留在闭包里，落盘前与定稿
+  // 首段路线对照（stage ≠ null = 门控成立）：被受理的提交留在闭包里，落盘前与定稿
   // 一起写旁档 / harness 摘要。未受理 ⇒ null（旁档记录 status=missing/skipped）。
+  // V2 = 多提案择一（proposals），V3 = 条件多轴（共用前手 + 主轴 + 关键牌分支）——两套
+  // 提交形态分开存，按 stage.contract 分派，互不影响（V2 路径逐字节不变）。
   let routeCompareSubmission: RouteCompareSubmission | null = null
+  let routeCompareV3Submission: RouteCompareV3Submission | null = null
+  /**
+   * WP3：**被采纳 final** 自带的公共设计说明（`--population-author-note` 那条腿）。
+   *
+   * 只在 `check` 里、且只在 final 通过全部计划校验后才赋值；draft 的 TH 永远不进这里。
+   * 落盘前还要再过两道闸（route_compare 准入 + 落盘/质量门），所以"有值"只代表
+   * "final 交了一份合格 TH"，不等于这份 TH 会被写出去。
+   */
+  let acceptedThoughtSummary: string | undefined
+  /**
+   * WP4 修错回合沙盒（`--v3-sandbox`，生产 Tool 臂专用）。
+   *
+   * 缺省 `null` ⇒ 协议里不注册 `applySandbox`、提示词不追加沙盒段、harness 无
+   * `sandbox` 键 ⇒ Mental 臂的产物与提示词**逐字节不变**。
+   *
+   * `draft` 闭包给引擎喂**最近一次模型提交的草稿原文**：它是模型此刻在改的那份稿，
+   * 引擎能装载就做影子跑（`draftUsed=true`），装不上就退化为"只验线"——不猜、不补。
+   */
+  let lastSubmittedDraft: unknown = null
+  let acceptedSandboxCalls = 0
+  const sandboxHandler = v3SandboxCorrectionEnabled({ v3Sandbox: args.v3Sandbox === true, evolutionV3: args.evolutionV3 === true })
+    ? createV3SandboxCorrection({
+      deckCode: args.deck,
+      gameVersion: args.gameVersion ?? "",
+      // V4 声明盘面（中盘转换 / 斩杀）：只有 `--evolution-v4` 才放行 `scenario` 命令键
+      v4Scenarios: args.evolutionV4 === true,
+      draft: () => lastSubmittedDraft,
+      // Single 层（--general-plan 在场）：喂**有效组合** General + Single，否则单树的
+      // `opening.chooseActive: []` 无从解释（继承真实 General 首发，不是牌表首位冒充）。
+      // General 不是本轮产物 ⇒ 只读引用已校验定稿，不改写、不落盘。
+      ...(args.generalPlan !== undefined
+        ? { layeredDraft: () => (lastSubmittedDraft === null ? null : { general: args.generalPlan, single: lastSubmittedDraft }) }
+        : {}),
+    })
+    : null
+  if (sandboxHandler !== null) {
+    console.log(`[author harness] 修错回合沙盒已启用（COR<=${V3_SANDBOX_COR_MAX}：每次受理的调用追加 1 轮，总预算 ${sandboxHandler.maxCalls}）`)
+  }
   const outcome = await runAgentLoop<GamePlanV1>({
     label: "author",
-    system,
+    // Tool 臂：沙盒段只在这里追加（Mental 臂根本不会走到这一行）
+    system: sandboxHandler === null ? system : `${system}\n\n${v3SandboxSystemSection()}${v4SandboxScenarioSection(args.evolutionV4 === true)}`,
     initialUser: user,
     maxTurns: args.turns,
     moduleBudget: args.moduleBudget,
     perTurnModuleLimit: args.perTurnModules,
+    // 修错回合沙盒（`--v3-sandbox`，生产 Tool 臂）。缺省 ⇒ 两个键都不出现，
+    // harness 的 `action:"sandbox"` 直接按 unknown action 拒绝、产物无 sandbox 段。
+    ...(sandboxHandler === null
+      ? {}
+      : {
+          applySandbox: async (payload: unknown, pos?: AgentLoopTurnPosition) => {
+            const applied = await sandboxHandler.apply(payload, pos)
+            if (applied.ok) acceptedSandboxCalls += 1
+            return applied
+          },
+          sandboxCorrection: { max: sandboxHandler.maxCalls },
+        }),
     llm: {
       model: args.model ?? process.env.OPENAI_MODEL,
       maxTokens: args.maxTokens,
@@ -1509,13 +1829,39 @@ async function mainAgentic(args: AuthorArgs, validCtx: PlanValidationContext, us
       thinking: args.thinking,
       stream: args.stream,
     },
-    // V2 首段路线对照：只在门控成立时注册命令（v1 / 短 run / --candidates ⇒ 缺省 ⇒
+    // 首段路线对照：只在门控成立时注册命令（v1 / 短 run / --candidates ⇒ 缺省 ⇒
     // 命令不存在、提示词无本段、harness 无本键，逐字节保持改动前形态）。
     // schema 校验是纯静态（不调模拟器 / 不调模型），判据在 cli/v2-route-compare.ts；
     // 域集来自本次 --deck（角色 / 卡）+ 引擎静态技能表（useSkill）。
+    // 两条契约共用同一命令名与同一轮次纪律，按 stage.contract 分派：
+    // - V2：多提案择一（`selectedRoute`），骨架段延后到受理后释放；
+    // - V3（--evolution-v3，显式 opt-in）：条件多轴声明（共用前手 + 主轴 + 关键牌分支 +
+    //   R1 骰费总账 + 末能量），**四臂统一无骨架**——受理反馈只回放已受理的声明。
     ...(routeCompare !== null
       ? {
         applyRouteCompare: async (payload: unknown) => {
+          if (routeCompare.contract === ROUTE_COMPARE_V3_CONTRACT) {
+            const v = validateRouteCompareV3Command(payload, {
+              characterDefIds: routeCompare.characterDefIds,
+              cardDefIds: routeCompare.cardDefIds,
+              skillDefIds: routeCompare.skillDefIds,
+              ...(routeCompare.cardVocabulary !== undefined ? { cardVocabulary: routeCompare.cardVocabulary } : {}),
+              ...(routeCompare.skillOwner !== undefined ? { skillOwner: routeCompare.skillOwner } : {}),
+              ...(routeCompare.characterEnergyMax !== undefined ? { characterEnergyMax: routeCompare.characterEnergyMax } : {}),
+            })
+            if (!v.ok || v.submission === null) return { ok: false, issues: v.issues }
+            routeCompareV3Submission = v.submission
+            return {
+              ok: true,
+              issues: [],
+              statsNote: `${v.submission.axes} axes (1 main + ${v.submission.branches.length} key-card branches), main axis ${v.submission.mainAxis.id}, round-1 ledger ${v.submission.mainAxis.r1Dice.totalSpent} dice on the main axis${v.submission.advisories.length > 0 ? `, ${v.submission.advisories.length} unverified-source note(s)` : ""}`,
+              // harness 摘要沿用 stats.routeCompare 的既有键（形状不新增，读侧无需分支）：
+              // `selectedRoute` 在 V3 里没有「择一」语义，装**主轴 id**；`proposals` 装**轴数**。
+              summary: { selectedRoute: v.submission.mainAxis.id, proposals: v.submission.axes, distinctStructures: v.submission.distinctStructures },
+              // 四臂无骨架：受理反馈 = 已受理声明的回放（轴 / 账本 / 末能量），不释放任何骨架段。
+              followUp: `${buildRouteCompareV3FollowUp(v.submission)}${sandboxHandler === null ? "" : "\n\nRequired before final on this Tool arm: complete at least one accepted sandbox dry run. Recommended: call dry_run_opening on one accepted opening branch to verify action order, real dice payment and matched rule keys. An accepted call grants one extra request beyond the base turn budget (COR<=2), so it does not consume the base draft/final turns. If final is submitted before any accepted dry run and turns remain, the harness returns a fillable sandbox command instead of accepting final; the last turn follows the original final gate."}`,
+            }
+          }
           const v = validateRouteCompareCommand(payload, {
             characterDefIds: routeCompare.characterDefIds,
             cardDefIds: routeCompare.cardDefIds,
@@ -1538,9 +1884,12 @@ async function mainAgentic(args: AuthorArgs, validCtx: PlanValidationContext, us
       : {}),
     // ownDeckCodes：本次 --deck。fewshot_plan 据此核对示例是不是同一副牌（同牌即拒送，
     // 见 modules.ts 的 serveFewshotPlan 与 cli/fewshot-plan-deck.ts）。
-    resolveModules: createModuleResolver("author", { assets, gameData: gameDataOf(args.gameVersion), cardFace: cardFaceOf(args.gameVersion), deckDetailMarkers: args.deckDetailMarkers, ownDeckCodes: [args.deck], ...(args.generalPlanText !== undefined ? { generalPlanText: args.generalPlanText } : {}) }),
-    check: (_action, payload, pos) => {
+    resolveModules: createModuleResolver("author", { evolutionV4: args.evolutionV4, assets, gameData: gameDataOf(args.gameVersion), cardFace: cardFaceOf(args.gameVersion), deckDetailMarkers: args.deckDetailMarkers, ownDeckCodes: [args.deck], ...(args.generalPlanText !== undefined ? { generalPlanText: args.generalPlanText } : {}) }, args.evolutionV3 ? { denyKinds: v3DeniedModuleKinds(true) } : undefined),
+    check: (action, payload, pos, thoughtSummary) => {
       try {
+        // 沙盒的 `draft` 闭包吃这一格：模型此刻在改的稿 = 本轮提交原文（连非法稿也记，
+        // 因为那正是它下一步要修的东西）。引擎自己判"装不装得上"，这里不做判断。
+        lastSubmittedDraft = payload
         const { plan, dropped } = prepareCandidate(payload, args, validCtx)
         // 先结构校验再 lint：非法 when/then 必须在进入 lint 前按具体路径回注。
         const validation = validateGamePlan(plan, validCtx, authorValidationOptions(args))
@@ -1551,7 +1900,26 @@ async function mainAgentic(args: AuthorArgs, validCtx: PlanValidationContext, us
           }
           return { ok: false, issues, lintFindings: [] }
         }
-        const lint = lintPlan(plan, lintCtx, authorLintOptions(args.compressionPrompt))
+        // V4 结构闸（`--evolution-v4` 独有）：validate 通过后再判一次全周期意图图；
+        // issue 与 validate 同一通道回注，未开 V4 时恒为空数组（旧臂零变化）
+        const stageIssues = v4StageGateIssues(plan, args.evolutionV4 && args.generalPlanFile === undefined)
+        if (stageIssues.length > 0) {
+          const issues = stageIssues.map((i) => `${i.path}: ${i.message}`)
+          if (dropped.length > 0) issues.unshift(`(${autoRepairNote(dropped)})`)
+          return { ok: false, issues, lintFindings: [] }
+        }
+        if (action === "final" && sandboxHandler !== null && acceptedSandboxCalls === 0 && (pos?.remaining ?? 0) > 0) {
+          return {
+            ok: false,
+            issues: [
+              "Before final, complete one accepted sandbox dry run. Recommended command: "
+                + '{"action":"sandbox","tool":"dry_run_opening","opening":[{"action_case":"useSkill","skill_type":"elemental_skill"}],"ownHand":[<card defId from your declared opening>],"ownDice":[8,8,8,8,8,8,8,8],"rounds":1,"reason":"Verify one declared opening axis before final"}. '
+                + "An accepted call grants one extra request beyond the base turn budget (COR<=2).",
+            ],
+            lintFindings: [],
+          }
+        }
+        const lint = lintPlan(plan, lintCtx, authorLintOptions(args.compressionPrompt, args.evolutionV3))
         const lintIssues = lintIssueLines(lint)
         // ③ 弃牌自相残杀（2026-10-10）：判据内核与 ⑨b advisory 同源；命中即**独立于**
         // lint 回注预算回注一次（"计划自相残杀"比 advisory 严重），但必须还有下一次尝试
@@ -1575,6 +1943,25 @@ async function mainAgentic(args: AuthorArgs, validCtx: PlanValidationContext, us
         }
         // 本稿被采纳 ⇒ 记下它的弃牌风险（落盘前写 sampling.discardBurnRisk；清洁稿清空）
         landedBurnRisk = burn.defIds
+        // ── WP3 TH 采纳闸（**只认 final**）────────────────────────────────────
+        //
+        // 判据三条同时成立才进闸：给了 `--population-author-note`、不是 carry-forward、
+        // 本命令是 final。draft 里带的 TH 一律忽略（"早期草稿不算数"）——它既不会被缓存，
+        // 也不会在 final 缺失时被捡来顶替（宁可打回重试，也不拿草稿冒充定稿的公共说明）。
+        // 判据本身在 `population-author-note.ts`（与 v3-population-history 同源）：
+        // 200–300 计量词、拒收原始思维链标记、拒收 V/H 池痕迹。
+        if (action === "final" && args.populationAuthorNote !== undefined && args.populationThForward === undefined) {
+          const thIssues = populationThoughtSummaryIssues(thoughtSummary)
+          if (thIssues.length > 0) {
+            console.log(`[population] final 的公共设计说明不达标（${thIssues.length} 项）→ 回注重试`)
+            return {
+              ok: false,
+              issues: thIssues.map((issue) => `thoughtSummary: ${issue}`),
+              lintFindings: lint,
+            }
+          }
+          acceptedThoughtSummary = thoughtSummary as string
+        }
         const statsNote = planStatsNote(plan)
           + (dropped.length > 0 ? `; note: ${autoRepairNote(dropped)}` : "")
           + (validation.warnings.length > 0 ? `; advisory warnings: ${validation.warnings.map((w) => `${w.path} ${w.message}`).join("; ")}` : "")
@@ -1590,27 +1977,38 @@ async function mainAgentic(args: AuthorArgs, validCtx: PlanValidationContext, us
       }
     },
   })
-  // ── V2 首段路线对照落档 + 准入闸（stage=null ⇒ 整段不执行）──────────────────────
+  // ── 首段路线对照落档 + 准入闸（stage=null ⇒ 整段不执行）────────────────────────
   //
   // 落档时机 = 循环结束、落盘闸之前：旁档是最完整的提交原文（含理由/放弃项），harness
-  // 摘要随最终落盘/失败形态一起写。「选中路线 opener vs 定稿」的判据 =
-  // buildRouteCompareRecord → checkRouteOpener：只比较**唯一可判定**的声明首发角色，
-  // 多条件候选记 null（不猜），动作序列显式不可比较，绝不据此宣称机械等价。
+  // 摘要随最终落盘/失败形态一起写。两条契约共用同一路径与同一准入闸：
+  // - V2：buildRouteCompareRecord → checkRouteOpener（选中路线 vs 定稿；只比唯一可判定的
+  //   声明首发角色，多条件候选记 null，不猜，动作序列显式不可比较）；
+  // - V3：buildRouteCompareV3Record → checkRouteV3Opener（主轴 vs 定稿；首步不钉人时
+  //   记 `opening-not-pinned`，同样不猜）。两者都绝不宣称机械等价。
   //
   // 准入（复审收口 ③）：**没有受理过首段对照的 run 不算本次发现**。这里在落盘闸前
   // 直接按诊断失败处理（不写主产物；harness / transcript / 旁档保留），并把原因写进
   // harness 的 `routeCompare` 与 stderr —— 不把「跳过必做对照」的计划记成正常发现。
+  const isV3RouteCompare = routeCompare !== null && routeCompare.contract === ROUTE_COMPARE_V3_CONTRACT
   if (routeCompare !== null) {
     const rcStats = outcome.stats.routeCompare ?? { submitted: 0, rejected: 0, earlyDrafts: 0, lateRefusals: 0, accepted: false, admitted: false, status: "missing" as const }
     const admission = routeCompareAdmission(rcStats)
-    const record = buildRouteCompareRecord({ turns: args.turns, stats: rcStats, submission: routeCompareSubmission, plan: outcome.result, planLanded: admission.admitted })
+    const record = routeCompare.contract === ROUTE_COMPARE_V3_CONTRACT
+      ? buildRouteCompareV3Record({ turns: args.turns, stats: rcStats, submission: routeCompareV3Submission, plan: outcome.result, planLanded: admission.admitted })
+      : buildRouteCompareRecord({ turns: args.turns, stats: rcStats, submission: routeCompareSubmission, plan: outcome.result, planLanded: admission.admitted })
     if (outcome.stats.routeCompare !== undefined) {
       outcome.stats.routeCompare.openerFirstCharacterMatch = record.opener === null ? null : record.opener.firstCharacterMatches
       outcome.stats.routeCompare.admitted = admission.admitted
     }
     await mkdir(dirname(args.out), { recursive: true })
     await writeFile(`${args.out}.route-compare.json`, `${JSON.stringify(record, null, 2)}\n`, "utf-8")
-    console.log(`[route-compare] status=${record.status} admitted=${record.admitted} submitted=${record.counts.submitted} rejected=${record.counts.rejected} earlyDrafts=${record.counts.earlyDrafts} lateRefusals=${record.counts.lateRefusals} proposals=${record.submission?.proposals.length ?? 0} selected=${record.submission?.selectedRoute ?? "-"} opener=${record.opener === null ? "n/a" : record.opener.ambiguity}（旁档 ${args.out}.route-compare.json；opener 只比可判定的声明首发角色，不宣称机械等价）`)
+    // V2 与 V3 的旁档主体字段不同：日志按契约取各自的计数字段（V2 的日志文本逐字不变）。
+    const submissionNote = record.submission === null
+      ? "proposals=0 selected=-"
+      : "proposals" in record.submission
+        ? `proposals=${record.submission.proposals.length} selected=${record.submission.selectedRoute}`
+        : `axes=${record.submission.axes} main=${record.submission.mainAxis.id}`
+    console.log(`[route-compare] status=${record.status} admitted=${record.admitted} submitted=${record.counts.submitted} rejected=${record.counts.rejected} earlyDrafts=${record.counts.earlyDrafts} lateRefusals=${record.counts.lateRefusals} ${submissionNote} opener=${record.opener === null ? "n/a" : record.opener.ambiguity}（旁档 ${args.out}.route-compare.json；opener 只比可判定的声明首发角色，不宣称机械等价）`)
     if (!admission.admitted) {
       // 诊断失败：harness + transcript 先落（准入原因写进 stats，读侧可归因），主产物不写。
       // `error` 追加而非覆盖：循环自身的失败原因（如轮次耗尽无合法稿）也要保留。
@@ -1623,7 +2021,7 @@ async function mainAgentic(args: AuthorArgs, validCtx: PlanValidationContext, us
       await writeHarnessSidecars(args.out, outcome)
       console.error(`[route-compare] 本次 run 不获准入：${admission.reason ?? "无受理的首段路线对照"}`)
       console.error(`  harness / transcript / ${args.out}.route-compare.json 作为诊断证据保留；主产物不写（无对照的 run 不算本次发现）`)
-      await failAuthorWithoutArtifact(args.out, `authoring failed: not admitted (V2 first-stage route comparison missing)`)
+      await failAuthorWithoutArtifact(args.out, `authoring failed: not admitted (${isV3RouteCompare ? "V3 conditional multi-axis" : "V2 first-stage"} route comparison missing)`)
       return
     }
   }
@@ -1663,6 +2061,59 @@ async function mainAgentic(args: AuthorArgs, validCtx: PlanValidationContext, us
     return
   }
   const s = outcome.stats
+  // ── WP3 TH 旁档（**只写被采纳的 final**）────────────────────────────────────
+  //
+  // 三道事实同时成立才写：① 计划真的落盘且过质量门（上面两段早返回）；② 有合格 TH
+  // （`--population-author-note` 腿在 `check` 里已判过，或 `--population-th-forward` 带过来）；
+  // ③ `terminatedBy === "final"`——turn-cap 兜底的 draft 不是定稿，**不写旁档**，
+  //    并且按"失败即不落盘"处理：宁可不产出，也不让下游拿一份没有公共说明的树。
+  if (args.populationAuthorNote !== undefined) {
+    const carried = args.populationThForward
+    const summary = carried ?? acceptedThoughtSummary
+    const thReady = summary !== undefined && (carried !== undefined || outcome.status === "final")
+    if (!thReady) {
+      outcome.stats.planWritten = false
+      outcome.stats.salvage = false
+      outcome.stats.admissible = false
+      outcome.stats.diagnosticOnly = true
+      await writeFile(`${args.out}.harness.json`, `${JSON.stringify(outcome.stats, null, 2)}\n`, "utf-8")
+      await failAuthorWithoutArtifact(
+        args.out,
+        "authoring failed: population TH requires an accepted final (terminatedBy="
+          + `${outcome.status}); refusing to write an artifact without its public design note`,
+      )
+      return
+    }
+    try {
+      const note = buildPopulationAuthorNote({
+        summary,
+        planId: plan.planId,
+        ...(args.model !== undefined ? { model: args.model } : {}),
+        ...(args.populationThForwardFile !== undefined && carried !== undefined
+          ? { carriedForwardFrom: args.populationThForwardFile }
+          : {}),
+      })
+      await mkdir(dirname(args.populationAuthorNote), { recursive: true })
+      // `wx`：旁档是本次被采纳 final 的产物，绝不覆盖（启动时已查过一次，这里兜住竞态）
+      await writeFile(args.populationAuthorNote, `${JSON.stringify(note, null, 2)}\n`, { encoding: "utf-8", flag: "wx" })
+      console.log(
+        `[population] TH 旁档已写：${args.populationAuthorNote}`
+          + `（${note.measuredWords} 计量词，planId=${plan.planId}`
+          + `${carried !== undefined ? "，carried-forward" : "，来自本轮 final"}）`,
+      )
+    } catch (e) {
+      outcome.stats.planWritten = false
+      outcome.stats.admissible = false
+      outcome.stats.diagnosticOnly = true
+      outcome.stats.error = `population note write failed: ${e instanceof Error ? e.message : String(e)}`
+      await writeFile(`${args.out}.harness.json`, `${JSON.stringify(outcome.stats, null, 2)}\n`, "utf-8")
+      await failAuthorWithoutArtifact(
+        args.out,
+        `authoring failed: population note write failed (${e instanceof Error ? e.message : String(e)})`,
+      )
+      return
+    }
+  }
   console.log(`OK: plan written to ${args.out}（agentic，terminatedBy=${outcome.status}，turns=${s.turns}，modules=${s.moduleRequests.total}，drafts=${s.drafts}，finalAttempts=${s.finalAttempts}）`)
   console.log(`planId=${plan.planId} ${planStatsNote(plan)}`)
   if (landing.salvage) {
@@ -1804,6 +2255,8 @@ export interface OneShotDraftingDeps {
    * 预算用尽仍要落盘时按 `markDiscardBurnRiskPlan` 留痕。
    */
   burn?: (plan: GamePlanV1) => DiscardBurnCheck
+  /** 可选弃牌自残回注预算覆写（默认 `DISCARD_BURN_RETRY_BUDGET`） */
+  burnBudget?: number
 }
 
 export interface OneShotDraftingOutcome {
@@ -1902,11 +2355,12 @@ export async function runOneShotDrafting(deps: OneShotDraftingDeps): Promise<One
       // B1：合法稿先记兜底账（含 lint / 弃牌风险快照），再决定是否回注——回注的正是这份稿，
       // 若后续 attempt 写坏，它必须仍可被抢救（含其留痕键，见下方兜底落盘点）。
       lastValid = { plan, attempt, lintFindings: lintIssues, burnRisk }
-      if (burnRisk.length > 0 && shouldFeedBackDiscardBurn(burn, burnRetries) && attempt < deps.repair) {
+      const burnBudget = deps.burnBudget ?? DISCARD_BURN_RETRY_BUDGET
+      if (burnRisk.length > 0 && shouldFeedBackDiscardBurn(burn, burnRetries, burnBudget) && attempt < deps.repair) {
         burnRetries++
         lastIssues = burn.issues
         lastIssuesHeader = "# The previous draft passed validation, but its own elemental-tuning discard selector can throw away cards this same plan depends on (self-sabotage); fix the selector as described below and output the full JSON again:"
-        console.log(`attempt ${attempt}: 弃牌自相残杀校验命中 ${burnRisk.length} 个 defId（${burnRisk.join(", ")}）→ 回注重试（独立预算 ${burnRetries}/${DISCARD_BURN_RETRY_BUDGET}，不占 --repair 的 lint 预算）`)
+        console.log(`attempt ${attempt}: 弃牌自相残杀校验命中 ${burnRisk.length} 个 defId（${burnRisk.join(", ")}）→ 回注重试（独立预算 ${burnRetries}/${burnBudget}，不占 --repair 的 lint 预算）`)
         for (const issue of burn.issues.slice(0, 10)) console.log(`  - ${issue}`)
         await record({ attempt, raw, validateIssues: [], lintFindings: lintIssues })
         continue
@@ -2004,7 +2458,7 @@ async function main() {
   if (args.generalPlanFile !== undefined) {
     try {
       const text = await readFile(args.generalPlanFile, "utf-8")
-      const parsed = parseFinalizedGeneralPlan(text, args.deck)
+      const parsed = parseFinalizedGeneralPlan(text, args.deck, args.evolutionV3)
       args.generalPlan = parsed
       args.generalPlanText = text
       console.log(`[Single] 已装载定稿 General：${args.generalPlanFile}（planId=${parsed.planId}）`)
@@ -2015,6 +2469,62 @@ async function main() {
     }
   }
 
+  // ── WP3 种群旗标的读入与前置校验（**任何 LLM 调用之前**）────────────────────────
+  //
+  // 三条都在这里 fail closed：
+  // ① 排除表 / 带过来的 TH 必须能读、能解析、能过 TH 判据（文本只搬不改）；
+  // ② TH 旁档目标**必须不存在**——旁档是本次被采纳 final 的产物，不覆盖、也不采信别处
+  //    预先写好的文件（防"先放一份 TH 再让流程跳过校验"）；
+  // ③ 种群旗标只对三轮以上协议成立（`--evolution-v3` 已强制 turns>=3，这里再钉一次，
+  //    避免将来放宽那条前置条件时悄悄退化）。
+  if (args.populationExcludeFile !== undefined) {
+    try {
+      args.populationExclude = parsePopulationExclude(await readFile(args.populationExcludeFile, "utf-8"))
+      console.log(`[population] 机制排除表 ${args.populationExclude.length} 条（${args.populationExcludeFile}）`)
+    } catch (e) {
+      console.error(`--population-exclude 读取或解析失败：${args.populationExcludeFile}（${e instanceof Error ? e.message : String(e)}）`)
+      process.exitCode = 1
+      return
+    }
+  }
+  if (args.populationThForwardFile !== undefined) {
+    try {
+      const text = await readFile(args.populationThForwardFile, "utf-8")
+      const carried = parsePopulationThForward(text)
+      const issues = populationThoughtSummaryIssues(carried)
+      if (issues.length > 0) {
+        throw new Error(`带过来的 TH 不达标：${issues.join("；")}`)
+      }
+      args.populationThForward = carried
+      console.log(`[population] 继承已采纳 TH（${args.populationThForwardFile}，${carried.length} 字符）：Single 只做对手特化，不重写 General TH`)
+    } catch (e) {
+      console.error(`--population-th-forward 读取或校验失败：${args.populationThForwardFile}（${e instanceof Error ? e.message : String(e)}）`)
+      process.exitCode = 1
+      return
+    }
+  }
+  // ③ 三轮以上协议：`--evolution-v3` 已强制 turns>=3，这里按"有任一 population 旗标"
+  //    再钉一次（将来若放宽那条前置条件，短 run 也不许悄悄退化——TH 只认被采纳的 final）。
+  const populationFlagsPresent = args.populationExcludeFile !== undefined
+    || args.populationThForwardFile !== undefined
+    || args.populationAuthorNote !== undefined
+  if (populationFlagsPresent && args.turns < 3) {
+    console.error("种群旗标要求 --turns >= 3（TH 只认被采纳的 final，短 run 没有 final 可认）")
+    process.exitCode = 1
+    return
+  }
+  if (args.populationAuthorNote !== undefined) {
+    if (existsSync(args.populationAuthorNote)) {
+      console.error(
+        `--population-author-note 目标已存在：${args.populationAuthorNote}`
+          + "（TH 旁档只写本次被采纳的 final；不覆盖、也不采信预置文件）",
+      )
+      process.exitCode = 1
+      return
+    }
+  }
+
+  if (args.evolutionV3) await reserveV3Output(args.out, "file")
   const selfDeck = DEFAULT_ASSETS_MANAGER.decode(args.deck)
   const opponentDeck = args.opponent.kind === "mirror"
     ? selfDeck
@@ -2073,7 +2583,7 @@ async function main() {
   // v1 臂不推导、不落旁档、不注入（提示词逐字节等于改动前）。
   let meshSection = ""
   let meshInput: MeshSkeletonInput | null = null
-  if (args.strategyForm === "v2") {
+  if (!args.evolutionV3 && args.strategyForm === "v2") {
     meshInput = {
       deckCode: args.deck,
       opponent: args.opponent,
@@ -2100,7 +2610,7 @@ async function main() {
   // 零候选 ⇒ 段为空串（逐字节退化）；旁档 `<out>.script-skeleton.json` 落推导器输出逐字 +
   // （有编译产物时）`compiled` 键。**骨架不自动采纳**（建议）。
   let scriptSection = ""
-  if (args.strategyForm === "v2" && args.optionSequences === "on") {
+  if (!args.evolutionV3 && args.strategyForm === "v2" && args.optionSequences === "on") {
     const derived = deriveScriptSkeletons(meshInput!)
     const anchor = anchorWithComboLines(anchorJson)
     const compiled = anchor !== null
@@ -2118,28 +2628,47 @@ async function main() {
     const counts = countScriptSkeletonAssembly({ derived, compiled })
     console.log(`[script-skeleton] 注入脚本骨架段（推导候选 ${counts.candidates} 个 / ${counts.steps} 步 / comboLines 编译 ${counts.compiled} 个 / notes ${derived.notes.length} 条，段 ${scriptSection.length} 字符${assembly.sidecar !== null ? `，落 ${args.out}.script-skeleton.json` : "，零候选 ⇒ 不落旁档"}）`)
   }
-  // ── V2 首段路线对照（author-only；`v2 && turns>=3 && 非 --candidates`）─────────────
+  // ── 首段路线对照（author-only；两条互斥门控，缺省路径不变）────────────────────────
   //
-  // 复审收口（④）：**首轮只给原始牌面**——intent-mesh / script 两个骨架段在对照受理后
-  // 才经 `buildRouteCompareFollowUp` 释放（mainAgentic 的 applyRouteCompare 返回
+  // - V2（缺省）：`v2 && turns>=3 && 非 --candidates`，多提案择一（`selectedRoute`）；
+  // - V3（显式 opt-in）：`--evolution-v3` 且 `turns>=3` 且非 --candidates，把「择一」换成
+  //   **单树内条件多轴声明**（共用前手 + 无权主轴 + 关键牌分支 + 各轴 R1 骰费总账 + 末能量）。
+  //   V3 同时是**四臂统一关闭机械骨架**的契约：stage 不携带骨架文本，受理反馈只回放声明。
+  //
+  // 复审收口（④，V2 口径）：**首轮只给原始牌面**——intent-mesh / script 两个骨架段在对照
+  // 受理后才经 `buildRouteCompareFollowUp` 释放（mainAgentic 的 applyRouteCompare 返回
   // `followUp`，agent-loop 原样追加进受理轮 feedback）。因此 stage 非 null 时
   // `buildUserPrompt` 收到的是空骨架串 ⇒ “冻结档”里的首轮 user 与真实首轮一致。
   //
   // 额外上下文（anchor / 定稿 General）如实标注进用户段：有它们就**不声称盲测**。
-  const routeCompareStage = isV2RouteCompareStageEnabled({ strategyForm: args.strategyForm, turns: args.turns, candidates: args.candidates })
-    ? buildRouteCompareStage({
-      characterDefIds: selfDeck.characters,
-      cardDefIds: selfDeck.cards,
-      skillDefIds: deckSkillDefIdsOf(selfDeck, gameDataOf(args.gameVersion)),
-      cardVocabulary: cardVocabularyOf(args.gameVersion),
-      skillOwner: skillOwnerOf(args.gameVersion),
-      extraContext: [
-        ...(args.anchor ? ["the pre-game strategy anchor"] : []),
-        ...(args.generalPlan !== undefined ? ["the finalized General plan"] : []),
-        ...(args.promptPrefix !== undefined && args.promptPrefix.trim().length > 0 ? ["an injected prompt prefix"] : []),
-      ],
-    })
-    : null
+  /** 两条契约共用的域集/上下文输入（惰性：只在门控成立时求值，v1 / 短 run 零开销） */
+  const routeCompareSharedInput = () => ({
+    characterDefIds: selfDeck.characters,
+    cardDefIds: selfDeck.cards,
+    skillDefIds: deckSkillDefIdsOf(selfDeck, gameDataOf(args.gameVersion)),
+    cardVocabulary: cardVocabularyOf(args.gameVersion),
+    skillOwner: skillOwnerOf(args.gameVersion),
+    extraContext: [
+      ...(args.anchor ? ["the pre-game strategy anchor"] : []),
+      ...(args.generalPlan !== undefined ? ["the finalized General plan"] : []),
+      ...(args.promptPrefix !== undefined && args.promptPrefix.trim().length > 0 ? ["an injected prompt prefix"] : []),
+    ],
+  })
+  const routeCompareStage: RouteCompareAnyStage | null = args.evolutionV3
+    ? (isV3RouteCompareStageEnabled({ evolutionV3: true, turns: args.turns, candidates: args.candidates })
+      ? buildRouteCompareV3Stage({
+        ...routeCompareSharedInput(),
+        // 末能量上限（引擎静态数据 maxEnergy.initialValue）；缺数据 ⇒ 该角色只查非负整数。
+        // 可选链是**防御性**的：角色定义若缺 varConfigs/maxEnergy，宁可不设上限也不炸整轮起草。
+        characterEnergyMax: new Map(selfDeck.characters.flatMap((id) => {
+          const max = gameDataOf(args.gameVersion).characters.get(id)?.varConfigs?.maxEnergy?.initialValue
+          return typeof max === "number" ? [[id, max] as const] : []
+        })),
+      })
+      : null)
+    : (isV2RouteCompareStageEnabled({ strategyForm: args.strategyForm, turns: args.turns, candidates: args.candidates })
+      ? buildRouteCompareStage(routeCompareSharedInput())
+      : null)
   const user = await buildUserPrompt(
     args,
     anchorJson,
@@ -2147,8 +2676,9 @@ async function main() {
     routeCompareStage === null ? meshSection : "",
     routeCompareStage === null ? scriptSection : "",
   )
-  // 骨架段：对照模式下延后到受理 feedback；否则（无对照）为空串（不重复注入）
-  const routeCompareFollowUp = routeCompareStage === null
+  // 骨架段：V2 对照模式下延后到受理 feedback；V3 **四臂统一无骨架** ⇒ 恒空串
+  // （V3 的受理反馈由 applyRouteCompare 按已受理声明现算，见 buildRouteCompareV3FollowUp）。
+  const routeCompareFollowUp = routeCompareStage === null || routeCompareStage.contract === ROUTE_COMPARE_V3_CONTRACT
     ? ""
     : buildRouteCompareFollowUp([meshSection, scriptSection])
   const vsNote = args.opponentSetCodes
@@ -2159,7 +2689,9 @@ async function main() {
   // 本次调用的系统提示词（与各路径的实际 chat 调用**同一构造**：作者系统提示词里
   // `# Rule economy` 等压缩片段的载体）。在落旁档前算一次并按路径透传下去，
   // 保证旁档与实发提示词逐字节一致。
-  const system = authorSystemPromptFor({
+  const baseSystem = authorSystemPromptFor({
+    evolutionV3: args.evolutionV3,
+    evolutionV4: args.evolutionV4,
     candidates: args.candidates,
     turns: args.turns,
     moduleBudget: args.moduleBudget,
@@ -2170,6 +2702,12 @@ async function main() {
     decisionClauses: args.decisionClauses,
     optionSequences: args.optionSequences,
   })
+  const system = args.v3PromptFix || args.v3DefaultOpener || args.v3IndependentSingle
+    ? applyV3PromptFixes(baseSystem, {
+        defaultOpener: args.v3DefaultOpener === true,
+        independentSingle: args.v3IndependentSingle === true,
+      })
+    : baseSystem
 
   // 动态系统/用户组合：系统段是**静态** schema + 纪律（不含任何牌组 id，也不预填动作
   // 序列），用户段给本次牌组的角色 id / 额外上下文标注与用法。门控不成立 ⇒ 不拼、
@@ -2178,7 +2716,11 @@ async function main() {
   const systemWithStage = routeCompareStage === null ? system : `${system}\n\n${routeCompareStage.systemSection}`
   const userWithStage = routeCompareStage === null ? user : `${user}\n\n${routeCompareStage.userSection}`
   if (routeCompareStage !== null) {
-    console.log(`[route-compare] V2 首段路线对照启用（turns=${args.turns}，角色域 ${routeCompareStage.characterDefIds.length} / 卡域 ${routeCompareStage.cardDefIds.length} / 技能域 ${routeCompareStage.skillDefIds.length}；首轮 hold back 骨架 ${routeCompareFollowUp.length} 字符，受理后释放；系统段 ${routeCompareStage.systemSection.length} 字符 / 用户段 ${routeCompareStage.userSection.length} 字符；静态校验，无模拟器）`)
+    if (routeCompareStage.contract === ROUTE_COMPARE_V3_CONTRACT) {
+      console.log(`[route-compare] V3 条件多轴声明启用（turns=${args.turns}，角色域 ${routeCompareStage.characterDefIds.length} / 卡域 ${routeCompareStage.cardDefIds.length} / 技能域 ${routeCompareStage.skillDefIds.length}；四臂统一：机械骨架全程扣留（${routeCompareStage.skeletonPolicy}），受理反馈只回放已受理声明；R1 账本 start=${ROUTE_R1_START_DICE}；系统段 ${routeCompareStage.systemSection.length} 字符 / 用户段 ${routeCompareStage.userSection.length} 字符；静态校验，无模拟器）`)
+    } else {
+      console.log(`[route-compare] V2 首段路线对照启用（turns=${args.turns}，角色域 ${routeCompareStage.characterDefIds.length} / 卡域 ${routeCompareStage.cardDefIds.length} / 技能域 ${routeCompareStage.skillDefIds.length}；首轮 hold back 骨架 ${routeCompareFollowUp.length} 字符，受理后释放；系统段 ${routeCompareStage.systemSection.length} 字符 / 用户段 ${routeCompareStage.userSection.length} 字符；静态校验，无模拟器）`)
+    }
   }
 
   // 首轮 SYSTEM + USER 全文落旁档（与 reflect 的 `<out>.prompt.txt` 同形态，
@@ -2208,6 +2750,13 @@ async function main() {
 
   // one-shot 修复循环（B1 起收在 `runOneShotDrafting`：合法稿兜底 + drafts 旁档；
   // 末稿合法路径的产物字节与 console 行与改动前逐字节一致）
+  const rawOneShotSystem = applyV4AuthorOverlay(authorSystemPrompt(args.compressionPrompt, args.sequenceFields, args.strategyForm, args.decisionClauses, args.optionSequences, args.evolutionV3), args.evolutionV4 === true)
+  const oneShotSystem = args.v3PromptFix || args.v3DefaultOpener || args.v3IndependentSingle
+    ? applyV3PromptFixes(rawOneShotSystem, {
+        defaultOpener: args.v3DefaultOpener === true,
+        independentSingle: args.v3IndependentSingle === true,
+      })
+    : rawOneShotSystem
   const oneShot = await runOneShotDrafting({
     out: args.out,
     repair: args.repair,
@@ -2217,7 +2766,8 @@ async function main() {
     // 时**旁档与实发提示词不一致**（实发缺条款 ⇒ 处理臂静默跑成控制臂）。
     // 影响面：仅 `--decision-discipline <非空>` + one-shot 路径的**实发**字节变化（正是该 bug
     // 的修复面）；缺省 off（[]）与既有 sha 基线逐字节不变（该调用点此前无 sha 基线覆盖，见报告）。
-    system: authorSystemPrompt(args.compressionPrompt, args.sequenceFields, args.strategyForm, args.decisionClauses, args.optionSequences),
+    // V4 opt-in：叠加 V4 条款（关掉时原样返回同一字符串 ⇒ 旧臂逐字节不变）
+    system: oneShotSystem,
     user,
     seed: args.seed,
     chat: (req) => chatCompletion({
@@ -2232,8 +2782,14 @@ async function main() {
       model: args.model,
     }),
     prepare: (parsed) => prepareCandidate(parsed, args, validCtx),
-    validate: (plan) => validateGamePlan(plan, validCtx, authorValidationOptions(args)),
-    lint: (plan) => lintPlan(plan, lintCtx, authorLintOptions(args.compressionPrompt)),
+    validate: (plan) => {
+      const validation = validateGamePlan(plan, validCtx, authorValidationOptions(args))
+      if (!validation.ok) return validation
+      // V4 结构闸（`--evolution-v4` 独有）：validate 通过后追加；关闭时 returns [] ⇒ 旧臂不变
+      const stageIssues = v4StageGateIssues(plan, args.evolutionV4 && args.generalPlanFile === undefined)
+      return stageIssues.length > 0 ? { ok: false, issues: stageIssues } : validation
+    },
+    lint: (plan) => lintPlan(plan, lintCtx, authorLintOptions(args.compressionPrompt, args.evolutionV3)),
     // ③ 落盘前差集校验（判据内核与 ⑨b 同源；命中即独立预算回注一次，预算用尽则留痕落盘）
     burn: (plan) => checkDiscardBurn(plan, lintCtx),
   })

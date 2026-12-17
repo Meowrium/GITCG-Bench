@@ -133,6 +133,81 @@ function mergedIntents(result: PlanPatchApplyResult): PlanIntentV2[] {
   return ((result.plan as unknown as GamePlanV2).intents ?? [])
 }
 
+describe("opt-in V4 tactical patches", () => {
+  const flags = { evolutionV3: true, evolutionV4: true }
+  const cond = (field: string, value: unknown) => [{ field, op: "==", value }]
+  const create = [
+    { op: "revise_opening", section: "reroll", entries: [{ buckets: [{ kind: "element", element: "cryo", count: "2", priority: "1" }], intentIds: "a", keepOmni: false, minKeep: "1", when: cond("opponent.nextActive.hp", "4"), reason: "burst" }], reason: "use burst dice" },
+    { op: "revise_on_defeat_choose_active", entries: [{ targetDefId: "1605", when: cond("opponent.active.frozen", true), reason: "recover" }], reason: "change forced replacement" },
+    { op: "revise_hand_policy", handPolicy: { protect: { cardDefId: "330002", priority: "2", lastRound: "4", when: cond("opponent.characters.withAura.cryo.count", "1") } }, reason: "save combo" },
+    { op: "revise_intent", intentRef: "a", phaseClass: "opening", allowEarlyEndForInitiative: true, handPolicy: { latePlayMaxRound: { cardDefId: "330002", round: "3" } }, entry_when: cond("opponent.nextActive.hp", "7"), success_when: cond("endPhase.ifBothEndNow.opponent.active.projectedHp", "0"), reason: "stage plan" },
+  ]
+  const parse = (ops: unknown[]) => {
+    const r = parsePlanPatchCommand({ ops }, flags)
+    if (!r.ok) throw new Error(r.errors.join("; "))
+    return r.cmd
+  }
+  const tree = () => baseV2() as unknown as GamePlanV1
+
+  it("replaces, updates, and removes fields without revising the input or unrelated intent rules", () => {
+    const input = tree()
+    const cmd = parse(create)
+    const r = applyPlanPatch(input, cmd, flags)
+    if (!r.ok) throw new Error(r.errors.join("; "))
+    expect(r.plan.opening.reroll).toMatchObject([{ buckets: [{ count: 2, priority: 1 }], keepOmni: false, intentIds: ["a"], minKeep: 1, when: cond("opponent.nextActive.hp", 4) }])
+    expect(r.plan.onDefeatChooseActive).toMatchObject([{ targetDefId: 1605, when: cond("opponent.active.frozen", true) }])
+    expect(r.plan.handPolicy).toEqual({ protect: [{ cardDefId: 330002, priority: 2, lastRound: 4, when: cond("opponent.characters.withAura.cryo.count", 1) }] })
+    const a = mergedIntents(r)[0]!
+    expect(a).toMatchObject({ phaseClass: "opening", allowEarlyEndForInitiative: true, handPolicy: { latePlayMaxRound: [{ cardDefId: 330002, round: 3 }] }, entry_when: cond("opponent.nextActive.hp", 7), success_when: cond("endPhase.ifBothEndNow.opponent.active.projectedHp", 0), rules: mesh()[0]!.rules })
+    const update = applyPlanPatch(r.plan, parse([
+      { op: "revise_intent", intentRef: "a", phaseClass: "close", allowEarlyEndForInitiative: false, reason: "now a closer" },
+      { op: "revise_hand_policy", handPolicy: { preferDiscard: [{ cardDefId: 330002 }] }, reason: "component obsolete" },
+    ]), flags)
+    if (!update.ok) throw new Error(update.errors.join("; "))
+    expect(update.plan.handPolicy).toEqual({ preferDiscard: [{ cardDefId: 330002 }] })
+    expect(mergedIntents(update)[0]).toMatchObject({ phaseClass: "close", allowEarlyEndForInitiative: false, handPolicy: a.handPolicy })
+    const removed = applyPlanPatch(update.plan, parse([
+      { op: "revise_opening", section: "reroll", entries: null, reason: "restore unscoped roll" },
+      { op: "revise_on_defeat_choose_active", entries: null, reason: "restore default replacement" },
+      { op: "revise_hand_policy", handPolicy: null, reason: "remove top level policy" },
+      { op: "revise_intent", intentRef: "a", phaseClass: null, handPolicy: null, allowEarlyEndForInitiative: null, reason: "remove annotations" },
+    ]), flags)
+    if (!removed.ok) throw new Error(removed.errors.join("; "))
+    for (const k of ["handPolicy", "onDefeatChooseActive"]) expect(removed.plan).not.toHaveProperty(k)
+    for (const k of ["allowEarlyEndForInitiative", "phaseClass", "handPolicy"]) expect(mergedIntents(removed)[0]).not.toHaveProperty(k)
+    expect(removed.plan.opening.reroll).toEqual([])
+    expect(input).toEqual(tree())
+  })
+
+  it("routes new ops to the nominated portfolio layer; raw validation never silently coerces numeric strings", () => {
+    const parent = { general: tree(), singles: [{ label: "special", plan: tree() }] }
+    expect(applyPlanPatch(parent, parse(create), flags).ok).toBe(false)
+    const targeted = parse(create.map(op => ({ ...op, layer: "single:special" })))
+    const r = applyPlanPatch(parent, targeted, flags)
+    if (!r.ok) throw new Error(r.errors.join("; "))
+    expect(r.touchedLayers).toEqual(["single:special"])
+    expect(r.portfolio.general).toEqual(parent.general)
+    expect(r.portfolio.singles[0]!.plan.onDefeatChooseActive?.[0]!.targetDefId).toBe(1605)
+    expect(r.verdicts.map(v => v.ruleRef)).toContain("single:special:handPolicy")
+    const raw = applyPlanPatch(tree(), parse([create[1]]), { ...flags, preserveRawFields: true })
+    if (!raw.ok) throw new Error(raw.errors.join("; "))
+    expect(raw.plan.onDefeatChooseActive?.[0]!.targetDefId).toBe("1605")
+  })
+
+  it("rejects new syntax at both legacy entry points; existing generic payload ops keep their contract", () => {
+    const off = { evolutionV3: true }
+    for (const op of create.slice(1)) {
+      expect(parsePlanPatchCommand({ ops: [op] }, off).ok).toBe(false)
+      expect(applyPlanPatch(tree(), parse([op]), off).ok).toBe(false)
+    }
+    expect(parsePlanPatchCommand({ ops: [create[0]] }, off).ok).toBe(true)
+    for (const op of [
+      { op: "revise_hand_policy", handPolicy: [] }, { op: "revise_on_defeat_choose_active", entries: {} },
+      { op: "revise_intent", intentRef: "a", phaseClass: "middle" }, { op: "revise_intent", intentRef: "a", allowEarlyEndForInitiative: "true" },
+    ]) expect(parsePlanPatchCommand({ ops: [{ ...op, reason: "check shape" }] }, flags).ok).toBe(false)
+  })
+})
+
 describe("基线回放核验（三态测试的地基）", () => {
   it("基线键面 = a 局部规则 → b 局部规则（entry → edge → 停留）", () => {
     expect(keysOf(baseV2())).toEqual(["intent:a:global:1", "intent:b:global:2", "intent:b:global:2"])

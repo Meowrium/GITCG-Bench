@@ -1287,6 +1287,83 @@ describe("①c 跨 scope 遮蔽（F4：global 早位 ⊆ phase 晚位，review �
   })
 })
 
+describe("① preview 优先级阶梯豁免（早位 kills/damage_min + 晚位不同动作；T4/T7 公开 feedback 同型）", () => {
+  const chain = (p: GamePlanV1) => lintPlan(p).filter((f) => f.kind === "chain")
+  const inclusion = (p: GamePlanV1) => chain(p).filter((f) => f.message.includes("condition inclusion"))
+  const identicalWhen = (p: GamePlanV1) => chain(p).filter((f) => f.message.includes("when is identical"))
+  const cross = (p: GamePlanV1) => chain(p).filter((f) => f.message.includes("cross-scope shadowing"))
+  const gate = { field: "dice.total", op: ">=", value: 3 } as const
+  const energyFull = { field: "self.active.energy", op: ">=", value: "$self.active.maxEnergy" } as const
+  const hpLow = { field: "self.active.hp", op: "<=", value: 4 } as const
+
+  it("T4 实况同型（同 scope）：kills 早位 ⊆ 晚位 burst / playCard ⇒ 不再报 condition inclusion", () => {
+    // 证据：attempt-1 T4 的公开 feedback「rules[2]/rules[9] condition inclusion: when of
+    // rules[1] (priority 100) ⊆ when of this rule」——rules[1] = {when:[dice.total>=3],
+    // then:{useSkill, kills:true}}。晚位是**另一个动作**（满能爆发 / 打出派蒙），
+    // 没有斩杀候选时照常命中，属正常优先级阶梯。
+    const p = plan([
+      { priority: 100, when: [gate], then: { action_case: "useSkill", kills: true }, reason: "斩杀优先" },
+      { priority: 101, when: [gate, energyFull], then: { action_case: "useSkill", skill_type: "burst" }, reason: "满能爆发" },
+      { priority: 113, when: [gate, { field: "self.supports.has.322001", op: "==", value: false }], then: { action_case: "playCard", card_def_id: 322001 }, reason: "派蒙" },
+    ])
+    expect(inclusion(p)).toEqual([])
+    // 早位规则本身仍可被其它判据命中（这里不该被 ①b 误报：when 非恒真）
+    expect(chain(p).filter((f) => f.message.includes("tautological gate"))).toEqual([])
+  })
+
+  it("同 when（identical）+ 不同动作 ⇒ 同样不报「when is identical」伪遮蔽", () => {
+    const p = plan([
+      { priority: 100, when: [gate], then: { action_case: "useSkill", kills: true }, reason: "斩杀优先" },
+      { priority: 105, when: [gate], then: { action_case: "useSkill", skill_type: "burst" }, reason: "同条件爆发" },
+    ])
+    expect(identicalWhen(p)).toEqual([])
+    expect(inclusion(p)).toEqual([])
+  })
+
+  it("damage_min 早位 + 不同动作 ⇒ 不报 condition inclusion", () => {
+    const p = plan([
+      { priority: 100, when: [gate], then: { action_case: "useSkill", damage_min: 5 }, reason: "高伤优先" },
+      { priority: 101, when: [gate, hpLow], then: { action_case: "switchActive", target: 1605 }, reason: "转防守" },
+    ])
+    expect(inclusion(p)).toEqual([])
+  })
+
+  it("跨 scope（global kills 早位 ⊆ phase 晚位、不同动作）⇒ 不报 cross-scope shadowing", () => {
+    const p = plan([{ priority: 100, when: [gate], then: { action_case: "useSkill", kills: true }, reason: "global 斩杀" }])
+    p.phases = [{
+      phaseId: "burst_window",
+      when: [{ field: "self.active.energy", op: ">=", value: "$self.active.maxEnergy" }] as WhenConditionV1[],
+      rules: [{ priority: 105, when: [gate, hpLow], then: { action_case: "switchActive", target: 1605 }, reason: "phase 转防守" }],
+    }]
+    expect(cross(p)).toEqual([])
+  })
+
+  it("保留：同过滤 + 同动作（两侧 then 完全相同）⇒ 仍是必然遮蔽 / 真重复", () => {
+    const sameThen = { action_case: "useSkill", kills: true } as const
+    const subset = plan([
+      { priority: 100, when: [gate], then: sameThen, reason: "斩杀（窄）" },
+      { priority: 101, when: [gate, hpLow], then: sameThen, reason: "斩杀（超集，但同过滤同动作）" },
+    ])
+    expect(inclusion(subset)).toHaveLength(1)
+    expect(inclusion(subset)[0]!.message).toContain("condition inclusion: when of rules[0] (priority 100)")
+
+    const identicalPair = plan([
+      { priority: 100, when: [gate], then: sameThen, reason: "斩杀 A" },
+      { priority: 101, when: [gate], then: sameThen, reason: "斩杀 B（同 when 同 then）" },
+    ])
+    expect(identicalWhen(identicalPair)).toHaveLength(1)
+  })
+
+  it("反例（判据未被整体放宽）：早位不带 preview 过滤时，条件包含仍照旧回注", () => {
+    const p = plan([
+      { priority: 100, when: [gate], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "普攻（无过滤）" },
+      { priority: 101, when: [gate, energyFull], then: { action_case: "useSkill", skill_type: "burst" }, reason: "满能爆发" },
+    ])
+    expect(inclusion(p)).toHaveLength(1)
+    expect(inclusion(p)[0]!.message).toContain("condition inclusion: when of rules[0] (priority 100)")
+  })
+})
+
 describe("①b 判据 A：恒真闸（when 为空 / 全部条件构造性恒真）", () => {
   const tautology = (p: GamePlanV1) => lintPlan(p).filter((f) => f.message.includes("tautological gate"))
 
@@ -1329,6 +1406,44 @@ describe("①b 判据 A：恒真闸（when 为空 / 全部条件构造性恒真�
     const p = plan([{ priority: 99, when: [], then: { action_case: "useSkill" }, reason: "global catch-all" }])
     p.phases = [{ phaseId: "early", when: [], rules: [{ priority: 99, when: undefined, then: { action_case: "useSkill" }, reason: "phase catch-all" }] }]
     expect(tautology(p)).toEqual([])
+  })
+
+  it("preview 硬过滤（kills / damage_min）不是恒真闸：不报伪遮蔽", () => {
+    // kills / damage_min 在候选预演上求值：不满足时该拍不产候选，规则自动穿透到后续
+    // 规则（action-match.ts 的 thenMiss 四分记 preview-filtered）⇒ 旧实现把它报成
+    // "first-matches everywhere ... shadows all later rules" 是假阳性（伪遮蔽）。
+    const withDeclareEnd = (then: DecisionRuleV1["then"]) => plan([
+      { priority: 5, when: [], then, reason: "空 when + preview 过滤" },
+      { priority: 8, when: [{ field: "self.active.hp", op: "<=", value: 4 }], then: { action_case: "declareEnd" }, reason: "后手" },
+    ])
+    expect(tautology(withDeclareEnd({ action_case: "useSkill", skill_type: "normal_attack", kills: true }))).toEqual([])
+    expect(tautology(withDeclareEnd({ action_case: "useSkill", skill_type: "normal_attack", damage_min: 5 }))).toEqual([])
+    // 反例：同一条空 when 规则去掉 preview 过滤后仍报（判据没有被整体放松）
+    expect(tautology(withDeclareEnd({ action_case: "useSkill", skill_type: "normal_attack" })).map((f) => f.path)).toEqual(["rules[0]"])
+    // V3 回注分层不复活这条假阳性（advisory 通道同样不产出）
+    const v3 = lintPlan(withDeclareEnd({ action_case: "useSkill", skill_type: "normal_attack", kills: true }), undefined, { evolutionV3: true })
+      .filter((f) => f.message.includes("tautological gate"))
+    expect(v3).toEqual([])
+  })
+
+  it("preview 豁免不漏报真重复：同过滤条件 + 同动作仍走 ① 的链级配对通道", () => {
+    // ①b 只是「单规则恒真闸」的措辞；**真重复**由 ① 的链级配对报（bothEmpty / identical）。
+    // 豁免 ①b 不得把这两支一起关掉——否则同 filters 同动作的死规则会静默消失。
+    const sameEmptyWhen = plan([
+      { priority: 1, when: [], then: { action_case: "useSkill", skill_type: "normal_attack", kills: true }, reason: "a" },
+      { priority: 2, when: [], then: { action_case: "useSkill", skill_type: "normal_attack", kills: true }, reason: "b" },
+    ])
+    const emptyFindings = lintPlan(sameEmptyWhen)
+    expect(emptyFindings.filter((f) => f.message.includes("tautological gate"))).toEqual([])
+    expect(emptyFindings.filter((f) => f.message.includes("when is always-true for both this rule and"))).toHaveLength(1)
+
+    const sameTautologicalWhen = plan([
+      { priority: 1, when: [{ field: "round", op: ">=", value: 1 }], then: { action_case: "useSkill", skill_type: "elemental_skill", damage_min: 4 }, reason: "a" },
+      { priority: 2, when: [{ field: "round", op: ">=", value: 1 }], then: { action_case: "useSkill", skill_type: "elemental_skill", damage_min: 4 }, reason: "b" },
+    ])
+    const identicalFindings = lintPlan(sameTautologicalWhen)
+    expect(identicalFindings.filter((f) => f.message.includes("tautological gate"))).toEqual([])
+    expect(identicalFindings.filter((f) => f.message.includes("when is identical to"))).toHaveLength(1)
   })
 
   it("畸形 when / field / then 不触发 TypeError（validate 应先给具体路径）", () => {

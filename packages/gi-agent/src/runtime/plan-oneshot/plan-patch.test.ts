@@ -350,15 +350,13 @@ describe("applyPlanPatch 层协议（Phase 3a，G5-3）", () => {
 })
 
 describe("N6 unknown-keys 报错：合法键清单 + 旗标写侧专用说明", () => {
-  it("revise/add 带 sets/setsTurn：列合法键 + 指明「patch 不可表达、走全量 draft/final」，不再归因系统字段", () => {
+  it("revise 只允许 sets/setsTurn=null 清空；revise 非 null 与 add 带 sets/setsTurn 仍走全量 draft/final 指引", () => {
     const r = parsePlanPatchCommand({ ops: [{ op: "revise", ruleRef: "global:5", sets: ["x"], reason: "r" }] })
     expect(r.ok).toBe(false)
     if (r.ok) return
     const text = r.errors.join("\n")
-    expect(text).toContain("allowed keys for revise: op / ruleRef / when / then / insertBefore / reason / falsifiableClaim")
-    expect(text).toContain("sets cannot be expressed as a patch op")
+    expect(text).toContain("only null is allowed on revise to clear a dead flag writer")
     expect(text).toContain("full draft/final")
-    expect(text).not.toContain("system fields")
 
     const r2 = parsePlanPatchCommand({ ops: [{ op: "add", then: { action_case: "declareEnd" }, setsTurn: ["x"], reason: "r" }] })
     expect(r2.ok).toBe(false)
@@ -1765,5 +1763,205 @@ describe("insertBefore patch support (add / revise)", () => {
       ops: [{ op: "revise", ruleRef: "intent:setup_oz:global:1", insertBefore: "global:5", reason: "invalid" }],
     })
     expect(badReviseIntentLocal.ok).toBe(false)
+  })
+
+  it("supports clearing sets and setsTurn via revise null while keeping rule behavior intact", () => {
+    const base: GamePlanV1 = {
+      version: "GamePlanV1",
+      planId: "flag000001",
+      parentPlanId: null,
+      createdAt: "2026-12-02T00:00:00.000Z",
+      author: "manual",
+      context: { deckCode: "D", opponent: { kind: "unknown_deck" } },
+      predictions: { winRateEstimate: 0.5, expectedRounds: 7, confidence: 0.5, keyThreats: [] },
+      opening: { chooseActive: [], mulligan: [], reroll: [] },
+      phases: [],
+      rules: [
+        { priority: 2, when: [{ field: "dice.total", op: ">=", value: 2 }], then: { action_case: "playCard", card_def_id: 333002 }, sets: ["game_buff"], reason: "adeptus" },
+        { priority: 4, when: [{ field: "dice.total", op: ">=", value: 1 }], then: { action_case: "elementalTuning" }, setsTurn: ["tuned_once"], reason: "tune" },
+      ],
+      fallback: { policy: "conservative" },
+    }
+
+    const parsed = parsePlanPatchCommand({
+      ops: [
+        { op: "revise", ruleRef: "global:2", sets: null, reason: "clear dead game flag writer" },
+        { op: "revise", ruleRef: "global:4", setsTurn: null, when: [{ field: "dice.total", op: ">=", value: 2 }], reason: "clear dead turn flag and tighten dice" },
+      ],
+    })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    const applied = applyPlanPatch(base, parsed.cmd)
+    expect(applied.ok).toBe(true)
+    if (!applied.ok) return
+    const r2 = applied.plan.rules.find((r) => r.priority === 2)
+    const r4 = applied.plan.rules.find((r) => r.priority === 4)
+    expect(r2).toBeDefined()
+    expect(r2?.sets).toBeUndefined()
+    expect(r2?.then).toEqual({ action_case: "playCard", card_def_id: 333002 })
+    expect(r4).toBeDefined()
+    expect(r4?.setsTurn).toBeUndefined()
+    expect(r4?.when).toEqual([{ field: "dice.total", op: ">=", value: 2 }])
+  })
+})
+
+// ── WP1：分层意图键的 patch 解析与应用（evolutionV3 opt-in）──────────────────
+describe("WP1 分层意图键：patch 解析应用 + 锚点索引（evolutionV3 opt-in）", () => {
+  const intentRule = (priority: number, reason = `i${priority}`) =>
+    ({ priority, then: { action_case: "declareEnd" as const }, reason })
+
+  /** 两层树：general 与 single 声明**同名**意图 setup（碰撞现场） */
+  function v2Portfolio(firstMoves: 0 | 1 | 2 = 0): { general: GamePlanV1; singles: Array<{ label: string; plan: GamePlanV1 }> } {
+    const make = (planId: string, rulePriority: number, intentPriority: number): GamePlanV1 => ({
+      version: "GamePlanV2",
+      planId,
+      parentPlanId: null,
+      createdAt: "2026-12-04T00:00:00.000Z",
+      author: "manual",
+      context: { deckCode: "ABC", opponent: { kind: "unknown_deck" } },
+      predictions: { winRateEstimate: 0.5, expectedRounds: 7, confidence: 0.5, keyThreats: [] },
+      opening: {
+        chooseActive: Array.from({ length: firstMoves }, () => ({ characterDefId: 1104, reason: "opening" })),
+        mulligan: [],
+        reroll: [],
+      },
+      phases: [],
+      rules: [{ priority: rulePriority, then: { action_case: "declareEnd" }, reason: "floor" }],
+      intents: [{
+        id: "setup",
+        entry_priority: 1,
+        entry_when: [],
+        rules: [intentRule(intentPriority)],
+        next: [],
+      }],
+      fallback: { policy: "conservative" },
+    } as unknown as GamePlanV1)
+    return {
+      general: make("ge0000000001", 10, 3),
+      singles: [{ label: "hongniu", plan: make("si0000000001", 20, 7) }],
+    }
+  }
+
+  it("缺省开关：分层意图键仍是非法 ruleRef（旧行为逐字节不变）", () => {
+    const parsed = parsePlanPatchCommand({
+      ops: [{ op: "revise", ruleRef: "general:intent:setup:global:3", when: [], reason: "r" }],
+    })
+    expect(parsed.ok).toBe(false)
+    if (parsed.ok) return
+    expect(parsed.errors.join("\n")).toContain("ruleRef is invalid")
+
+    const applied = applyPlanPatch(v2Portfolio(), {
+      ops: [{ op: "revise", ruleRef: "general:intent:setup:global:3", when: [], reason: "r" }],
+    })
+    expect(applied.ok).toBe(false)
+    if (applied.ok) return
+    expect(applied.errors.join("\n")).toContain("ruleRef is invalid")
+  })
+
+  it("V3：parsePlanPatchCommand 接受分层意图键；旧无前缀意图键在 portfolio 下仍被拒并给出新指引", () => {
+    const ok = parsePlanPatchCommand(
+      { ops: [{ op: "revise", ruleRef: "single:hongniu:intent:setup:global:7", when: [], reason: "r" }] },
+      { evolutionV3: true },
+    )
+    expect(ok.ok).toBe(true)
+
+    const bare = applyPlanPatch(v2Portfolio(), {
+      ops: [{ op: "remove", ruleRef: "intent:setup:global:3", reason: "r" }],
+    }, { evolutionV3: true })
+    expect(bare.ok).toBe(false)
+    if (bare.ok) return
+    expect(bare.errors.join("\n")).toContain("without a layer prefix cannot be resolved on a portfolio target")
+    expect(bare.errors.join("\n")).toContain("general:intent:<id>:global:<priority>")
+  })
+
+  it("V3：两层同名意图互不碰撞——revise/remove 各自命中本层的意图局部规则", () => {
+    const target = v2Portfolio()
+    const revised = applyPlanPatch(target, {
+      ops: [
+        { op: "revise", ruleRef: "general:intent:setup:global:3", when: [{ field: "dice.total", op: ">=", value: 2 }], reason: "general intent" },
+        { op: "remove", ruleRef: "single:hongniu:intent:setup:global:7", reason: "single intent" },
+      ],
+    }, { evolutionV3: true })
+    expect(revised.ok).toBe(true)
+    if (!revised.ok) return
+    const generalIntents = (revised.portfolio.general as unknown as { intents: Array<{ id: string; rules: Array<{ priority: number; when?: unknown }> }> }).intents
+    const singleIntents = (revised.portfolio.singles[0].plan as unknown as { intents: Array<{ id: string; rules: Array<{ priority: number }> }> }).intents
+    expect(generalIntents.find((i) => i.id === "setup")?.rules.find((r) => r.priority === 3)?.when)
+      .toEqual([{ field: "dice.total", op: ">=", value: 2 }])
+    expect(singleIntents.find((i) => i.id === "setup")?.rules).toEqual([])
+    // 未触及的 floor 规则不动
+    expect(revised.portfolio.general.rules[0].priority).toBe(10)
+  })
+
+  it("V3：意图不存在 / 层不存在 / 意图内 phase 作用域一律拒收（闭集）", () => {
+    const missingIntent = applyPlanPatch(v2Portfolio(), {
+      ops: [{ op: "remove", ruleRef: "general:intent:nope:global:3", reason: "r" }],
+    }, { evolutionV3: true })
+    expect(missingIntent.ok).toBe(false)
+    if (missingIntent.ok) return
+    expect(missingIntent.errors.join("\n")).toContain('intent "nope" does not exist in layer general')
+
+    const missingLayer = applyPlanPatch(v2Portfolio(), {
+      ops: [{ op: "remove", ruleRef: "single:nope:intent:setup:global:7", reason: "r" }],
+    }, { evolutionV3: true })
+    expect(missingLayer.ok).toBe(false)
+    if (missingLayer.ok) return
+    expect(missingLayer.errors.join("\n")).toContain("the ruleRef layer does not exist")
+
+    const missingRule = applyPlanPatch(v2Portfolio(), {
+      ops: [{ op: "remove", ruleRef: "general:intent:setup:global:99", reason: "r" }],
+    }, { evolutionV3: true })
+    expect(missingRule.ok).toBe(false)
+    if (missingRule.ok) return
+    expect(missingRule.errors.join("\n")).toContain('does not exist in intent "setup" of layer general')
+  })
+
+  it("V3：单树目标不接受分层意图键（单树无层语义）", () => {
+    const tree = v2Portfolio().general
+    const applied = applyPlanPatch(tree, {
+      ops: [{ op: "revise", ruleRef: "general:intent:setup:global:3", when: [], reason: "r" }],
+    }, { evolutionV3: true })
+    expect(applied.ok).toBe(false)
+    if (applied.ok) return
+    // 单树路径不开开关 ⇒ 键面非法（与旧错误文案一致）
+    expect(applied.errors.join("\n")).toContain("ruleRef is invalid")
+  })
+
+  it("V3：H4 门控仍生效——V1 层树上的分层意图键被拒收", () => {
+    const v1 = v2Portfolio()
+    ;(v1.general as unknown as { version: string }).version = "GamePlanV1"
+    const applied = applyPlanPatch(v1, {
+      ops: [{ op: "remove", ruleRef: "general:intent:setup:global:3", reason: "r" }],
+    }, { evolutionV3: true })
+    expect(applied.ok).toBe(false)
+    if (applied.ok) return
+    expect(applied.errors.join("\n")).toContain("intent ops require a GamePlanV2 tree")
+  })
+
+  it("V3：revise_script 可用分层脚本步键寻址（intentRef 与 ruleRef 二选一纪律不变）", () => {
+    const target = v2Portfolio()
+    const withScript = target.general as unknown as { intents: Array<{ id: string; script?: unknown }> }
+    withScript.intents[0].script = { steps: [{ then: { action_case: "declareEnd" }, reason: "s0" }] }
+    const applied = applyPlanPatch(target, {
+      ops: [{ op: "revise_script", layer: "general", ruleRef: "general:intent:setup:script:0", script: null, reason: "clear script" }],
+    }, { evolutionV3: true })
+    expect(applied.ok).toBe(true)
+    if (!applied.ok) return
+    const intents = (applied.portfolio.general as unknown as { intents: Array<{ id: string; script?: unknown }> }).intents
+    expect(intents[0].script).toBeUndefined()
+  })
+
+  it("patchAnchorIndexOf：缺省按 intent:<id> 合并两层（旧行为）；V3 按层拆开、键带层前缀", () => {
+    const target = v2Portfolio()
+    // 旧行为：两层同名意图的锚点落进同一个 `intent:setup` 桶（碰撞现场）
+    const legacy = patchAnchorIndexOf(target)
+    const legacyIntent = legacy.layers.get("intent:setup")
+    expect(legacyIntent?.anchors.map((a) => a.priority)).toEqual([3, 7])
+    expect(legacy.layers.has("general:intent:setup")).toBe(false)
+
+    const v3 = patchAnchorIndexOf(target, { evolutionV3: true })
+    expect(v3.layers.get("general:intent:setup")?.anchors.map((a) => a.ref)).toEqual(["general:intent:setup:global:3"])
+    expect(v3.layers.get("single:hongniu:intent:setup")?.anchors.map((a) => a.ref)).toEqual(["single:hongniu:intent:setup:global:7"])
+    expect(v3.layers.has("intent:setup")).toBe(false)
   })
 })

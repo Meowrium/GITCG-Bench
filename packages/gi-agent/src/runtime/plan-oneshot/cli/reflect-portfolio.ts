@@ -39,7 +39,7 @@
 import { readFile, writeFile, mkdir, readdir } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "node:path"
 import type { GamePlanV1 } from "../game-plan-v1.js"
-import type { PlanPortfolioV1, ResolvedPortfolio } from "../portfolio.js"
+import type { PlanPortfolioV1, ResolvedGeneralRoute, ResolvedPortfolio } from "../portfolio.js"
 import { routeSingle } from "../portfolio.js"
 import { parseRuleKey } from "../rule-key.js"
 import { D6_LABEL_GENERAL_CROSS_GROUP, D6_LABEL_GENERAL_THIS_GROUP_ONLY, d6SingleLabel } from "../d6-labels.js"
@@ -181,11 +181,8 @@ export function assertPortfolioGroupIds(
  *  备选对手侧计划文件 plan.side{1-side}.json 的 context.opponent.known_deck.deckCode
  *  （仅 opponent=plan 时存在）。两者都解析出对手 deckCode 后经 routeSingle 命中
  *  → 该 single label；无命中（未覆盖该对手）→ undefined（不设 singleLabel）。 */
-export async function resolveGroupSingleLabel(
-  dir: string,
-  side: 0 | 1,
-  portfolio: ResolvedPortfolio,
-): Promise<string | undefined> {
+/** 从一组对战目录中解析对手牌表（先读 trace.deckCodes，备选读对手侧计划文件）。 */
+export async function resolveGroupOpponentDeckCode(dir: string, side: 0 | 1): Promise<string | undefined> {
   const traceName = side === 0 ? "plan_trace.json" : "plan_trace.side1.json"
   let gameDirs: string[] = []
   try {
@@ -209,24 +206,28 @@ export async function resolveGroupSingleLabel(
     // deckCodes[planSide] = 主计划牌表，deckCodes[1-planSide] = 对手牌表；trace.side = 本局 planSide
     const planSide = trace.side === 1 ? 1 : 0
     const oppCode = codes[1 - planSide]
-    if (typeof oppCode === "string" && oppCode.length > 0) {
-      const single = routeSingle(portfolio, oppCode)
-      if (single) return single.label
-    }
+    if (typeof oppCode === "string" && oppCode.length > 0) return oppCode
   }
   // 备选：对手侧计划文件（仅 opponent=plan 时存在；known_deck 才有效）
   const oppPlanPath = join(dir, `plan.side${side === 0 ? 1 : 0}.json`)
   try {
     const oppPlan = JSON.parse(await readFile(oppPlanPath, "utf-8")) as GamePlanV1
     const opp = oppPlan.context?.opponent
-    if (opp?.kind === "known_deck") {
-      const single = routeSingle(portfolio, opp.deckCode)
-      if (single) return single.label
-    }
+    if (opp?.kind === "known_deck") return opp.deckCode
   } catch {
     // 无对手计划文件 → 无法判定，返回 undefined
   }
   return undefined
+}
+
+export async function resolveGroupSingleLabel(
+  dir: string,
+  side: 0 | 1,
+  portfolio: ResolvedPortfolio,
+): Promise<string | undefined> {
+  const oppCode = await resolveGroupOpponentDeckCode(dir, side)
+  if (!oppCode) return undefined
+  return routeSingle(portfolio, oppCode)?.label
 }
 
 // ── portfolio 模式产物写出 ─────────────────────────────────────────────
@@ -234,7 +235,8 @@ export async function resolveGroupSingleLabel(
 /** 反思工作闭包的 portfolio 形态（PatchPlanTarget 结构兼容 + opponentDeckCode 溯源） */
 export interface WorkingPortfolio {
   general: GamePlanV1
-  singles: Array<{ label: string; opponentDeckCode: string; plan: GamePlanV1 }>
+  singles: Array<{ label: string; opponentDeckCode: string; plan: GamePlanV1; mode?: "overlay" | "independent" }>
+  generalRoutes?: readonly ResolvedGeneralRoute[]
 }
 
 /** 产物 tag：--round N → `r<N>`；缺省沿用输入 manifest 的 generalPlan 文件名
@@ -276,7 +278,10 @@ export function portfolioPlanPaths(opts: {
  * 产物路径与输入路径重合——删掉会让 `portfolio.json` 悬空（下一轮装载直接失败）。 */
 export function portfolioInputPlanPaths(portfolioPath: string, manifest: PlanPortfolioV1): string[] {
   const dir = dirname(portfolioPath)
-  return [resolve(dir, manifest.generalPlan), ...manifest.singles.map((s) => resolve(dir, s.planRef))]
+  return [
+    resolve(dir, manifest.generalPlan),
+    ...manifest.singles.flatMap((s) => (typeof s.planRef === "string" && s.planRef.length > 0 ? [resolve(dir, s.planRef)] : [])),
+  ]
 }
 
 /** portfolio 目录形态的产物条目（`LandingProduct[]`）：**成功写出清单 ≡ 失败清理清单**。
@@ -327,11 +332,19 @@ export async function writePortfolioManifest(opts: {
 }): Promise<string> {
   const { outDir, tag, working } = opts
   const paths = portfolioPlanPaths({ outDir, tag, singleLabels: working.singles.map((s) => s.label) })
-  const singles: PlanPortfolioV1["singles"] = working.singles.map((s, i) => ({
-    opponentDeckCode: s.opponentDeckCode,
-    ...(s.label !== s.opponentDeckCode ? { label: s.label } : {}),
-    planRef: paths.singles[i].rel,
-  }))
+  const singles: PlanPortfolioV1["singles"] = [
+    ...working.singles.map((s, i) => ({
+      opponentDeckCode: s.opponentDeckCode,
+      ...(s.label !== s.opponentDeckCode ? { label: s.label } : {}),
+      ...(s.mode !== undefined && s.mode !== "overlay" ? { mode: s.mode } : {}),
+      planRef: paths.singles[i].rel,
+    })),
+    ...(working.generalRoutes ?? []).map((g) => ({
+      opponentDeckCode: g.opponentDeckCode,
+      ...(g.label !== g.opponentDeckCode ? { label: g.label } : {}),
+      mode: "general" as const,
+    })),
+  ]
   const next: PlanPortfolioV1 = {
     version: "PlanPortfolioV1",
     generalPlan: paths.general.rel,
@@ -377,8 +390,14 @@ export function workingFromLanded(opts: {
     general: byPath.get(paths.general.abs) ?? opts.working.general,
     singles: paths.singles.map((p) => {
       const src = opts.working.singles.find((s) => s.label === p.label)!
-      return { label: p.label, opponentDeckCode: src.opponentDeckCode, plan: byPath.get(p.abs) ?? src.plan }
+      return {
+        label: p.label,
+        opponentDeckCode: src.opponentDeckCode,
+        plan: byPath.get(p.abs) ?? src.plan,
+        ...(src.mode !== undefined ? { mode: src.mode } : {}),
+      }
     }),
+    ...(opts.working.generalRoutes !== undefined ? { generalRoutes: opts.working.generalRoutes } : {}),
   }
 }
 

@@ -239,6 +239,46 @@ describe("R2 附着 → 反应兑现", () => {
     expect(convert!.evidence.confidence).toBe(0.8)
     // 出边来自反应角色的充能窗（1002 是 incoming = 反应侧）
     expect(out.edges.some((e) => e.from === "setup_1002" && e.to === "convert_cryo_hydro")).toBe(true)
+    // useSkill 先于 switchActive，且 switchActive 带可执行骰子门槛与非致命门控
+    expect(convert!.suggestedRules.map((r) => r.then.action_case)).toEqual(["useSkill", "switchActive"])
+    const sw = convert!.suggestedRules[1]!
+    expect(sw.when).toEqual(expect.arrayContaining([
+      { field: "self.active.defId", op: "!=", value: 1002 },
+      { field: "dice.total", op: ">=", value: 2 },
+      { field: "opp.threat.lethal", op: "==", value: false },
+    ]))
+    const setup1002 = out.intents.find((i) => i.id === "setup_1002")!
+    expect(setup1002.suggestedRules.map((r) => r.then.action_case)).toEqual(["useSkill", "switchActive"])
+    expect(setup1002.suggestedRules[1]!.when).toEqual(expect.arrayContaining([
+      { field: "dice.total", op: ">=", value: 2 },
+      { field: "opp.threat.lethal", op: "==", value: false },
+    ]))
+  })
+
+  it("显式元素费技能：switchActive 带 dice.<elem>+omni >= cost、dice.total >= cost+1 与非致命门控", () => {
+    const out = skeleton({
+      table: fakeTable([
+        ...character(1001, "Cryo"),
+        def({ defId: 1002, kind: "character", health: 10, energy: 2, skillIds: [10021, 10022, 10023] }),
+        def({ defId: 10021, kind: "skill", skillType: "normal", damage: [{ type: "Physical", value: 2 }] }),
+        def({
+          defId: 10022,
+          kind: "skill",
+          skillType: "elemental",
+          costs: [{ element: "hydro", count: 3 }],
+          damage: [{ type: "Hydro", value: 3 }],
+        }),
+        def({ defId: 10023, kind: "skill", skillType: "burst", costs: [{ element: "energy", count: 2 }], damage: [{ type: "Hydro", value: 4 }] }),
+      ]),
+      characterDefIds: [1001, 1002],
+    })
+    const convert = out.intents.find((i) => i.id === "convert_cryo_hydro")!
+    expect(convert.suggestedRules[1]!.when).toEqual(expect.arrayContaining([
+      { field: "self.active.defId", op: "!=", value: 1002 },
+      { field: "dice.hydro+omni", op: ">=", value: 3 },
+      { field: "dice.total", op: ">=", value: 4 },
+      { field: "opp.threat.lethal", op: "==", value: false },
+    ]))
   })
 
   it("不点火：两角色同元素（pyro + pyro）⇒ 无 convert 意图", () => {
@@ -354,7 +394,10 @@ describe("R4 斩杀线", () => {
     expect(kill!.horizon).toEqual({ max: 2 })
     expect(kill!.rationale).toContain("1001:10013(5")
     expect(kill!.evidence.confidence).toBe(0.6)
-    expect(kill!.suggestedRules.at(-1)?.then).toMatchObject({ action_case: "useSkill", skill_def_id: 10013, damage_min: 5, kills: true })
+    expect(kill!.suggestedRules[0]?.then).toMatchObject({ action_case: "useSkill", skill_def_id: 10013, damage_min: 5, kills: true })
+    expect(kill!.suggestedRules[1]?.then).toEqual({ action_case: "switchActive", target: 1001 })
+    expect(kill!.suggestedRules[1]?.when).toEqual(expect.arrayContaining([{ field: "dice.total", op: ">=", value: 2 }]))
+    expect(kill!.suggestedRules[1]?.when.some((c) => "field" in c && c.field === "opp.threat.lethal")).toBe(false)
   })
 
   it("斩杀窗口**不得**用全队总伤（旧口径关键错）：合计过线但单动作不过 ⇒ 不提候选 + 明确说明", () => {
@@ -392,7 +435,7 @@ describe("R4 斩杀线", () => {
     const kill = out.intents.find((i) => i.id === "convert_kill")
     expect(kill).toBeDefined()
     expect(kill!.entry_when).toEqual([{ field: "opponent.active.hp", op: "<=", value: 3 }])
-    expect(kill!.suggestedRules.at(-1)?.then).toMatchObject({ action_case: "useSkill", skill_def_id: 20012, damage_min: 3, kills: true })
+    expect(kill!.suggestedRules[0]?.then).toMatchObject({ action_case: "useSkill", skill_def_id: 20012, damage_min: 3, kills: true })
     expect(kill!.rationale).toContain("SINGLE skill of a SINGLE character")
     // burst 腿的 damage_min 同口径（1 + 2 = 3）
     expect(out.intents.find((i) => i.id === "burst_2001")?.suggestedRules[0]?.then).toMatchObject({ damage_min: 3 })
@@ -411,7 +454,7 @@ describe("R4 斩杀线", () => {
     expect(kill).toBeDefined()
     // 阈值与 damage_min 都是**保底 2**，不是上界 3、更不是 3+2=5
     expect(kill!.entry_when).toEqual([{ field: "opponent.active.hp", op: "<=", value: 2 }])
-    expect(kill!.suggestedRules.at(-1)?.then).toMatchObject({ action_case: "useSkill", skill_def_id: 20021, damage_min: 2, kills: true })
+    expect(kill!.suggestedRules[0]?.then).toMatchObject({ action_case: "useSkill", skill_def_id: 20021, damage_min: 2, kills: true })
     expect(kill!.rationale).toContain("of upper 3")
   })
 
@@ -425,7 +468,7 @@ describe("R4 斩杀线", () => {
     expect(out.notes.some((n) => n.includes("non-literal damage component (dynamic)") && n.includes("lower bound"))).toBe(true)
     expect(out.intents.find((i) => i.id === "burst_2001")?.suggestedRules[0]?.then).not.toHaveProperty("damage_min")
     const kill = out.intents.find((i) => i.id === "convert_kill")
-    expect(kill?.suggestedRules.at(-1)?.then).toMatchObject({ damage_min: 3 })
+    expect(kill?.suggestedRules[0]?.then).toMatchObject({ damage_min: 3 })
     expect(kill?.rationale).toContain("lower-bound")
   })
 

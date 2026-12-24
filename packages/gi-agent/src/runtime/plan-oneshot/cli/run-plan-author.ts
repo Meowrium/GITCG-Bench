@@ -158,6 +158,8 @@ export interface AuthorArgs {
   v3TelemetryPrompt?: boolean
   /** `--v3-cand-predicates`（需要 `--evolution-v3`）：opt-in 注入只读公开候选谓词 `cand.exists.*` 文档 */
   v3CandPredicates?: boolean
+  /** `--v3-then-fallbacks`（需要 `--evolution-v3`）：opt-in 注入规则内 `thenFallbacks` 动作备选链文档 */
+  v3ThenFallbacks?: boolean
   /** `--v3-sandbox-max-calls <1..4>`（需要 `--evolution-v3` + `--v3-sandbox`）：匹配对照臂放宽 ruleCOR 上限 */
   v3SandboxMaxCalls?: number
   /** 臂 B/C/D opt-in：定向修复 V3 系统提示词自相矛盾条款 */
@@ -340,6 +342,7 @@ const KNOWN_AUTHOR_FLAGS: ReadonlySet<string> = new Set([
   "--v3-prob-tool",
   "--v3-telemetry-prompt",
   "--v3-cand-predicates",
+  "--v3-then-fallbacks",
   "--v3-sandbox-max-calls",
   // V3 策略改进消融实验旗标（V3-only、布尔；缺省不出现 ⇒ 提示词/校验/产物逐字节不变）
   "--v3-prompt-fix", "--v3-default-opener", "--v3-independent-single",
@@ -348,7 +351,7 @@ const KNOWN_AUTHOR_FLAGS: ReadonlySet<string> = new Set([
 ])
 /** 不接值的布尔旗标（其余已知旗标都吃一个值——值可合法地以 `--` 开头，如 `--prompt-prefix "--x"`） */
 const AUTHOR_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
-  "--mirror", "--unknown", "--anchor", "--no-thinking", "--stream", "--evolution-v3", "--evolution-v4", "--v3-sandbox", "--v3-prob-tool", "--v3-telemetry-prompt", "--v3-cand-predicates", "--v3-prompt-fix", "--v3-default-opener", "--v3-independent-single",
+  "--mirror", "--unknown", "--anchor", "--no-thinking", "--stream", "--evolution-v3", "--evolution-v4", "--v3-sandbox", "--v3-prob-tool", "--v3-telemetry-prompt", "--v3-cand-predicates", "--v3-then-fallbacks", "--v3-prompt-fix", "--v3-default-opener", "--v3-independent-single",
 ])
 
 /**
@@ -404,6 +407,10 @@ export function parseArgs(argv: readonly string[] = process.argv.slice(2)): Auth
   const v3CandPredicates = args.includes("--v3-cand-predicates")
   if (v3CandPredicates && !evolutionV3) {
     throw new Error("--v3-cand-predicates requires --evolution-v3")
+  }
+  const v3ThenFallbacks = args.includes("--v3-then-fallbacks")
+  if (v3ThenFallbacks && !evolutionV3) {
+    throw new Error("--v3-then-fallbacks requires --evolution-v3")
   }
   const v3SandboxMaxCallsRaw = get("v3-sandbox-max-calls")
   let v3SandboxMaxCalls: number | undefined
@@ -580,6 +587,7 @@ export function parseArgs(argv: readonly string[] = process.argv.slice(2)): Auth
       ...(v3ProbTool ? { v3ProbTool } : {}),
       ...(v3TelemetryPrompt ? { v3TelemetryPrompt } : {}),
       ...(v3CandPredicates ? { v3CandPredicates } : {}),
+      ...(v3ThenFallbacks ? { v3ThenFallbacks } : {}),
       ...(v3SandboxMaxCalls !== undefined ? { v3SandboxMaxCalls } : {}),
       ...(v3PromptFix ? { v3PromptFix } : {}),
       ...(v3DefaultOpener ? { v3DefaultOpener } : {}),
@@ -632,6 +640,7 @@ export function parseArgs(argv: readonly string[] = process.argv.slice(2)): Auth
     ...(v3ProbTool ? { v3ProbTool } : {}),
     ...(v3TelemetryPrompt ? { v3TelemetryPrompt } : {}),
     ...(v3CandPredicates ? { v3CandPredicates } : {}),
+    ...(v3ThenFallbacks ? { v3ThenFallbacks } : {}),
     ...(v3SandboxMaxCalls !== undefined ? { v3SandboxMaxCalls } : {}),
     ...(v3PromptFix ? { v3PromptFix } : {}),
     ...(v3DefaultOpener ? { v3DefaultOpener } : {}),
@@ -2773,6 +2782,7 @@ async function main() {
     optionSequences: args.optionSequences,
     ...(args.v3TelemetryPrompt === true ? { telemetryPrompt: true } : {}),
     ...(args.v3CandPredicates === true ? { candPredicates: true } : {}),
+    ...(args.v3ThenFallbacks === true ? { thenFallbacks: true } : {}),
   })
   const system = args.v3PromptFix || args.v3DefaultOpener || args.v3IndependentSingle
     ? applyV3PromptFixes(baseSystem, {
@@ -2822,7 +2832,7 @@ async function main() {
 
   // one-shot 修复循环（B1 起收在 `runOneShotDrafting`：合法稿兜底 + drafts 旁档；
   // 末稿合法路径的产物字节与 console 行与改动前逐字节一致）
-  const rawOneShotSystem = applyV4AuthorOverlay(authorSystemPrompt(args.compressionPrompt, args.sequenceFields, args.strategyForm, args.decisionClauses, args.optionSequences, args.evolutionV3, args.v3TelemetryPrompt === true, args.v3CandPredicates === true), args.evolutionV4 === true)
+  const rawOneShotSystem = applyV4AuthorOverlay(authorSystemPrompt(args.compressionPrompt, args.sequenceFields, args.strategyForm, args.decisionClauses, args.optionSequences, args.evolutionV3, args.v3TelemetryPrompt === true, args.v3CandPredicates === true, args.v3ThenFallbacks === true), args.evolutionV4 === true)
   const oneShotSystem = args.v3PromptFix || args.v3DefaultOpener || args.v3IndependentSingle
     ? applyV3PromptFixes(rawOneShotSystem, {
         defaultOpener: args.v3DefaultOpener === true,

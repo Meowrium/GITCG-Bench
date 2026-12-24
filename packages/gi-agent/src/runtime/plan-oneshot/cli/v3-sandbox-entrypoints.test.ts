@@ -211,7 +211,7 @@ describe("--v3-cand-predicates opt-in 接线", () => {
     expect(author).toContain("--v3-cand-predicates requires --evolution-v3")
     expect(author).toContain("...(v3CandPredicates ? { v3CandPredicates } : {})")
     expect(author).toContain("args.v3CandPredicates === true ? { candPredicates: true }")
-    expect(author).toContain("args.v3TelemetryPrompt === true, args.v3CandPredicates === true)")
+    expect(author).toContain("args.v3TelemetryPrompt === true, args.v3CandPredicates === true, args.v3ThenFallbacks === true)")
   })
 
   it("author parseArgs：缺省 undefined；只给旗标拒；--evolution-v3 + 旗标接受", () => {

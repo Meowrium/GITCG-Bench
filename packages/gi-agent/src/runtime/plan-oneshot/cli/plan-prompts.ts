@@ -1067,13 +1067,20 @@ export function authorSystemPrompt(
    * 逐字节相同的字符串。
    */
   candPredicates = false,
+  /**
+   * `--v3-then-fallbacks`（opt-in；缺省 false）：在成品系统提示词末尾追加
+   * `then-fallbacks.md`（规则内 `thenFallbacks` 动作备选链）。false 时返回与改动前
+   * 逐字节相同的字符串。
+   */
+  thenFallbacks = false,
 ): string {
-  const cached = !telemetryPrompt && !candPredicates && !evolutionV3 && mode === "on" && sequenceFields === "on" && strategyForm === "v1" && decisionClauses.length === 0 && optionSequences === "off"
+  const cached = !telemetryPrompt && !candPredicates && !thenFallbacks && !evolutionV3 && mode === "on" && sequenceFields === "on" && strategyForm === "v1" && decisionClauses.length === 0 && optionSequences === "off"
   if (cached) return AUTHOR_SYSTEM_PROMPT
   const built = buildVariant(AUTHOR_TEMPLATE, mode, sequenceFields, strategyForm, decisionClauses, optionSequences, telemetryPrompt)
   const result = evolutionV3 ? applyV3Clauses(built, "author") : built
   const withTelemetry = telemetryPrompt ? `${result}\n\n${REFLEX_RULES}` : result
-  return candPredicates ? `${withTelemetry}\n\n${CANDIDATE_PREDICATES}` : withTelemetry
+  const withCand = candPredicates ? `${withTelemetry}\n\n${CANDIDATE_PREDICATES}` : withTelemetry
+  return thenFallbacks ? `${withCand}\n\n${THEN_FALLBACKS}` : withCand
 }
 
 /**
@@ -1194,18 +1201,18 @@ function fillProtocol(template: string, p: HarnessProtocolParams): string {
  * 双层纪律必须与基础段一致）；false 时逐字节不变。
  */
 export function buildAuthorSystemPrompt(agentic: false, protocol?: undefined, compressionPrompt?: CompressionPromptMode, sequenceFields?: SequenceFieldsMode): string
-export function buildAuthorSystemPrompt(agentic: false, protocol?: undefined, compressionPrompt?: CompressionPromptMode, sequenceFields?: SequenceFieldsMode, strategyForm?: StrategyFormMode, decisionClauses?: readonly DecisionClause[], optionSequences?: OptionSequencesMode, evolutionV3?: boolean, telemetryPrompt?: boolean, candPredicates?: boolean): string
-export function buildAuthorSystemPrompt(agentic: true, protocol: HarnessProtocolParams, compressionPrompt?: CompressionPromptMode, sequenceFields?: SequenceFieldsMode, strategyForm?: StrategyFormMode, decisionClauses?: readonly DecisionClause[], optionSequences?: OptionSequencesMode, evolutionV3?: boolean, telemetryPrompt?: boolean, candPredicates?: boolean): string
-export function buildAuthorSystemPrompt(agentic: boolean, protocol?: HarnessProtocolParams, compressionPrompt: CompressionPromptMode = "on", sequenceFields: SequenceFieldsMode = "on", strategyForm: StrategyFormMode = "v1", decisionClauses: readonly DecisionClause[] = [], optionSequences: OptionSequencesMode = "off", evolutionV3 = false, telemetryPrompt = false, candPredicates = false): string {
-  const base = authorSystemPrompt(compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3, telemetryPrompt, candPredicates)
+export function buildAuthorSystemPrompt(agentic: false, protocol?: undefined, compressionPrompt?: CompressionPromptMode, sequenceFields?: SequenceFieldsMode, strategyForm?: StrategyFormMode, decisionClauses?: readonly DecisionClause[], optionSequences?: OptionSequencesMode, evolutionV3?: boolean, telemetryPrompt?: boolean, candPredicates?: boolean, thenFallbacks?: boolean): string
+export function buildAuthorSystemPrompt(agentic: true, protocol: HarnessProtocolParams, compressionPrompt?: CompressionPromptMode, sequenceFields?: SequenceFieldsMode, strategyForm?: StrategyFormMode, decisionClauses?: readonly DecisionClause[], optionSequences?: OptionSequencesMode, evolutionV3?: boolean, telemetryPrompt?: boolean, candPredicates?: boolean, thenFallbacks?: boolean): string
+export function buildAuthorSystemPrompt(agentic: boolean, protocol?: HarnessProtocolParams, compressionPrompt: CompressionPromptMode = "on", sequenceFields: SequenceFieldsMode = "on", strategyForm: StrategyFormMode = "v1", decisionClauses: readonly DecisionClause[] = [], optionSequences: OptionSequencesMode = "off", evolutionV3 = false, telemetryPrompt = false, candPredicates = false, thenFallbacks = false): string {
+  const base = authorSystemPrompt(compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3, telemetryPrompt, candPredicates, thenFallbacks)
   if (!agentic || !protocol) return base
   const protocolText = fillProtocol(HARNESS_PROTOCOL_AUTHOR, protocol)
   return `${base}\n\n${evolutionV3 ? applyV3Clauses(protocolText, "author") : protocolText}`
 }
 
 /** 多候选起草系统提示词（--candidates N）：author 系统提示词 + 候选模式章节（单对话多轮） */
-export function buildCandidatesSystemPrompt(count: number, compressionPrompt: CompressionPromptMode = "on", sequenceFields: SequenceFieldsMode = "on", strategyForm: StrategyFormMode = "v1", decisionClauses: readonly DecisionClause[] = [], optionSequences: OptionSequencesMode = "off", evolutionV3 = false, telemetryPrompt = false, candPredicates = false): string {
-  return `${authorSystemPrompt(compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3, telemetryPrompt, candPredicates)}\n\n${substNumber(CANDIDATES_AUTHOR, "{{CANDIDATE_COUNT}}", count)}`
+export function buildCandidatesSystemPrompt(count: number, compressionPrompt: CompressionPromptMode = "on", sequenceFields: SequenceFieldsMode = "on", strategyForm: StrategyFormMode = "v1", decisionClauses: readonly DecisionClause[] = [], optionSequences: OptionSequencesMode = "off", evolutionV3 = false, telemetryPrompt = false, candPredicates = false, thenFallbacks = false): string {
+  return `${authorSystemPrompt(compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3, telemetryPrompt, candPredicates, thenFallbacks)}\n\n${substNumber(CANDIDATES_AUTHOR, "{{CANDIDATE_COUNT}}", count)}`
 }
 
 /** 候选评审系统提示词（--candidates N 的即时评审调用） */
@@ -1252,6 +1259,8 @@ export function authorSystemPromptFor(opts: {
   telemetryPrompt?: boolean
   /** Opt-in read-only candidate predicates (`--v3-cand-predicates`); false preserves legacy bytes. */
   candPredicates?: boolean
+  /** Opt-in in-rule action fallback chains (`--v3-then-fallbacks`); false preserves legacy bytes. */
+  thenFallbacks?: boolean
 }): string {
   const sequenceFields = opts.sequenceFields ?? "on"
   const strategyForm = opts.strategyForm ?? "v1"
@@ -1261,17 +1270,18 @@ export function authorSystemPromptFor(opts: {
   const evolutionV4 = opts.evolutionV4 ?? false
   const telemetryPrompt = opts.telemetryPrompt ?? false
   const candPredicates = opts.candPredicates ?? false
+  const thenFallbacks = opts.thenFallbacks ?? false
   // V4 覆盖**作用在成品系统提示词上**（三条路径的统一收口）：这样候选章节 / harness 协议
   // 章节与基座一起只过一次覆盖，且 `evolutionV4 = false` 时是同一个字符串引用（逐字节不变）。
   const drafted = opts.candidates !== undefined
-    ? buildCandidatesSystemPrompt(opts.candidates, opts.compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3, telemetryPrompt, candPredicates)
+    ? buildCandidatesSystemPrompt(opts.candidates, opts.compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3, telemetryPrompt, candPredicates, thenFallbacks)
     : opts.turns > 1
       ? buildAuthorSystemPrompt(true, {
         maxTurns: opts.turns,
         moduleBudget: opts.moduleBudget,
         perTurnModules: opts.perTurnModules,
-      }, opts.compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3, telemetryPrompt, candPredicates)
-      : authorSystemPrompt(opts.compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3, telemetryPrompt, candPredicates)
+      }, opts.compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3, telemetryPrompt, candPredicates, thenFallbacks)
+      : authorSystemPrompt(opts.compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3, telemetryPrompt, candPredicates, thenFallbacks)
   const prompt = applyV4AuthorOverlay(drafted, evolutionV4)
   if (!evolutionV4 || opts.candidates !== undefined || opts.turns <= 1) return prompt
   return `${prompt}\n\nWhen sending a full draft/final, close the plan AFTER fallback. Envelope example (shape only): {"action":"draft","plan":{"intents":[],"rules":[],"fallback":{"policy":"conservative"}}}. Fill the complete tree. Never put fallback beside action or append an extra closing brace.`

@@ -90,6 +90,6 @@ describe("--v3-cand-predicates author wiring", () => {
     expect(known).toContain('"--v3-cand-predicates"')
     expect(booleans).toContain('"--v3-cand-predicates"')
     expect(src).toContain("...(v3CandPredicates ? { v3CandPredicates } : {})")
-    expect(src).toContain("args.v3TelemetryPrompt === true, args.v3CandPredicates === true)")
+    expect(src).toContain("args.v3TelemetryPrompt === true, args.v3CandPredicates === true, args.v3ThenFallbacks === true)")
   })
 })

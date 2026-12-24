@@ -18,6 +18,7 @@
 | [nn-bridge-integration.md](./nn-bridge-integration.md) | 外部闭源 NN 参照实现（clean_genius_AI PPO checkpoint）接入交接：资产/架构/用法/实测/限制 |
 | [oracle-free-harness-metrics.md](./oracle-free-harness-metrics.md) | oracle-free harness（plan-oneshot engine-only 臂）错误模式检测/兜底/计数口径与产物 schema：trace 汇总、batch summary、反思证据锚点、harness 行为计数、patch 静态回放断言、消融判据、pattern-stats 报告 schema、已知计数偏差 |
 | [v3-offline-integration.md](./v3-offline-integration.md) | V3 演化管线**离线端到端**验收：`v3-smoke-inputs` 夹具构造器、loopback 假端点、真 author/batch/metrics/reflect/rewrite/gate 的串法；输入目录与运行期产物契约；离线与限额实战的机械隔离（`endpoint-insecure` / `pricing-missing`）；单价复核纪律 |
+| [testing-existing-credentials.md](./testing-existing-credentials.md) | 测试中复用已有凭据：环境变量与包根 `.env` 回填的优先级、`loadDotEnvFallback` 调用点与解析规则、`binding`/V3 子进程的显式凭据边界、测试用法与费用/安全纪律 |
 | [V3 对局策略审查与改进方案](./v3-strategy-review.md) | General 与 Single 的执行顺序、512 对重放结果、独立策略与逐对手采纳提案、等预算消融实验 |
 | [character-design-plan.md](./character-design-plan.md) | 自主中间指标实验提案：现有计划字段与开局机制证据、指标质量评估、种子隔离和三臂对照 |
 | [closed-expression-component-plan.md](./closed-expression-component-plan.md) | 封闭表达式组件：现有条件、V2 意图与脚本状态、加权分、机制端点与核心查询的复用边界；JSON AST、类型、求值核心实现与后续接入设计 |

@@ -36,9 +36,11 @@ import type { GamePlanV1 } from "../game-plan-v1.js"
 import type { V3ConfigV1 } from "./v3-config.js"
 import {
   createV3PopulationOperators,
+  DEFAULT_V3_POP_PREDICTIONS,
   defaultV3OperatorPrompts,
   me2GuardrailIssues,
   metaInsightIssues,
+  normalizeV3PopArtifactPlan,
   planUnitIndex,
   persistV3OperatorFailureTranscript,
   semanticPlanOf,
@@ -1247,12 +1249,179 @@ describe("提示词字节（Mental 不被改动；Tool 只做追加）", () => {
         publicSummary: "public summary",
       } as unknown as V3MetaInsight,
       ownCardFaces: "卡面",
-      hStar: { planId: hStar.planId, plan: hStar },
+      hStar: { planId: hStar.planId, plan: hStar as unknown as GamePlanV1 },
     })
 
     expect(call).toBe(2)
     expect(promptsSeen[1]).toContain("opponent.active.hp")
     expect(promptsSeen[1]).toContain("post_burst_pivot")
+    expect(res.variants).toHaveLength(1)
+  })
+
+  it("normalizeV3PopArtifactPlan 仅在 predictions 缺失时补默认值，保留显式合法或非法值", () => {
+    const base = makeGeneral({ intentId: "setup" }) as unknown as Record<string, unknown>
+    const omitted = { ...base }
+    delete omitted.predictions
+    const backfilled = normalizeV3PopArtifactPlan(omitted as unknown as GamePlanV1)
+    expect(backfilled.predictions).toEqual(DEFAULT_V3_POP_PREDICTIONS)
+
+    const custom = { winRateEstimate: 0.72, expectedRounds: 4, confidence: 0.8, keyThreats: ["otk"] }
+    const withCustom = normalizeV3PopArtifactPlan(omitted as unknown as GamePlanV1, { predictions: custom })
+    expect(withCustom.predictions).toEqual(custom)
+
+    const explicitValid = { ...base, predictions: { winRateEstimate: 0.61, expectedRounds: 6, confidence: 0.4, keyThreats: ["burn"] } }
+    expect(normalizeV3PopArtifactPlan(explicitValid as unknown as GamePlanV1).predictions).toEqual(explicitValid.predictions)
+
+    const explicitBad = { ...base, predictions: { winRateEstimate: 2 } }
+    expect(normalizeV3PopArtifactPlan(explicitBad as unknown as GamePlanV1).predictions).toEqual({ winRateEstimate: 2 })
+  })
+
+  it("me2GuardrailIssues 拦截意图内无条件 declareEnd 以及 h* 对照下的 global.rules / forbid_def_ids 掏空", () => {
+    const clean = makeGeneral({ intentId: "setup" })
+    const uncondIntentEnd = {
+      ...clean,
+      intents: [
+        {
+          id: "post_burst_pivot",
+          entry_priority: 100,
+          entry_when: [{ field: "round", op: ">=", value: 2 }],
+          rules: [
+            { priority: 1, when: [{ field: "dice.total", op: ">=", value: 3 }], then: { action_case: "useSkill" } },
+            { priority: 95, when: [], then: { action_case: "declareEnd" } },
+          ],
+        },
+      ],
+    }
+    const intentIssues = me2GuardrailIssues(uncondIntentEnd)
+    expect(intentIssues).toHaveLength(1)
+    expect(intentIssues[0]).toContain("post_burst_pivot")
+    expect(intentIssues[0]).toContain("rules[1]")
+
+    const condIntentEnd = {
+      ...clean,
+      intents: [
+        {
+          id: "setup",
+          entry_priority: 100,
+          entry_when: [],
+          rules: [
+            { priority: 95, when: [{ field: "dice.total", op: "==", value: 0 }], then: { action_case: "declareEnd" } },
+          ],
+        },
+      ],
+    }
+    expect(me2GuardrailIssues(condIntentEnd)).toEqual([])
+
+    const protectedIds = [322009, 322008, 321011, 330002, 331401, 331402, 332004, 323001, 323004, 333003, 333004, 333008, 211041]
+    const hStar = {
+      ...clean,
+      rules: Array.from({ length: 12 }, (_, i) => ({
+        priority: i + 1,
+        when: [{ field: "dice.total", op: ">=", value: 1 }],
+        then: i === 10
+          ? { action_case: "elementalTuning", discard: { forbid_def_ids: protectedIds, prefer: ["*"] } }
+          : { action_case: "useSkill" },
+      })),
+    }
+    const gutted = {
+      ...clean,
+      rules: [
+        { priority: 1, when: [{ field: "dice.total", op: ">=", value: 1 }], then: { action_case: "elementalTuning", discard: { forbid_def_ids: [211041, 331402, 333008], prefer: ["*"] } } },
+        { priority: 2, when: [], then: { action_case: "declareEnd" } },
+      ],
+    }
+    const hIssues = me2GuardrailIssues(gutted, { hStar })
+    expect(hIssues.some((s) => s.includes("global.rules"))).toBe(true)
+    expect(hIssues.some((s) => s.includes("forbid_def_ids"))).toBe(true)
+
+    expect(me2GuardrailIssues(hStar, { hStar })).toEqual([])
+  })
+
+  it("insightMappingRaw 在 me2Guardrails: true 时将 hStar 传入护栏校验并拒绝意图无条件 declareEnd 与掏空 forbid_def_ids", async () => {
+    const protectedIds = [322009, 322008, 321011, 330002, 331401, 331402, 332004, 323001, 323004, 333003, 333004, 333008, 211041]
+    const base = makeGeneral({ intentId: "setup" })
+    const hStar = {
+      ...base,
+      rules: [
+        ...base.rules,
+        { priority: 46, when: [{ field: "dice.total", op: ">=", value: 3 }], then: { action_case: "elementalTuning", discard: { forbid_def_ids: protectedIds, prefer: ["*"] } }, reason: "tune" },
+      ],
+    }
+    hStar.planId = computePlanId(hStar as unknown as PlanIdInput)
+
+    const badVariant = {
+      ...hStar,
+      rules: [
+        ...base.rules,
+        { priority: 46, when: [{ field: "dice.total", op: ">=", value: 3 }], then: { action_case: "elementalTuning", discard: { forbid_def_ids: [211041, 331402, 333008], prefer: ["*"] } }, reason: "tune" },
+      ],
+      intents: [
+        {
+          id: "tuning_gate",
+          entry_priority: 100,
+          entry_when: [{ field: "dice.total", op: ">=", value: 3 }],
+          rules: [{ priority: 95, when: [], then: { action_case: "declareEnd" }, reason: "trap" }],
+        },
+      ],
+    }
+    badVariant.planId = computePlanId(badVariant as unknown as PlanIdInput)
+
+    const goodVariant = {
+      ...hStar,
+      intents: [
+        {
+          id: "tuning_gate",
+          entry_priority: 100,
+          entry_when: [{ field: "dice.total", op: ">=", value: 3 }],
+          rules: [{ priority: 5, when: [{ field: "dice.total", op: ">=", value: 3 }], then: { action_case: "useSkill" }, reason: "ok" }],
+        },
+      ],
+    }
+    goodVariant.planId = computePlanId(goodVariant as unknown as PlanIdInput)
+
+    const promptsSeen: string[] = []
+    let call = 0
+    const ops = createV3PopulationOperators({
+      config: makeConfig(),
+      ownCardFaces: "卡面",
+      me2Guardrails: true,
+      llm: async (req) => {
+        promptsSeen.push(req.user)
+        call += 1
+        const chosen = call === 1 ? badVariant : goodVariant
+        return {
+          content: JSON.stringify({
+            schema: V3_INSIGHT_MAPPING_SCHEMA,
+            variants: [
+              {
+                fromInsight: ["D1"],
+                variantNote: "remove intent declareEnd trap and keep forbid_def_ids",
+                plan: chosen,
+                thoughtSummary: Array.from({ length: 220 }, (_, i) => `word${i}`).join(" "),
+              },
+            ],
+          }),
+        }
+      },
+    })
+
+    const res = await ops.insightMappingRaw({
+      count: 1,
+      insight: {
+        schema: V3_META_INSIGHT_SCHEMA,
+        convergence: "stagnation",
+        strongComponents: ["opening"],
+        blindSpots: ["fallthrough"],
+        directions: [{ id: "D1", name: "keep invariants", rationale: "r", changes: ["fix tuning_gate"] }],
+        publicSummary: "public summary",
+      } as unknown as V3MetaInsight,
+      ownCardFaces: "卡面",
+      hStar: { planId: hStar.planId, plan: hStar as unknown as GamePlanV1 },
+    })
+
+    expect(call).toBe(2)
+    expect(promptsSeen[1]).toContain("unconditional declareEnd inside intent")
+    expect(promptsSeen[1]).toContain("forbid_def_ids retains 3/13")
     expect(res.variants).toHaveLength(1)
   })
 })

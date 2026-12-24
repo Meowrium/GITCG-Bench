@@ -381,6 +381,8 @@ export const V3_OPERATOR_ME2_GUARDRAIL = [
   "1. **Initial `opening.chooseActive` timing**: never reference `dice.*` or `opponent.active.*` inside `opening.chooseActive[].when`; dice have not been rolled and the opponent's opener is hidden during simultaneous initial selection.",
   "2. **Post-burst intent entry**: for any intent whose id or label indicates post-burst (`post_burst`, `after_burst`, 爆发后), never gate `entry_when` on bare `energy == 0` or `energy <= 0` without a progress guard (`plan.flag.*`, `plan.turnFlag.*`, or `round >= 2` / `round > 1`).",
   "3. **Minimal-diff invariant preservation**: outside rules explicitly targeted by `MetaInsight` directions, preserve `h*`'s default opener, `opening.mulligan`, `opening.reroll`, combo/switch dice thresholds, survival/defense preemption order, and core support intents (`talent_line`, `food_line`, defense) unchanged.",
+  "4. **No unconditional `declareEnd` inside `intents[].rules`**: `intent.rules` falls through to `global.rules` automatically when no local rule matches. Never put `when: [] -> then: { action_case: \"declareEnd\" }` inside an intent; keep terminal `declareEnd` only in `global.rules`.",
+  "5. **Preserve `global.rules` backbone and `forbid_def_ids`**: preserve `h*`'s `global.rules` backbone and every `elementalTuning` rule's `discard.forbid_def_ids` core-card protection list unless an insight direction explicitly modifies them.",
 ].join("\n")
 
 interface GuardrailAtom {
@@ -457,12 +459,43 @@ function findUnguardedZeroEnergyField(node: unknown, outerHasGuard: boolean): st
   return null
 }
 
+function collectProtectedTuningIds(plan: Record<string, unknown>): Set<string> {
+  const out = new Set<string>()
+  const visitRules = (rules: unknown): void => {
+    if (!Array.isArray(rules)) return
+    for (const rule of rules) {
+      if (!rule || typeof rule !== "object" || Array.isArray(rule)) continue
+      const thenObj = (rule as Record<string, unknown>).then
+      if (!thenObj || typeof thenObj !== "object" || Array.isArray(thenObj)) continue
+      const tr = thenObj as Record<string, unknown>
+      if (tr.action_case !== "elementalTuning") continue
+      const discard = tr.discard
+      if (!discard || typeof discard !== "object" || Array.isArray(discard)) continue
+      const forbid = (discard as Record<string, unknown>).forbid_def_ids
+      if (!Array.isArray(forbid)) continue
+      for (const id of forbid) {
+        if (typeof id === "number" || typeof id === "string") out.add(String(id))
+      }
+    }
+  }
+  visitRules(plan.rules)
+  if (Array.isArray(plan.intents)) {
+    for (const intent of plan.intents) {
+      if (!intent || typeof intent !== "object" || Array.isArray(intent)) continue
+      visitRules((intent as Record<string, unknown>).rules)
+    }
+  }
+  return out
+}
+
 /**
  * Pure static validator for opt-in `me2Guardrails`:
  * - Rejects `dice.*` and `opponent.active.*` in `opening.chooseActive[].when` (including nested `anyOf`/`allOf`).
  * - Rejects post-burst intents whose `entry_when` contains `*.energy == 0` / `<= 0` without a `plan.flag.*`, `plan.turnFlag.*`, or `round >= 2` (`round > 1`) progress guard.
+ * - Rejects unconditional `when: [] -> declareEnd` inside `intents[].rules` (fallthrough trap).
+ * - When `options.hStar` is provided, rejects gutted `global.rules` (< 60% when hStar >= 10) and gutted `elementalTuning.discard.forbid_def_ids` (< 50% retained when hStar union >= 5).
  */
-export function me2GuardrailIssues(plan: unknown): string[] {
+export function me2GuardrailIssues(plan: unknown, options?: { readonly hStar?: unknown }): string[] {
   if (!plan || typeof plan !== "object" || Array.isArray(plan)) return []
   const rec = plan as Record<string, unknown>
   const issues: string[] = []
@@ -493,12 +526,82 @@ export function me2GuardrailIssues(plan: unknown): string[] {
       const ir = intent as Record<string, unknown>
       const idText = typeof ir.id === "string" ? ir.id : ""
       const labelText = typeof ir.label === "string" ? ir.label : ""
-      if (!/post[_-]?burst|after[_-]?burst|爆发后/i.test(`${idText} ${labelText}`)) continue
-      const field = findUnguardedZeroEnergyField(ir.entry_when, false)
-      if (field !== null) {
+      const intentTag = idText || labelText || `#${idx}`
+      if (/post[_-]?burst|after[_-]?burst|爆发后/i.test(`${idText} ${labelText}`)) {
+        const field = findUnguardedZeroEnergyField(ir.entry_when, false)
+        if (field !== null) {
+          issues.push(
+            `intents[${idx}] (${intentTag}): post-burst entry_when uses "${field}" == 0 / <= 0 without a progress guard (plan.flag.*, plan.turnFlag.*, or round >= 2)`,
+          )
+        }
+      }
+      if (Array.isArray(ir.rules)) {
+        for (const [rIdx, rule] of ir.rules.entries()) {
+          if (!rule || typeof rule !== "object" || Array.isArray(rule)) continue
+          const rr = rule as Record<string, unknown>
+          const thenObj = rr.then
+          if (!thenObj || typeof thenObj !== "object" || Array.isArray(thenObj)) continue
+          if ((thenObj as Record<string, unknown>).action_case !== "declareEnd") continue
+          const when = rr.when
+          if (!Array.isArray(when) || when.length === 0) {
+            issues.push(
+              `intents[${idx}] (${intentTag}).rules[${rIdx}]: unconditional declareEnd inside intent blocks fallthrough to global.rules (keep terminal declareEnd only in global.rules)`,
+            )
+          }
+        }
+      }
+    }
+  }
+
+  const hStar = options?.hStar
+  if (hStar && typeof hStar === "object" && !Array.isArray(hStar)) {
+    const hRec = hStar as Record<string, unknown>
+    if (Array.isArray(hRec.rules) && hRec.rules.length >= 10) {
+      const minRules = Math.ceil(hRec.rules.length * 0.6)
+      const actualRules = Array.isArray(rec.rules) ? rec.rules.length : 0
+      if (actualRules < minRules) {
         issues.push(
-          `intents[${idx}] (${idText || labelText}): post-burst entry_when uses "${field}" == 0 / <= 0 without a progress guard (plan.flag.*, plan.turnFlag.*, or round >= 2)`,
+          `rules: dropped global.rules backbone (${actualRules} < ${minRules}, h* has ${hRec.rules.length})`,
         )
+      }
+    }
+    const hStarProtected = collectProtectedTuningIds(hRec)
+    if (hStarProtected.size >= 5) {
+      const minRetained = Math.ceil(hStarProtected.size * 0.5)
+      const checkTuningRules = (rules: unknown, prefix: string): void => {
+        if (!Array.isArray(rules)) return
+        for (const [rIdx, rule] of rules.entries()) {
+          if (!rule || typeof rule !== "object" || Array.isArray(rule)) continue
+          const thenObj = (rule as Record<string, unknown>).then
+          if (!thenObj || typeof thenObj !== "object" || Array.isArray(thenObj)) continue
+          const tr = thenObj as Record<string, unknown>
+          if (tr.action_case !== "elementalTuning") continue
+          const discard = tr.discard
+          const forbid = discard && typeof discard === "object" && !Array.isArray(discard)
+            ? (discard as Record<string, unknown>).forbid_def_ids
+            : undefined
+          const retained = new Set<string>()
+          if (Array.isArray(forbid)) {
+            for (const id of forbid) {
+              const key = String(id)
+              if (hStarProtected.has(key)) retained.add(key)
+            }
+          }
+          if (retained.size < minRetained) {
+            issues.push(
+              `${prefix}[${rIdx}]: elementalTuning discard.forbid_def_ids retains ${retained.size}/${hStarProtected.size} protected h* cards (expected >= ${minRetained})`,
+            )
+          }
+        }
+      }
+      checkTuningRules(rec.rules, "rules")
+      if (Array.isArray(intents)) {
+        for (const [idx, intent] of intents.entries()) {
+          if (!intent || typeof intent !== "object" || Array.isArray(intent)) continue
+          const ir = intent as Record<string, unknown>
+          const intentTag = (typeof ir.id === "string" && ir.id) || (typeof ir.label === "string" && ir.label) || `#${idx}`
+          checkTuningRules(ir.rules, `intents[${idx}] (${intentTag}).rules`)
+        }
       }
     }
   }
@@ -1679,18 +1782,44 @@ export function generalLayerIssues(plan: unknown, expected: { deckCode: string; 
   return issues
 }
 
+export const DEFAULT_V3_POP_PREDICTIONS = {
+  winRateEstimate: 0.5,
+  expectedRounds: 5,
+  confidence: 0.5,
+  keyThreats: [] as string[],
+} as const
+
 /** 补齐模型无需自行计算的产物元数据，并始终以行为内容重算 planId。 */
 export function normalizeV3PopArtifactPlan(
   plan: GamePlanV1 | GamePlanV2,
-  options: { author?: string; createdAt?: string; parentPlanId?: string | null; context?: GamePlanV1["context"] } = {},
+  options: {
+    author?: string
+    createdAt?: string
+    parentPlanId?: string | null
+    context?: GamePlanV1["context"]
+    predictions?: GamePlanV1["predictions"]
+  } = {},
 ): GamePlanV1 | GamePlanV2 {
-  const raw = plan as GamePlanV1 & { createdAt?: unknown; author?: unknown; parentPlanId?: unknown; context?: unknown }
+  const raw = plan as GamePlanV1 & {
+    createdAt?: unknown
+    author?: unknown
+    parentPlanId?: unknown
+    context?: unknown
+    predictions?: unknown
+  }
   const context = options.context === undefined
     ? raw.context
     : { ...options.context, ...(raw.context !== null && typeof raw.context === "object" && !Array.isArray(raw.context) ? raw.context : {}) }
+  const predictions = raw.predictions !== undefined
+    ? raw.predictions
+    : options.predictions ?? {
+        ...DEFAULT_V3_POP_PREDICTIONS,
+        keyThreats: [...DEFAULT_V3_POP_PREDICTIONS.keyThreats],
+      }
   const normalized = {
     ...raw,
     ...(context !== undefined ? { context } : {}),
+    predictions,
     createdAt: typeof raw.createdAt === "string" && raw.createdAt.trim().length > 0
       ? raw.createdAt
       : options.createdAt ?? new Date().toISOString(),
@@ -2100,7 +2229,7 @@ export function createV3PopulationOperators(options: CreateV3PopulationOperators
           }
           if (options.me2Guardrails === true && Array.isArray(payload.variants)) {
             for (const [i, variant] of payload.variants.entries()) {
-              issues.push(...me2GuardrailIssues(variant?.plan).map(issue => `variants[${i}].plan: ${issue}`))
+              issues.push(...me2GuardrailIssues(variant?.plan, { hStar: input.hStar?.plan }).map(issue => `variants[${i}].plan: ${issue}`))
             }
           }
           if (!Array.isArray(payload.variants) || payload.variants.length !== count) {

@@ -37,6 +37,7 @@ import type { V3ConfigV1 } from "./v3-config.js"
 import {
   createV3PopulationOperators,
   defaultV3OperatorPrompts,
+  me2GuardrailIssues,
   metaInsightIssues,
   planUnitIndex,
   persistV3OperatorFailureTranscript,
@@ -47,6 +48,8 @@ import {
   V3_META_INSIGHT_SCHEMA,
   V3_CROSSOVER_RESULT_SCHEMA,
   V3_INSIGHT_MAPPING_SCHEMA,
+  V3_OPERATOR_ME1_TIMING_GUARDRAIL,
+  V3_OPERATOR_ME2_GUARDRAIL,
   V3OperatorError,
   type V3MetaInsight,
   type V3OperatorLlmPort,
@@ -1029,5 +1032,227 @@ describe("提示词字节（Mental 不被改动；Tool 只做追加）", () => {
     for (const s of capturedNoTel) {
       expect(s).not.toContain("## Telemetry & branch-decoupling checkpoint (telemetry-tool arm only)")
     }
+  })
+
+  it("me2Guardrails 默认关闭时提示词逐字节不变；开启时注入 ME1/ME2 时序护栏", async () => {
+    const basePrompts = defaultV3OperatorPrompts()
+    const capturedOff: string[] = []
+    const offOps = createV3PopulationOperators({
+      config: makeConfig(),
+      repairs: 0,
+      ownCardFaces: "卡面",
+      llm: async (req) => {
+        capturedOff.push(req.system)
+        return { content: "{}" }
+      },
+    })
+    await offOps.metaInsightRaw({ compressedHistory: "hist" }).catch(() => null)
+    await offOps.insightMappingRaw({
+      count: 1,
+      insight: { summary: "s", directions: ["d"], blindSpots: ["b"] } as unknown as V3MetaInsight,
+      ownCardFaces: "卡面",
+      hStar: null,
+    }).catch(() => null)
+    expect(capturedOff[0]).toBe(basePrompts.metaInsight)
+    expect(capturedOff[1]).toBe(basePrompts.insightMapping)
+
+    const capturedOn: string[] = []
+    const onOps = createV3PopulationOperators({
+      config: makeConfig(),
+      repairs: 0,
+      ownCardFaces: "卡面",
+      me2Guardrails: true,
+      llm: async (req) => {
+        capturedOn.push(req.system)
+        return { content: "{}" }
+      },
+    })
+    await onOps.metaInsightRaw({ compressedHistory: "hist" }).catch(() => null)
+    await onOps.insightMappingRaw({
+      count: 1,
+      insight: { summary: "s", directions: ["d"], blindSpots: ["b"] } as unknown as V3MetaInsight,
+      ownCardFaces: "卡面",
+      hStar: null,
+    }).catch(() => null)
+    expect(capturedOn[0]).toBe(`${basePrompts.metaInsight}\n\n${V3_OPERATOR_ME1_TIMING_GUARDRAIL}`)
+    expect(capturedOn[1]).toBe(`${basePrompts.insightMapping}\n\n${V3_OPERATOR_ME2_GUARDRAIL}`)
+  })
+
+  it("me2GuardrailIssues 拦截初选 dice.*/opponent.active.* 与无进展门 post-burst energy==0", () => {
+    const clean = makeGeneral({ intentId: "setup" })
+    expect(me2GuardrailIssues(clean)).toEqual([])
+
+    const badDiceOpener = {
+      ...clean,
+      opening: {
+        ...clean.opening,
+        chooseActive: [
+          {
+            priority: 1,
+            when: [{ anyOf: [{ field: "dice.cryo", op: ">=", value: 2 }] }],
+            then: { action_case: "switchActive" },
+          },
+        ],
+      },
+    }
+    expect(me2GuardrailIssues(badDiceOpener)).toHaveLength(1)
+    expect(me2GuardrailIssues(badDiceOpener)[0]).toContain("dice.cryo")
+
+    const badOppOpener = {
+      ...clean,
+      opening: {
+        ...clean.opening,
+        chooseActive: [
+          {
+            priority: 1,
+            when: [{ field: "opponent.active.hp", op: ">=", value: 7 }],
+            then: { action_case: "switchActive" },
+          },
+        ],
+      },
+    }
+    expect(me2GuardrailIssues(badOppOpener)).toHaveLength(1)
+    expect(me2GuardrailIssues(badOppOpener)[0]).toContain("opponent.active.hp")
+
+    const badPostBurst = {
+      ...clean,
+      intents: [
+        {
+          id: "post_burst_pivot",
+          entry_priority: 100,
+          entry_when: [{ field: "self.active.energy", op: "==", value: 0 }],
+          rules: [{ priority: 1, when: [], then: { action_case: "useSkill" } }],
+        },
+      ],
+    }
+    expect(me2GuardrailIssues(badPostBurst)).toHaveLength(1)
+    expect(me2GuardrailIssues(badPostBurst)[0]).toContain("post_burst_pivot")
+
+    const badPostBurstOr = {
+      ...clean,
+      intents: [
+        {
+          id: "爆发后转段",
+          entry_priority: 100,
+          entry_when: [{ anyOf: [{ field: "self.active.energy", op: "<=", value: 0 }, { field: "round", op: ">=", value: 2 }] }],
+          rules: [{ priority: 1, when: [], then: { action_case: "useSkill" } }],
+        },
+      ],
+    }
+    expect(me2GuardrailIssues(badPostBurstOr)).toHaveLength(1)
+
+    const validPostBurstFlag = {
+      ...clean,
+      intents: [
+        {
+          id: "post_burst_pivot",
+          entry_priority: 100,
+          entry_when: [
+            { field: "self.active.energy", op: "==", value: 0 },
+            { field: "plan.flag.burst_used", op: "==", value: true },
+          ],
+          rules: [{ priority: 1, when: [], then: { action_case: "useSkill" } }],
+        },
+      ],
+    }
+    expect(me2GuardrailIssues(validPostBurstFlag)).toEqual([])
+
+    const validPostBurstRound = {
+      ...clean,
+      intents: [
+        {
+          id: "after_burst",
+          entry_priority: 100,
+          entry_when: [
+            { field: "self.active.energy", op: "==", value: 0 },
+            { field: "round", op: ">=", value: 2 },
+          ],
+          rules: [{ priority: 1, when: [], then: { action_case: "useSkill" } }],
+        },
+      ],
+    }
+    expect(me2GuardrailIssues(validPostBurstRound)).toEqual([])
+  })
+
+  it("insightMappingRaw 在 me2Guardrails: true 时拒绝违规变体并返回修复提示", async () => {
+    const hStar = makeGeneral({ intentId: "setup" })
+    const badVariant = {
+      ...makeGeneral({ intentId: "post_burst_pivot", rulePriority: 55 }),
+      opening: {
+        chooseActive: [{ priority: 1, when: [{ field: "opponent.active.hp", op: ">=", value: 7 }], then: { action_case: "switchActive" } }],
+        mulligan: [],
+        reroll: [],
+      },
+      intents: [
+        {
+          id: "post_burst_pivot",
+          entry_priority: 100,
+          entry_when: [{ field: "self.active.energy", op: "==", value: 0 }],
+          rules: [{ priority: 1, when: [], then: { action_case: "useSkill" }, reason: "x" }],
+        },
+      ],
+    }
+    badVariant.planId = computePlanId(badVariant as unknown as PlanIdInput)
+
+    const validVariant = {
+      ...makeGeneral({ intentId: "post_burst_pivot", rulePriority: 55 }),
+      intents: [
+        {
+          id: "post_burst_pivot",
+          entry_priority: 100,
+          entry_when: [
+            { field: "self.active.energy", op: "==", value: 0 },
+            { field: "round", op: ">=", value: 2 },
+          ],
+          rules: [{ priority: 1, when: [], then: { action_case: "useSkill" }, reason: "y" }],
+        },
+      ],
+    }
+    validVariant.planId = computePlanId(validVariant as unknown as PlanIdInput)
+
+    const promptsSeen: string[] = []
+    let call = 0
+    const ops = createV3PopulationOperators({
+      config: makeConfig(),
+      ownCardFaces: "卡面",
+      me2Guardrails: true,
+      llm: async (req) => {
+        promptsSeen.push(req.user)
+        call += 1
+        const chosen = call === 1 ? badVariant : validVariant
+        return {
+          content: JSON.stringify({
+            schema: V3_INSIGHT_MAPPING_SCHEMA,
+            variants: [
+              {
+                fromInsight: ["D1"],
+                variantNote: "guard post_burst_pivot with round >= 2 and preserve opener defaults",
+                plan: chosen,
+                thoughtSummary: Array.from({ length: 220 }, (_, i) => `word${i}`).join(" "),
+              },
+            ],
+          }),
+        }
+      },
+    })
+
+    const res = await ops.insightMappingRaw({
+      count: 1,
+      insight: {
+        schema: V3_META_INSIGHT_SCHEMA,
+        convergence: "stagnation",
+        strongComponents: ["opening"],
+        blindSpots: ["timing"],
+        directions: [{ id: "D1", name: "keep defaults", rationale: "r", changes: ["guard post_burst_pivot"] }],
+        publicSummary: "public summary",
+      } as unknown as V3MetaInsight,
+      ownCardFaces: "卡面",
+      hStar: { planId: hStar.planId, plan: hStar },
+    })
+
+    expect(call).toBe(2)
+    expect(promptsSeen[1]).toContain("opponent.active.hp")
+    expect(promptsSeen[1]).toContain("post_burst_pivot")
+    expect(res.variants).toHaveLength(1)
   })
 })

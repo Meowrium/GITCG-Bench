@@ -365,6 +365,147 @@ export const V3_OPERATOR_REFLEX_SECTION = [
   "- `hand.countCard.<defId>` (number): exact count of copies of that card in your current hand (0 / 1 / 2+).",
 ].join("\n")
 
+/** Opt-in ME1 timing guardrail fragment (appended only when `me2Guardrails: true`). */
+export const V3_OPERATOR_ME1_TIMING_GUARDRAIL = [
+  "## Phase-timing invariants (ME2 guardrails, opt-in)",
+  "",
+  "Do not propose insights or directions that depend on information unavailable at that decision phase:",
+  "- Initial `opening.chooseActive` (`R0/seq1`) happens before dice are rolled and before the opponent's initial active character is revealed. Never require `dice.*` or `opponent.active.*` in initial opener selection.",
+  "- Post-burst transitions (`post_burst`, `after_burst`, 爆发后) must never be keyed on bare `energy == 0` / `energy <= 0` because every character starts round 1 with 0 energy; require an explicit progress guard such as `plan.flag.*`, `plan.turnFlag.*`, or `round >= 2`.",
+].join("\n")
+
+/** Opt-in ME2 timing and minimal-diff invariant guardrail fragment (appended only when `me2Guardrails: true`). */
+export const V3_OPERATOR_ME2_GUARDRAIL = [
+  "## Phase-timing and invariant-preservation guardrails (ME2 guardrails, opt-in)",
+  "",
+  "1. **Initial `opening.chooseActive` timing**: never reference `dice.*` or `opponent.active.*` inside `opening.chooseActive[].when`; dice have not been rolled and the opponent's opener is hidden during simultaneous initial selection.",
+  "2. **Post-burst intent entry**: for any intent whose id or label indicates post-burst (`post_burst`, `after_burst`, 爆发后), never gate `entry_when` on bare `energy == 0` or `energy <= 0` without a progress guard (`plan.flag.*`, `plan.turnFlag.*`, or `round >= 2` / `round > 1`).",
+  "3. **Minimal-diff invariant preservation**: outside rules explicitly targeted by `MetaInsight` directions, preserve `h*`'s default opener, `opening.mulligan`, `opening.reroll`, combo/switch dice thresholds, survival/defense preemption order, and core support intents (`talent_line`, `food_line`, defense) unchanged.",
+].join("\n")
+
+interface GuardrailAtom {
+  readonly field: string
+  readonly op: string
+  readonly value: unknown
+}
+
+function collectGuardrailAtoms(node: unknown, out: GuardrailAtom[]): void {
+  if (!node || typeof node !== "object") return
+  if (Array.isArray(node)) {
+    for (const item of node) collectGuardrailAtoms(item, out)
+    return
+  }
+  const rec = node as Record<string, unknown>
+  if (Array.isArray(rec.anyOf)) collectGuardrailAtoms(rec.anyOf, out)
+  if (Array.isArray(rec.allOf)) collectGuardrailAtoms(rec.allOf, out)
+  if (typeof rec.field === "string") {
+    out.push({ field: rec.field, op: String(rec.op ?? ""), value: rec.value })
+  }
+}
+
+function isProgressGuardAtom(atom: GuardrailAtom): boolean {
+  if (/^plan\.(flag|turnFlag)\./.test(atom.field)) return true
+  if (atom.field === "round") {
+    const n = Number(atom.value)
+    if (atom.op === ">=" && Number.isFinite(n) && n >= 2) return true
+    if (atom.op === ">" && Number.isFinite(n) && n >= 1) return true
+  }
+  return false
+}
+
+function isZeroEnergyAtom(atom: GuardrailAtom): boolean {
+  return /\.energy$/.test(atom.field) && (atom.op === "==" || atom.op === "<=") && atom.value === 0
+}
+
+function collectConjunctParts(
+  node: unknown,
+  atoms: GuardrailAtom[],
+  anyOfGroups: unknown[][],
+): void {
+  if (!node || typeof node !== "object") return
+  if (Array.isArray(node)) {
+    for (const item of node) collectConjunctParts(item, atoms, anyOfGroups)
+    return
+  }
+  const rec = node as Record<string, unknown>
+  if (typeof rec.field === "string") {
+    atoms.push({ field: rec.field, op: String(rec.op ?? ""), value: rec.value })
+  }
+  if (Array.isArray(rec.allOf)) {
+    collectConjunctParts(rec.allOf, atoms, anyOfGroups)
+  }
+  if (Array.isArray(rec.anyOf)) {
+    anyOfGroups.push(rec.anyOf)
+  }
+}
+
+function findUnguardedZeroEnergyField(node: unknown, outerHasGuard: boolean): string | null {
+  const atoms: GuardrailAtom[] = []
+  const anyOfGroups: unknown[][] = []
+  collectConjunctParts(node, atoms, anyOfGroups)
+  const hasGuard = outerHasGuard || atoms.some(isProgressGuardAtom)
+  if (!hasGuard) {
+    const hit = atoms.find(isZeroEnergyAtom)
+    if (hit !== undefined) return hit.field
+  }
+  for (const group of anyOfGroups) {
+    for (const branch of group) {
+      const hit = findUnguardedZeroEnergyField(branch, hasGuard)
+      if (hit !== null) return hit
+    }
+  }
+  return null
+}
+
+/**
+ * Pure static validator for opt-in `me2Guardrails`:
+ * - Rejects `dice.*` and `opponent.active.*` in `opening.chooseActive[].when` (including nested `anyOf`/`allOf`).
+ * - Rejects post-burst intents whose `entry_when` contains `*.energy == 0` / `<= 0` without a `plan.flag.*`, `plan.turnFlag.*`, or `round >= 2` (`round > 1`) progress guard.
+ */
+export function me2GuardrailIssues(plan: unknown): string[] {
+  if (!plan || typeof plan !== "object" || Array.isArray(plan)) return []
+  const rec = plan as Record<string, unknown>
+  const issues: string[] = []
+
+  const opening = rec.opening
+  if (opening && typeof opening === "object" && !Array.isArray(opening)) {
+    const chooseActive = (opening as Record<string, unknown>).chooseActive
+    if (Array.isArray(chooseActive)) {
+      for (const [idx, rule] of chooseActive.entries()) {
+        if (!rule || typeof rule !== "object" || Array.isArray(rule)) continue
+        const atoms: GuardrailAtom[] = []
+        collectGuardrailAtoms((rule as Record<string, unknown>).when, atoms)
+        for (const atom of atoms) {
+          if (atom.field.startsWith("dice.") || atom.field.startsWith("opponent.active.")) {
+            issues.push(
+              `opening.chooseActive[${idx}]: forbidden initial chooseActive field "${atom.field}" (unavailable before roll/reveal)`,
+            )
+          }
+        }
+      }
+    }
+  }
+
+  const intents = rec.intents
+  if (Array.isArray(intents)) {
+    for (const [idx, intent] of intents.entries()) {
+      if (!intent || typeof intent !== "object" || Array.isArray(intent)) continue
+      const ir = intent as Record<string, unknown>
+      const idText = typeof ir.id === "string" ? ir.id : ""
+      const labelText = typeof ir.label === "string" ? ir.label : ""
+      if (!/post[_-]?burst|after[_-]?burst|爆发后/i.test(`${idText} ${labelText}`)) continue
+      const field = findUnguardedZeroEnergyField(ir.entry_when, false)
+      if (field !== null) {
+        issues.push(
+          `intents[${idx}] (${idText || labelText}): post-burst entry_when uses "${field}" == 0 / <= 0 without a progress guard (plan.flag.*, plan.turnFlag.*, or round >= 2)`,
+        )
+      }
+    }
+  }
+
+  return issues
+}
+
 /** 可扩展算子工具池分类（便于后续接入只读 telemetry 池） */
 export type V3OperatorToolPool = "rule" | "prob" | "telemetry"
 
@@ -1741,6 +1882,10 @@ export interface CreateV3PopulationOperatorsOptions {
    * `metaInject` 缺它就拒——"ME2 只给 insight + 己方卡面 + h*"这条契约不能靠空串糊过去。
    */
   readonly ownCardFaces?: string | (() => string)
+  /**
+   * Opt-in ME1/ME2 时序与不变量保护护栏。缺省 `false`：提示词与校验逐字节不变。
+   */
+  readonly me2Guardrails?: boolean
 }
 
 /** 卡面取值：字符串、惰性函数、或未配置（null） */
@@ -1825,13 +1970,20 @@ export function createV3PopulationOperators(options: CreateV3PopulationOperators
   const promptsWithTelemetry: V3OperatorPrompts = hasTelemetryPool
     ? { ...promptsWithProb, crossover: `${promptsWithProb.crossover}${V3_OPERATOR_TELEMETRY_TOOL_SECTION}\n\n${V3_OPERATOR_TELEMETRY_CHECKPOINT}` }
     : promptsWithProb
-  const prompts: V3OperatorPrompts = telemetrySurface
+  const promptsWithReflex: V3OperatorPrompts = telemetrySurface
     ? {
         crossover: `${promptsWithTelemetry.crossover}${V3_OPERATOR_REFLEX_SECTION}`,
         metaInsight: promptsWithTelemetry.metaInsight,
         insightMapping: `${promptsWithTelemetry.insightMapping}${V3_OPERATOR_REFLEX_SECTION}`,
       }
     : promptsWithTelemetry
+  const prompts: V3OperatorPrompts = options.me2Guardrails === true
+    ? {
+        crossover: promptsWithReflex.crossover,
+        metaInsight: `${promptsWithReflex.metaInsight}\n\n${V3_OPERATOR_ME1_TIMING_GUARDRAIL}`,
+        insightMapping: `${promptsWithReflex.insightMapping}\n\n${V3_OPERATOR_ME2_GUARDRAIL}`,
+      }
+    : promptsWithReflex
   const expressionIssues = (raw: unknown): string[] => {
     if (!evolutionV4 && !options.strictV3Control) return []
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return ["plan: expected an object"]
@@ -1944,6 +2096,11 @@ export function createV3PopulationOperators(options: CreateV3PopulationOperators
           if ((evolutionV4 || options.strictV3Control) && Array.isArray(payload.variants)) {
             for (const [i, variant] of payload.variants.entries()) {
               issues.push(...expressionIssues(variant?.plan).map(issue => `variants[${i}].plan: ${issue}`))
+            }
+          }
+          if (options.me2Guardrails === true && Array.isArray(payload.variants)) {
+            for (const [i, variant] of payload.variants.entries()) {
+              issues.push(...me2GuardrailIssues(variant?.plan).map(issue => `variants[${i}].plan: ${issue}`))
             }
           }
           if (!Array.isArray(payload.variants) || payload.variants.length !== count) {

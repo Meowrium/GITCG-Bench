@@ -619,29 +619,37 @@ export interface V3ConditionalBridgeInput {
     readonly status: "true" | "false" | "unknown"
     readonly observationComplete: boolean
   }[]
+  /** 已审核目录（规范化路径）→ 短标签的权威映射；缺省按路径末段推导。 */
+  readonly groupLabelByDir?: ReadonlyMap<string, string>
   readonly limits?: V3ConditionalMetricsInput["limits"]
 }
 
-/** `subject` 解析结果（`<runDir>/<gameDir>:<defId>`；runDir 自身可能含 `/`） */
+function canonicalDirOf(path: string): string {
+  const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "")
+  return normalized.length === 0 && path.length > 0 ? "/" : normalized
+}
+
+/** `subject` 解析结果（`<runDir>/<gameDir>:<defId>`；兼容 `\` 与 `/` 分隔符） */
 function parseSubject(subject: string): { runDir: string; gameDir: string; keyCardDefId: number } | null {
   const colon = subject.lastIndexOf(":")
   if (colon <= 0) return null
   const defId = Number(subject.slice(colon + 1))
   if (!Number.isSafeInteger(defId)) return null
-  const path = subject.slice(0, colon)
+  const path = subject.slice(0, colon).replaceAll("\\", "/")
   const slash = path.lastIndexOf("/")
   if (slash <= 0 || slash === path.length - 1) return null
   return { runDir: path.slice(0, slash), gameDir: path.slice(slash + 1), keyCardDefId: defId }
 }
 
-const basenameOf = (path: string): string => path.split(/[\/]/).filter(Boolean).pop() ?? path
+const basenameOf = (path: string): string => canonicalDirOf(path).split("/").filter(Boolean).pop() ?? path
 
 /**
  * 一行接线：把 loader 的四个产物接成条件统计，再渲染成可直接追加的文本。
  *
  * 关键判据（都是这一层必须做的，否则统计会串）：
- * 1. **runDir 身份以 records / subject 里的完整路径为准**，`join` 行的 `runDirLabel`
- *    只是 basename。若同一个 basename 对应**多个不同 runDir**，直接抛错（重名组不许误连）。
+ * 1. **runDir 身份以 records 中的真实目录为准**（优先走 `groupLabelByDir` 映射，
+ *    否则按归一后路径末段取标签）。只有真实目录参与重名检查；事件若带完整路径，
+ *    必须指向同标签对应的同一真实目录，否则抛错拒绝误连。
  * 2. **终局取自 records 的 `outcome`**（0 = 候选负 / 0.5 = 平 / 1 = 候选胜），按
  *    `planSide` 折回 winner，再交给 0.5 记分口径；不另传终局表。
  * 3. **无关键牌时按实际 branch 单独成组**：`keyCardDefId = null`，不虚造牌 id、
@@ -652,19 +660,24 @@ export function bridge(input: V3ConditionalBridgeInput): {
   result: V3ConditionalMetricsResult
   section: string
 } {
-  // ── runDir 身份：label → 唯一 runDir ──
-  const runDirsByLabel = new Map<string, Set<string>>()
-  const noteLabel = (label: string, runDir: string): void => {
-    const bucket = runDirsByLabel.get(label) ?? new Set<string>()
-    bucket.add(runDir)
-    runDirsByLabel.set(label, bucket)
+  const resolveLabel = (rawDir: string): { canon: string; label: string } => {
+    const canon = canonicalDirOf(rawDir)
+    const label = input.groupLabelByDir?.get(canon) ?? basenameOf(canon)
+    return { canon, label }
   }
-  for (const record of input.records) noteLabel(basenameOf(record.runDir), record.runDir)
-  for (const event of input.publicEvents) {
-    const parsed = parseSubject(event.subject)
-    if (parsed !== null) noteLabel(basenameOf(parsed.runDir), parsed.runDir)
+
+  // ── runDir 身份：仅以真实目录参与重名检查（混用 `/` 与 `\` 视作同一目录）──
+  const realDirsByLabel = new Map<string, Set<string>>()
+  const noteRealDir = (label: string, canon: string): void => {
+    const bucket = realDirsByLabel.get(label) ?? new Set<string>()
+    bucket.add(canon)
+    realDirsByLabel.set(label, bucket)
   }
-  for (const [label, dirs] of runDirsByLabel) {
+  for (const record of input.records) {
+    const { canon, label } = resolveLabel(record.runDir)
+    noteRealDir(label, canon)
+  }
+  for (const [label, dirs] of realDirsByLabel) {
     if (dirs.size > 1) {
       throw new Error(
         `bridge: run 目录 basename 重名（${label} ← ${[...dirs].join(" | ")}）——`
@@ -673,10 +686,42 @@ export function bridge(input: V3ConditionalBridgeInput): {
     }
   }
 
+  // 校验事件中的目录身份：短标签直接匹配；完整路径必须命中同标签对应的唯一真实目录
+  const eventDirsByLabel = new Map<string, Set<string>>()
+  for (const event of input.publicEvents) {
+    const parsed = parseSubject(event.subject)
+    if (parsed === null) continue
+    const { canon: eventCanon, label: eventLabel } = resolveLabel(parsed.runDir)
+    const realDirs = realDirsByLabel.get(eventLabel)
+    if (realDirs !== undefined) {
+      if (eventCanon !== eventLabel && !realDirs.has(eventCanon)) {
+        throw new Error(
+          `bridge: run 目录 basename 重名（${eventLabel} ← ${[...realDirs, eventCanon].join(" | ")}）——`
+          + "事件路径与记录目录不一致，拒绝误连",
+        )
+      }
+      continue
+    }
+    if (eventCanon !== eventLabel) {
+      const bucket = eventDirsByLabel.get(eventLabel) ?? new Set<string>()
+      bucket.add(eventCanon)
+      eventDirsByLabel.set(eventLabel, bucket)
+    }
+  }
+  for (const [label, dirs] of eventDirsByLabel) {
+    if (dirs.size > 1) {
+      throw new Error(
+        `bridge: run 目录 basename 重名（${label} ← ${[...dirs].join(" | ")}）——`
+        + "事件目录不唯一，拒绝误连",
+      )
+    }
+  }
+
   // ── 终局：records 自带 outcome（0 | 0.5 | 1，候选视角）──
   const outcomes = new Map<string, V3ConditionalOutcome>()
   for (const record of input.records) {
-    const key = gameKey(basenameOf(record.runDir), record.gameDir, record.planSide)
+    const { label } = resolveLabel(record.runDir)
+    const key = gameKey(label, record.gameDir, record.planSide)
     if (outcomes.has(key)) continue
     const winner: 0 | 1 | null = record.outcome === 0.5
       ? null
@@ -684,7 +729,7 @@ export function bridge(input: V3ConditionalBridgeInput): {
         ? record.planSide
         : (1 - record.planSide) as 0 | 1
     outcomes.set(key, {
-      runDirLabel: basenameOf(record.runDir),
+      runDirLabel: label,
       gameDir: record.gameDir,
       planSide: record.planSide,
       winner,
@@ -708,7 +753,7 @@ export function bridge(input: V3ConditionalBridgeInput): {
   for (const event of seenEvents) {
     const parsed = parseSubject(event.subject)
     if (parsed === null) continue
-    const label = basenameOf(parsed.runDir)
+    const { label } = resolveLabel(parsed.runDir)
     for (const planSide of [0, 1] as const) {
       const key = gameKey(label, parsed.gameDir, planSide)
       const layers = layersByGame.get(key)

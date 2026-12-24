@@ -336,6 +336,86 @@ describe("bridge（真实 join + 5 指标 smoke）", () => {
     expect(() => bridge({ rows, records, metrics: [r1Metric("m1")], publicEvents: [] })).toThrow(/basename 重名/)
   })
 
+  it("Windows 反斜杠 / 正斜杠 / POSIX / 短标签 × 双座位 × 胜平负全部正确关联终局", () => {
+    const metric = r1Metric("m1")
+    for (const runDir of ["D:\\runs\\train", "D:/runs/train", "/runs/train", "train"]) {
+      const canon = runDir.replaceAll("\\", "/").replace(/\/+$/, "")
+      const groupLabelByDir = new Map([[canon, "train"]])
+      for (const planSide of [0, 1] as const) {
+        for (const outcome of [0, 0.5, 1] as const) {
+          const records = [{ ...recordOf({ metricId: "m1", planSide, value: 3, outcome }), runDir }]
+          const rows = joinV3Slices({ records, groupLabelByDir, intentByGame: new Map() })
+          const built = bridge({
+            rows,
+            records,
+            metrics: [metric],
+            groupLabelByDir,
+            publicEvents: [
+              { kind: "own-key-card-seen-r1", subject: `train/game-0001:${CARD}`, status: "true", observationComplete: true },
+            ],
+          })
+          expect(built.result.groups).toHaveLength(1)
+          const group = built.result.groups[0]!
+          expect(group.wins + group.draws + group.losses).toBe(group.games)
+          expect(group.score).toBe(outcome)
+          expect(group.wins).toBe(outcome === 1 ? 1 : 0)
+          expect(group.draws).toBe(outcome === 0.5 ? 1 : 0)
+          expect(group.losses).toBe(outcome === 0 ? 1 : 0)
+        }
+      }
+    }
+  })
+
+  it("同一路径混用分隔符双座位合并；真实同名目录与错误事件路径拒绝误连", () => {
+    const metric = r1Metric("m1")
+    const mixedRecords = [
+      { ...recordOf({ metricId: "m1", planSide: 0, value: 3, outcome: 1 }), runDir: "D:\\x\\train" },
+      { ...recordOf({ metricId: "m1", planSide: 1, value: 3, outcome: 0 }), runDir: "D:/x/train" },
+    ]
+    const mixedMap = new Map([["D:/x/train", "train"]])
+    const mixedRows = joinV3Slices({ records: mixedRecords, groupLabelByDir: mixedMap, intentByGame: new Map() })
+    const mixed = bridge({
+      rows: mixedRows,
+      records: mixedRecords,
+      metrics: [metric],
+      groupLabelByDir: mixedMap,
+      publicEvents: [
+        { kind: "own-key-card-seen-r1", subject: `train/game-0001:${CARD}`, status: "true", observationComplete: true },
+      ],
+    })
+    expect(mixed.result.groups).toHaveLength(1)
+    expect(mixed.result.groups[0]!.games).toBe(2)
+    expect(mixed.result.groups[0]!.wins).toBe(1)
+    expect(mixed.result.groups[0]!.losses).toBe(1)
+    expect(mixed.result.groups[0]!.score).toBe(0.5)
+
+    const collisionRecords = [
+      { ...recordOf({ metricId: "m1", planSide: 0, value: 3, outcome: 1 }), runDir: "D:\\x\\train" },
+      { ...recordOf({ metricId: "m1", planSide: 1, value: 3, outcome: 0 }), runDir: "D:/y/train" },
+    ]
+    const collisionRows = joinV3Slices({ records: collisionRecords, groupLabelByDir: mixedMap, intentByGame: new Map() })
+    expect(() => bridge({
+      rows: collisionRows,
+      records: collisionRecords,
+      metrics: [metric],
+      publicEvents: [
+        { kind: "own-key-card-seen-r1", subject: `train/game-0001:${CARD}`, status: "true", observationComplete: true },
+      ],
+    })).toThrow(/basename 重名/)
+
+    const badEventRecords = [{ ...recordOf({ metricId: "m1", planSide: 0, value: 3, outcome: 1 }), runDir: "D:/x/train" }]
+    const badEventRows = joinV3Slices({ records: badEventRecords, groupLabelByDir: mixedMap, intentByGame: new Map() })
+    expect(() => bridge({
+      rows: badEventRows,
+      records: badEventRecords,
+      metrics: [metric],
+      groupLabelByDir: mixedMap,
+      publicEvents: [
+        { kind: "own-key-card-seen-r1", subject: `D:/y/train/game-0001:${CARD}`, status: "true", observationComplete: true },
+      ],
+    })).toThrow(/basename 重名/)
+  })
+
   it("切片 bounded：每侧 ≤2，每组只留一个指标", () => {
     const records: PlanMetricGameRecord[] = []
     for (const gameDir of ["game-0001", "game-0002", "game-0003", "game-0004"]) {

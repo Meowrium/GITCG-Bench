@@ -1676,33 +1676,91 @@ export async function runV3PopulationCycle(input: V3PopCycleInput): Promise<V3Po
         },
       })
       if (insightAttempt.ok) {
-        const injectedAttempt = await attemptStage({
-          generation,
-          slot: "ME2 注入",
-          stage: "me-inject",
-          outDir: join(dir, "me", "inject"),
-          attempts: V3_POP_CHILD_ATTEMPTS_PER_SLOT,
-          exhaustionCode: "me-inject-exhausted",
-          run: async (attempt) => {
+        const injectBaseDir = join(dir, "me", "inject")
+        const retained: V3PopArtifact[] = []
+        const retainedIds = new Set<string>()
+        const tryRetain = (candidate: V3PopArtifact): V3PopRecoverableError | null => {
+          if (retained.length >= V3_ME_MAX_CHILDREN) return null
+          try {
+            if (retainedIds.has(candidate.behaviorId)) {
+              return new V3PopRecoverableError("duplicate-child", `子代产出重复行为 ID ${candidate.behaviorId}`)
+            }
+            const fresh = assertFreshChild(candidate)
+            retainedIds.add(fresh.behaviorId)
+            retained.push(fresh)
+            return null
+          } catch (error) {
+            if (error instanceof V3PopRecoverableError) return error
+            throw error
+          }
+        }
+        let lastClassification: V3PopErrorClassification | null = null
+        for (let attempt = 1; attempt <= V3_POP_CHILD_ATTEMPTS_PER_SLOT && retained.length < V3_ME_MAX_CHILDREN; attempt++) {
+          const needed = Math.max(1, V3_ME_MAX_CHILDREN - retained.length) as 1 | 2
+          const attemptDir = attemptDirOf(injectBaseDir, attempt)
+          try {
             const injected = await ports.metaInject({
               generation,
               insight: insightAttempt.value,
               ownFaces,
               best: championArtifact,
-              count: V3_ME_MAX_CHILDREN,
-              outDir: attemptDirOf(join(dir, "me", "inject"), attempt),
+              count: needed,
+              outDir: attemptDir,
             })
-            // 空产出与"注入失败"同义：没有子代就没有可保留的新父代，记为可恢复失败（有界重试）
             if (injected.length === 0) {
               throw new V3PopRecoverableError("empty-children", "metaInject 未产出任何子代")
             }
-            return injected.map((artifact) => assertFreshChild(artifact))
-          },
-        })
-        if (injectedAttempt.ok) {
-          for (const artifact of injectedAttempt.value.slice(0, V3_ME_MAX_CHILDREN)) {
+            let firstDup: V3PopRecoverableError | null = null
+            for (const artifact of injected) {
+              const dup = tryRetain(artifact)
+              if (dup !== null && firstDup === null) firstDup = dup
+            }
+            if (retained.length < V3_ME_MAX_CHILDREN && firstDup !== null) {
+              throw firstDup
+            }
+          } catch (error) {
+            await persistFailureTranscript(error, attemptDir)
+            const classification = classifyV3PopError(error)
+            lastClassification = classification
+            if (classification.disposition === "fatal") {
+              await recordError({
+                generation,
+                stage: "me-inject",
+                candidateId: null,
+                code: classification.code,
+                message: `ME2 注入: fatal（attempt ${attempt}/${V3_POP_CHILD_ATTEMPTS_PER_SLOT}，${classification.basis}）：${classification.message}`,
+              }, { bestEffort: true })
+              throw error
+            }
+            const partials = (error as { partialArtifacts?: unknown }).partialArtifacts
+            if (Array.isArray(partials)) {
+              for (const raw of partials) {
+                if (raw !== null && typeof raw === "object" && "behaviorId" in raw) {
+                  tryRetain(raw as V3PopArtifact)
+                }
+              }
+            }
+            await recordError({
+              generation,
+              stage: "me-inject",
+              candidateId: null,
+              code: classification.code,
+              message: `ME2 注入: 可恢复（attempt ${attempt}/${V3_POP_CHILD_ATTEMPTS_PER_SLOT}，${classification.basis}，已保留 ${retained.length}/${V3_ME_MAX_CHILDREN}）：${classification.message}`,
+            })
+          }
+        }
+        if (retained.length === V3_ME_MAX_CHILDREN) {
+          for (const artifact of retained.slice(0, V3_ME_MAX_CHILDREN)) {
             await admitChild(artifact, { origin: "metaInject", parents: [championArtifact.behaviorId] })
           }
+        } else {
+          await recordError({
+            generation,
+            stage: "me-inject",
+            candidateId: null,
+            code: "me-inject-exhausted",
+            message: `ME2 注入: 可恢复失败在 ${V3_POP_CHILD_ATTEMPTS_PER_SLOT} 次尝试内未凑齐 ${V3_ME_MAX_CHILDREN} 棵（已保留 ${retained.length}，末次 ${lastClassification?.code ?? "insufficient-children"}）；跳过这一位，本代继续`,
+          })
         }
       }
     }

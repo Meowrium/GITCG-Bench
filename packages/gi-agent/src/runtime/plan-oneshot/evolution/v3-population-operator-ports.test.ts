@@ -853,6 +853,40 @@ describe("Tool 臂生产接线（createV3PopulationOperatorPorts）", () => {
     expect(engineCalls).toBe(0)
     expect((error as V3OperatorError).issues.join("\n")).toMatch(/没有沙盒|Mental/)
   })
+
+  it("ME2 单体失败时保留已通过生产 loader 的候选（matched 归档形态：intents[0].kind=tempo）", async () => {
+    const outDir = await makeDir()
+    const valid = makeGeneral("kept-first")
+    const badBase = makeGeneral("bad-second") as GamePlanV1 & { intents?: Array<Record<string, unknown>> }
+    const badKind = {
+      ...badBase,
+      intents: [{ ...badBase.intents![0]!, kind: "tempo" }],
+    }
+    const payload = JSON.stringify({
+      schema: V3_INSIGHT_MAPPING_SCHEMA,
+      variants: [
+        { fromInsight: ["D1"], variantNote: "保留首棵合格结构", thoughtSummary: TH, plan: valid },
+        { fromInsight: ["D1"], variantNote: "次棵使用非法 kind", thoughtSummary: TH, plan: badKind },
+      ],
+    })
+    const ports = createV3PopulationOperatorPorts({
+      config: makeConfig(),
+      workspaceRoot: outDir,
+      ledger,
+      ownCardFaces: "卡面",
+      llm: scriptedLlm([payload]),
+      repairs: 0,
+    })
+    const thrown = await ports
+      .metaInject({ generation: 3, insight: INSIGHT, ownFaces: ["雷神"], best: null, count: 2, outDir })
+      .catch((error: unknown) => error)
+    expect(thrown).toBeInstanceOf(V3OperatorError)
+    const opError = thrown as V3OperatorError
+    expect(opError.candidateScoped).toBe(true)
+    expect(opError.partialArtifacts).toHaveLength(1)
+    const kept = opError.partialArtifacts![0] as V3PopArtifact
+    expect(kept.behaviorId).toBe(behaviorIdOf([{ route: "general", plan: valid }], null))
+  })
 })
 
 // ── 旁档 ↔ 离线审计：用 CLI 的真实契约读算子旁档 ──────────────────────────

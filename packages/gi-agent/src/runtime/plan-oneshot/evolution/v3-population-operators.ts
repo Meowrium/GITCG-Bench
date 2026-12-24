@@ -187,6 +187,8 @@ export class V3OperatorError extends Error {
   readonly attempts: number | undefined
   /** true 仅用于本次模型候选的内容验收失败；父代与输入装载失败不得设置。 */
   readonly candidateScoped: boolean
+  /** 批量算子（如 ME2）在部分候选失败时保留的已通过单体验证候选。 */
+  readonly partialArtifacts?: readonly unknown[]
   transcript?: readonly V3OperatorTranscriptRecord[]
 
   withTranscript(transcript: readonly V3OperatorTranscriptRecord[]): V3OperatorError {
@@ -198,7 +200,15 @@ export class V3OperatorError extends Error {
   constructor(
     code: V3OperatorErrorCode,
     message: string,
-    options: { operator?: V3OperatorName; issues?: readonly string[]; attempts?: number; cause?: unknown; candidateScoped?: boolean; transcript?: readonly V3OperatorTranscriptRecord[] } = {},
+    options: {
+      operator?: V3OperatorName
+      issues?: readonly string[]
+      attempts?: number
+      cause?: unknown
+      candidateScoped?: boolean
+      partialArtifacts?: readonly unknown[]
+      transcript?: readonly V3OperatorTranscriptRecord[]
+    } = {},
   ) {
     super(message, options.cause !== undefined ? { cause: options.cause } : undefined)
     this.name = "V3OperatorError"
@@ -207,6 +217,7 @@ export class V3OperatorError extends Error {
     this.issues = options.issues ?? []
     this.attempts = options.attempts
     this.candidateScoped = options.candidateScoped === true
+    if (options.partialArtifacts !== undefined) this.partialArtifacts = options.partialArtifacts
     this.transcript = options.transcript
   }
 }

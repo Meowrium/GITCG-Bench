@@ -415,9 +415,10 @@ export async function loadV3EvolutionEvidence(
   // 目录/文件读取用到，而函数作用域里的 `const join` 会整段把它 TDZ 遮蔽掉（tsc 的
   // "Block-scoped variable 'join' used before its declaration"）。故逐层连接结果叫 `sliceJoin`，
   // 对外仍以 `join` 字段名返回（结果契约不变）。
+  const groupLabelByDir = new Map(groups.map((group) => [normalizeDirPath(group.dir), group.label]))
   const sliceJoin = joinV3Slices({
     records,
-    groupLabelByDir: new Map(groups.map((group) => [normalizeDirPath(group.dir), group.label])),
+    groupLabelByDir,
     intentByGame: read.intentByGame,
   })
 
@@ -447,7 +448,7 @@ export async function loadV3EvolutionEvidence(
     }
   }
 
-  const conditional = v3ConditionalMetrics({ rows: sliceJoin, records, metrics: selected, publicEvents, limits: { maxGroups: 8, maxExtremeSlices: 2, maxCellsPerSlice: 2 } })
+  const conditional = v3ConditionalMetrics({ rows: sliceJoin, records, metrics: selected, publicEvents, groupLabelByDir, limits: { maxGroups: 8, maxExtremeSlices: 2, maxCellsPerSlice: 2 } })
   const promptSection = [formatV3MetricPromptSection({ report, slices, publicEvents, round: input.round, poolId: evidencePool.id }), conditional.section].join("\n\n")
 
   return {

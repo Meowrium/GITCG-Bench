@@ -811,37 +811,67 @@ export function createV3PopulationOperatorPorts(
             `metaInject 请求 ${input.count} 棵、模型产出 ${result.variants.length} 棵（数量必须一致，不静默补齐）`,
           )
         }
-        const artifacts: V3PopArtifact[] = []
+        const uniqueArtifacts: V3PopArtifact[] = []
+        const seenBehaviors = new Set<string>()
+        const slotFailures: Array<{ index: number; code: V3OperatorError["code"]; message: string }> = []
         const transcriptSequence = { next: 1 }
         for (const [index, variant] of result.variants.entries()) {
           const topology = mechanismSummaryOf(variant.plan as never).topologyHash
-          artifacts.push(await land({
-            outDir: input.outDir,
-            candidateId: `g${input.generation}-meta-${index + 1}-${topology}`,
-            tag: `g${input.generation}`,
-            plan: variant.plan,
-            origin: "insight-mapping",
-            thoughtSummary: variant.thoughtSummary,
-            summary: `${variant.variantNote}；COR=${result.counts.repairsByCandidate[index] ?? 0}（第 ${index + 1} 棵）`,
-            ...(result.audits.length > 0 ? { audits: result.audits } : {}),
-            counts: {
-              attempts: result.counts.attempts,
-              repairs: result.counts.repairsByCandidate[index] ?? 0,
-              repairsByCandidate: [result.counts.repairsByCandidate[index] ?? 0],
-              sandboxCalls: index === 0 ? result.counts.sandboxCalls : 0,
-              sandboxRefused: index === 0 ? result.counts.sandboxRefused : 0,
-            },
-          }))
+          let landed: V3PopArtifact
+          try {
+            landed = await land({
+              outDir: input.outDir,
+              candidateId: `g${input.generation}-meta-${index + 1}-${topology}`,
+              tag: `g${input.generation}`,
+              plan: variant.plan,
+              origin: "insight-mapping",
+              thoughtSummary: variant.thoughtSummary,
+              summary: `${variant.variantNote}；COR=${result.counts.repairsByCandidate[index] ?? 0}（第 ${index + 1} 棵）`,
+              ...(result.audits.length > 0 ? { audits: result.audits } : {}),
+              counts: {
+                attempts: result.counts.attempts,
+                repairs: result.counts.repairsByCandidate[index] ?? 0,
+                repairsByCandidate: [result.counts.repairsByCandidate[index] ?? 0],
+                sandboxCalls: index === 0 ? result.counts.sandboxCalls : 0,
+                sandboxRefused: index === 0 ? result.counts.sandboxRefused : 0,
+              },
+            })
+          } catch (error) {
+            if (error instanceof V3OperatorError && error.candidateScoped) {
+              slotFailures.push({ index, code: error.code, message: error.message })
+              continue
+            }
+            if (error instanceof V3OperatorError) error.withTranscript(result.transcript)
+            throw error
+          }
+          if (seenBehaviors.has(landed.behaviorId)) {
+            slotFailures.push({
+              index,
+              code: "static-check-failed",
+              message: `metaInject: 第 ${index + 1} 棵候选与已有候选出现相同 behaviorId（${landed.behaviorId}）：不是不同架构`,
+            })
+            continue
+          }
+          seenBehaviors.add(landed.behaviorId)
+          uniqueArtifacts.push(landed)
         }
-        const behaviors = new Set(artifacts.map((artifact) => artifact.behaviorId))
-        if (behaviors.size !== artifacts.length) {
+        if (slotFailures.length > 0) {
+          const first = slotFailures[0]!
           throw new V3OperatorError(
-            "static-check-failed",
-            `metaInject: ${artifacts.length} 棵候选出现相同 behaviorId（${[...behaviors].join(", ")}）：不是不同架构`,
+            first.code,
+            slotFailures.map((failure) => `slot ${failure.index + 1}: ${failure.message}`).join("；"),
+            {
+              operator: "insightMapping",
+              issues: slotFailures.map((failure) => failure.message),
+              attempts: result.counts.attempts,
+              candidateScoped: true,
+              ...(uniqueArtifacts.length > 0 ? { partialArtifacts: uniqueArtifacts } : {}),
+              transcript: result.transcript,
+            },
           )
         }
         await appendV3OperatorTranscript(join(input.outDir, "operator.transcript.jsonl"), result.transcript, transcriptSequence)
-        return artifacts
+        return uniqueArtifacts
       } catch (error) {
         if (error instanceof V3OperatorError) error.withTranscript(result.transcript)
         throw error

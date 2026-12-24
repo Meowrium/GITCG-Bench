@@ -725,4 +725,88 @@ describe("v3-population-cycle：早期指标投影与 rated 字段", () => {
     expect(result.generations.filter((row) => row.adopted)).toHaveLength(0)
     expect(lineage.some((row) => row.origin === "mutate" || row.origin === "crossover")).toBe(true)
   })
+
+  it("ME2 单体失败时保留合格候选并只重试失败槽位（整组齐备后统一入场）", async () => {
+    const outDir = await newOutDir()
+    const config = configFixture({ rounds: 3, n0: 3, neRounds: 2, meRounds: 1 })
+    const { ports } = makeHarness()
+    const counts: number[] = []
+    const makeArtifact = (id: string, dir: string): V3PopArtifact => ({
+      behaviorId: id,
+      dir,
+      portfolio: join(dir, "portfolio.json"),
+      plan: { version: "GamePlanV2", planId: id, opening: { chooseActive: [{ characterDefId: 1104, reason: "test" }], mulligan: [], reroll: [] }, intents: [], rules: [], fallback: { policy: "conservative" } } as unknown as V3PopArtifact["plan"],
+      thoughtSummary: "kept candidate",
+    })
+    ports.metaInject = async (input) => {
+      counts.push(input.count)
+      if (counts.length === 1) {
+        const first = makeArtifact("me-kept-1", join(input.outDir, "c1"))
+        const err = new Error("slot 2: intents[0].kind is invalid (tempo)") as Error & { code: string; candidateScoped: boolean; partialArtifacts: V3PopArtifact[] }
+        err.name = "V3OperatorError"
+        err.code = "invalid-artifact"
+        err.candidateScoped = true
+        err.partialArtifacts = [first]
+        throw err
+      }
+      const second = makeArtifact("me-kept-2", join(input.outDir, "c2"))
+      const err = new Error("slot 2: intents[0].kind is invalid (defense)") as Error & { code: string; candidateScoped: boolean; partialArtifacts: V3PopArtifact[] }
+      err.name = "V3OperatorError"
+      err.code = "invalid-artifact"
+      err.candidateScoped = true
+      err.partialArtifacts = [second]
+      throw err
+    }
+    const result = await runV3PopulationCycle({
+      config,
+      seedPools: seedPoolsFixture(3),
+      outDir,
+      ports,
+      rngSeed: 13,
+      stages: { quickGames: 16, confirmGames: 32 },
+      ownFaces: ["face-1104"],
+    })
+    expect(counts).toEqual([2, 1])
+    const meLineage = result.history.events.filter((e) => e.kind === "lineage" && e.origin === "metaInject")
+    expect(meLineage.map((e) => e.candidateId).sort()).toEqual(["me-kept-1", "me-kept-2"])
+  })
+
+  it("ME2 重试仍返回重复行为 ID 时拒绝且不入场半组", async () => {
+    const outDir = await newOutDir()
+    const config = configFixture({ rounds: 3, n0: 3, neRounds: 2, meRounds: 1 })
+    const { ports } = makeHarness()
+    const counts: number[] = []
+    const makeArtifact = (id: string, dir: string): V3PopArtifact => ({
+      behaviorId: id,
+      dir,
+      portfolio: join(dir, "portfolio.json"),
+      plan: { version: "GamePlanV2", planId: id, opening: { chooseActive: [{ characterDefId: 1104, reason: "test" }], mulligan: [], reroll: [] }, intents: [], rules: [], fallback: { policy: "conservative" } } as unknown as V3PopArtifact["plan"],
+      thoughtSummary: "kept candidate",
+    })
+    ports.metaInject = async (input) => {
+      counts.push(input.count)
+      if (counts.length === 1) {
+        const first = makeArtifact("me-dup-1", join(input.outDir, "c1"))
+        const err = new Error("slot 2: intents[0].kind is invalid (tempo)") as Error & { code: string; candidateScoped: boolean; partialArtifacts: V3PopArtifact[] }
+        err.name = "V3OperatorError"
+        err.code = "invalid-artifact"
+        err.candidateScoped = true
+        err.partialArtifacts = [first]
+        throw err
+      }
+      return [makeArtifact("me-dup-1", join(input.outDir, "c2"))]
+    }
+    const result = await runV3PopulationCycle({
+      config,
+      seedPools: seedPoolsFixture(3),
+      outDir,
+      ports,
+      rngSeed: 13,
+      stages: { quickGames: 16, confirmGames: 32 },
+      ownFaces: ["face-1104"],
+    })
+    expect(counts).toEqual([2, 1])
+    expect(result.history.events.filter((e) => e.kind === "lineage" && e.origin === "metaInject")).toHaveLength(0)
+    expect(result.history.events.some((e) => e.kind === "error" && e.code === "me-inject-exhausted")).toBe(true)
+  })
 })

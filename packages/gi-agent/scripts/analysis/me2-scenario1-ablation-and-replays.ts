@@ -371,11 +371,13 @@ export function formatPairedReplayMarkdown(input: {
   category: string
   names: ReadonlyMap<number, string>
   whySelected: string
+  baseLogFile?: string
+  candLogFile?: string
 }): string {
   const {
     title, treeId, variant, pool, seed, seat, basePlanId, candPlanId,
     baseOutcome, candOutcome, baseFrames, candFrames, firstDiffIndex,
-    category, names, whySelected,
+    category, names, whySelected, baseLogFile, candLogFile,
   } = input
   const lines: string[] = [
     `# ${title}`,
@@ -385,6 +387,9 @@ export function formatPairedReplayMarkdown(input: {
     `- **结果**：冠军 **${baseOutcome}**（${baseFrames.length} 次己方决策） → 候选 **${candOutcome}**（${candFrames.length} 次己方决策）`,
     `- **首次分歧**：${firstDiffIndex === null ? "无分歧" : `第 ${firstDiffIndex} 步（\`${category}\`，R${baseFrames[firstDiffIndex]?.round ?? candFrames[firstDiffIndex]?.round ?? "?"}/seq${baseFrames[firstDiffIndex]?.seq ?? candFrames[firstDiffIndex]?.seq ?? "?"}）`}`,
     `- **选取理由**：${whySelected}`,
+    ...(baseLogFile && candLogFile
+      ? [`- **模拟器对局日志（` + "`game_state_log.json`" + `）**：冠军 [\`${baseLogFile}\`](./${baseLogFile}) · 候选 [\`${candLogFile}\`](./${candLogFile})`]
+      : []),
     "",
   ]
 
@@ -469,7 +474,12 @@ function loadArchiveSlots(scene: 0 | 1) {
 
 type ArchiveSlot = ReturnType<typeof loadArchiveSlots>[number]
 
-async function playGame(plan: Plan, slot: ArchiveSlot, data: ReturnType<typeof getData>): Promise<{ winner: number | null; outcome: Outcome; frames: Frame[] }> {
+async function playGame(
+  plan: Plan,
+  slot: ArchiveSlot,
+  data: ReturnType<typeof getData>,
+  captureReplay = false,
+): Promise<{ winner: number | null; outcome: Outcome; frames: Frame[]; replayLogJson?: unknown }> {
   const { seed, seat, opponent } = slot
   const plans = [plan, opponent]
   const decks = plans.map((t) => DEFAULT_ASSETS_MANAGER.decode(t.context.deckCode) as DeckConfig)
@@ -508,12 +518,13 @@ async function playGame(plan: Plan, slot: ArchiveSlot, data: ReturnType<typeof g
     )
     return res
   }
-  const { winner } = await new SandboxRunner().runOne(
+  const result = await new SandboxRunner().runOne(
     [decks[seat]!, decks[1 - seat]!],
     data,
     [ios[seat]!, ios[1 - seat]!],
-    { seed, seedDerivation: derivation, versionBehavior: VERSION, replayVersion: VERSION, captureReplay: false },
+    { seed, seedDerivation: derivation, versionBehavior: VERSION, replayVersion: VERSION, captureReplay },
   )
+  const { winner, replayLogJson } = result
   const { entries } = ios[0]!.getTraceFile()
   assert.equal(entries.length, responses.length)
   const frames: Frame[] = entries.map((e, i) => {
@@ -551,7 +562,7 @@ async function playGame(plan: Plan, slot: ArchiveSlot, data: ReturnType<typeof g
     }
   })
   const outcome: Outcome = winner === null ? "D" : winner === seat ? "W" : "L"
-  return { winner, outcome, frames }
+  return { winner, outcome, frames, ...(replayLogJson !== undefined ? { replayLogJson } : {}) }
 }
 
 async function runPartition({ jobs, offset, stride }: WorkerRequest): Promise<Record<string, EvalRow[]>> {
@@ -678,6 +689,151 @@ async function main() {
   assert.equal(h1.planId, SCENES[1][2])
   const h1Protected = collectProtectedForbidIds(h1)
 
+  const buildNames = async (slotsByScene: Record<0 | 1, ArchiveSlot[]>) => {
+    const names = new Map<number, string>()
+    try {
+      await DEFAULT_ASSETS_MANAGER.prepareForSync()
+    } catch {
+      // Continue with v3OwnDeckFaces fallback if offline asset sync is unavailable
+    }
+    const deckCodes = new Set<string>([h0.context.deckCode, h1.context.deckCode])
+    for (const s of [...slotsByScene[0], ...slotsByScene[1]]) deckCodes.add(s.opponent.context.deckCode)
+    for (const code of deckCodes) {
+      try {
+        const faces = await v3OwnDeckFaces(code, VERSION)
+        for (const [k, v] of parseFaceNames(faces)) {
+          if (!names.has(k)) names.set(k, v)
+        }
+        const deck = DEFAULT_ASSETS_MANAGER.decode(code)
+        for (const id of [...deck.characters, ...deck.cards]) {
+          const n = DEFAULT_ASSETS_MANAGER.getNameSync(id)
+          if (n && !names.has(id)) names.set(id, n)
+        }
+      } catch {
+        // Fallback cleanly to numeric IDs if a card face fails to load
+      }
+    }
+    const resolveName = (id: number) => names.get(id) ?? DEFAULT_ASSETS_MANAGER.getNameSync(id) ?? undefined
+    return new Proxy(names, {
+      get(target, prop) {
+        if (prop === "get") {
+          return (id: number) => target.get(id) ?? resolveName(id)
+        }
+        return Reflect.get(target, prop)
+      },
+    })
+  }
+
+  const writeReplaysAndIndex = async (
+    items: Array<{ file: string; title: string; treeId: string; variant: string; scene: 0 | 1; plan: Plan; pool: Pool; seed: number; seat: Side; why: string }>,
+    slotsByScene: Record<0 | 1, ArchiveSlot[]>,
+    nameView: ReadonlyMap<number, string>,
+  ) => {
+    const replayIndex: Array<{ file: string; baseLogFile: string; candLogFile: string; title: string; treeId: string; variant: string; pool: string; seed: number; seat: Side; result: string; firstDiff: string; why: string }> = []
+    for (const item of items) {
+      const slot = slotsByScene[item.scene].find((s) => s.pool === item.pool && s.seed === item.seed && s.seat === item.seat)
+      assert(slot, `missing slot ${item.pool} ${item.seed}/${item.seat}`)
+      const base = await playGame(slot.champion, slot, data, true)
+      const cand = await playGame(item.plan, slot, data, true)
+      assert(base.replayLogJson !== undefined, `missing base replayLogJson for ${item.file}`)
+      assert(cand.replayLogJson !== undefined, `missing cand replayLogJson for ${item.file}`)
+      const stem = item.file.replace(/\.md$/, "")
+      const baseLogFile = `${stem}.base.game_state_log.json`
+      const candLogFile = `${stem}.candidate.game_state_log.json`
+      writeFileSync(join(OUT_ROOT, "replays", baseLogFile), `${JSON.stringify(base.replayLogJson)}\n`, "utf8")
+      writeFileSync(join(OUT_ROOT, "replays", candLogFile), `${JSON.stringify(cand.replayLogJson)}\n`, "utf8")
+      const at = first(base.frames, cand.frames)
+      let firstDiffIndex: number | null = null
+      if (at) {
+        firstDiffIndex = Math.max(
+          base.frames.findIndex((f) => f.seq === at.h.seq && f.method === at.h.method),
+          0,
+        )
+      }
+      const category = at ? classify(at.h, at.m) : "无"
+      const md = formatPairedReplayMarkdown({
+        title: item.title,
+        treeId: item.treeId,
+        variant: item.variant,
+        pool: item.pool,
+        seed: item.seed,
+        seat: item.seat,
+        basePlanId: slot.champion.planId,
+        candPlanId: item.plan.planId,
+        baseOutcome: base.outcome,
+        candOutcome: cand.outcome,
+        baseFrames: base.frames,
+        candFrames: cand.frames,
+        firstDiffIndex,
+        category,
+        names: nameView,
+        whySelected: item.why,
+        baseLogFile,
+        candLogFile,
+      })
+      writeFileSync(join(OUT_ROOT, "replays", item.file), md, "utf8")
+      replayIndex.push({
+        file: item.file,
+        baseLogFile,
+        candLogFile,
+        title: item.title,
+        treeId: item.treeId,
+        variant: item.variant,
+        pool: item.pool,
+        seed: item.seed,
+        seat: item.seat,
+        result: `${base.outcome}→${cand.outcome}`,
+        firstDiff: firstDiffIndex === null ? "无" : `R${at!.h.round}/seq${at!.h.seq} (${category})`,
+        why: item.why,
+      })
+    }
+    const indexMd = [
+      "# 配对对局复盘索引（供人类玩家审阅）",
+      "",
+      "| 文件 | 模拟器日志（冠军 / 候选） | 标题 | 树 / 变体 | 对局 | 结果 | 首次分歧 |",
+      "| --- | --- | --- | --- | --- | --- | --- |",
+      ...replayIndex.map((r) => `| [${r.file}](./${r.file}) | [base](./${r.baseLogFile}) / [cand](./${r.candLogFile}) | ${r.title} | \`${r.treeId}\` / \`${r.variant}\` | \`${r.pool}\` #${r.seed} 座${r.seat} | **${r.result}** | ${r.firstDiff} |`),
+      "",
+    ].join("\n")
+    writeFileSync(join(OUT_ROOT, "replays", "INDEX.md"), indexMd, "utf8")
+    return replayIndex
+  }
+
+  if (process.argv.includes("--replays-only")) {
+    const existing = readJson<{
+      replays: Array<{ file: string; title: string; treeId: string; variant: string; pool: Pool; seed: number; seat: Side; why: string }>
+    }>(join(OUT_ROOT, "summary.json"))
+    const slotsByScene = { 0: loadArchiveSlots(0), 1: loadArchiveSlots(1) } as const
+    const nameView = await buildNames(slotsByScene)
+    const items = existing.replays.map((r) => {
+      const src = treeById.get(r.treeId)
+      assert(src, `missing tree ${r.treeId}`)
+      let plan = normalizePlanNumericFields(src.plan)
+      if (r.variant === "patch-A") {
+        plan = normalizePlanNumericFields(stripUnconditionalIntentDeclareEnd(src.plan).plan)
+      } else if (r.variant === "patch-AB") {
+        const pa = stripUnconditionalIntentDeclareEnd(src.plan)
+        plan = normalizePlanNumericFields(restoreTuningForbidDefIds(pa.plan, h1Protected).plan)
+      }
+      return {
+        file: r.file,
+        title: r.title,
+        treeId: r.treeId,
+        variant: r.variant,
+        scene: src.scene,
+        plan,
+        pool: r.pool,
+        seed: r.seed,
+        seat: r.seat,
+        why: r.why,
+      }
+    })
+    const replayIndex = await writeReplaysAndIndex(items, slotsByScene, nameView)
+    const wallSec = (Date.now() - startedAt) / 1000
+    console.log(`Replays-only done in ${wallSec.toFixed(1)}s. Wrote ${replayIndex.length} md + ${replayIndex.length * 2} game_state_log.json files.`)
+    return
+  }
+
   const jobs: RunJob[] = []
   const patchMeta: Record<string, { removed: Array<{ intentId: string; priority: number }>; patchedRules: string[]; planId: string }> = {}
   const rescuedCheck: Record<string, { ok: boolean; issues: unknown[]; planId: string }> = {}
@@ -759,40 +915,8 @@ async function main() {
   const b1EqGuardedRaw = (balanced.B1_s0_guarded.delta + balanced.B1_s1_guarded_raw.delta) / 2
   const b1EqGuardedPatchAB = (balanced.B1_s0_guarded.delta + balanced.B1_s1_guarded_patchAB.delta) / 2
 
-  // Build Chinese name lookup map from repository assets (via DEFAULT_ASSETS_MANAGER.prepareForSync)
-  const names = new Map<number, string>()
-  try {
-    await DEFAULT_ASSETS_MANAGER.prepareForSync()
-  } catch {
-    // Continue with v3OwnDeckFaces fallback if offline asset sync is unavailable
-  }
-  const deckCodes = new Set<string>([h0.context.deckCode, h1.context.deckCode])
   const slotsByScene = { 0: loadArchiveSlots(0), 1: loadArchiveSlots(1) } as const
-  for (const s of [...slotsByScene[0], ...slotsByScene[1]]) deckCodes.add(s.opponent.context.deckCode)
-  for (const code of deckCodes) {
-    try {
-      const faces = await v3OwnDeckFaces(code, VERSION)
-      for (const [k, v] of parseFaceNames(faces)) {
-        if (!names.has(k)) names.set(k, v)
-      }
-      const deck = DEFAULT_ASSETS_MANAGER.decode(code)
-      for (const id of [...deck.characters, ...deck.cards]) {
-        const n = DEFAULT_ASSETS_MANAGER.getNameSync(id)
-        if (n && !names.has(id)) names.set(id, n)
-      }
-    } catch {
-      // Fallback cleanly to numeric IDs if a card face fails to load
-    }
-  }
-  const resolveName = (id: number) => names.get(id) ?? DEFAULT_ASSETS_MANAGER.getNameSync(id) ?? undefined
-  const nameView = new Proxy(names, {
-    get(target, prop) {
-      if (prop === "get") {
-        return (id: number) => target.get(id) ?? resolveName(id)
-      }
-      return Reflect.get(target, prop)
-    },
-  })
+  const nameView = await buildNames(slotsByScene)
 
   // Export 6 human-readable paired replay logs
   const replayPlan: Array<{
@@ -936,63 +1060,22 @@ async function main() {
     })
   }
 
-  const replayIndex: Array<{ file: string; title: string; treeId: string; variant: string; pool: string; seed: number; seat: Side; result: string; firstDiff: string; why: string }> = []
-  for (const item of replayPlan) {
-    const slot = slotsByScene[item.scene].find((s) => s.pool === item.row.pool && s.seed === item.row.seed && s.seat === item.row.seat)
-    if (!slot) continue
-    const base = await playGame(slot.champion, slot, data)
-    const cand = await playGame(item.plan, slot, data)
-    const at = first(base.frames, cand.frames)
-    let firstDiffIndex: number | null = null
-    if (at) {
-      firstDiffIndex = Math.max(
-        base.frames.findIndex((f) => f.seq === at.h.seq && f.method === at.h.method),
-        0,
-      )
-    }
-    const category = at ? classify(at.h, at.m) : "无"
-    const md = formatPairedReplayMarkdown({
-      title: item.title,
-      treeId: item.treeId,
-      variant: item.variant,
-      pool: item.row.pool,
-      seed: item.row.seed,
-      seat: item.row.seat,
-      basePlanId: slot.champion.planId,
-      candPlanId: item.plan.planId,
-      baseOutcome: base.outcome,
-      candOutcome: cand.outcome,
-      baseFrames: base.frames,
-      candFrames: cand.frames,
-      firstDiffIndex,
-      category,
-      names: nameView,
-      whySelected: item.why,
-    })
-    writeFileSync(join(OUT_ROOT, "replays", item.file), md, "utf8")
-    replayIndex.push({
+  const replayIndex = await writeReplaysAndIndex(
+    replayPlan.map((item) => ({
       file: item.file,
       title: item.title,
       treeId: item.treeId,
       variant: item.variant,
+      scene: item.scene,
+      plan: item.plan,
       pool: item.row.pool,
       seed: item.row.seed,
       seat: item.row.seat,
-      result: `${base.outcome}→${cand.outcome}`,
-      firstDiff: firstDiffIndex === null ? "无" : `R${at!.h.round}/seq${at!.h.seq} (${category})`,
       why: item.why,
-    })
-  }
-
-  const indexMd = [
-    "# 配对对局复盘索引（供人类玩家审阅）",
-    "",
-    "| 文件 | 标题 | 树 / 变体 | 对局 | 结果 | 首次分歧 |",
-    "| --- | --- | --- | --- | --- | --- |",
-    ...replayIndex.map((r) => `| [${r.file}](./${r.file}) | ${r.title} | \`${r.treeId}\` / \`${r.variant}\` | \`${r.pool}\` #${r.seed} 座${r.seat} | **${r.result}** | ${r.firstDiff} |`),
-    "",
-  ].join("\n")
-  writeFileSync(join(OUT_ROOT, "replays", "INDEX.md"), indexMd, "utf8")
+    })),
+    slotsByScene,
+    nameView,
+  )
 
   const wallSec = (Date.now() - startedAt) / 1000
   const summary = {

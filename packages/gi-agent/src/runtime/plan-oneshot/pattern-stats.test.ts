@@ -15,7 +15,7 @@
 
 /**
  * pattern-stats 测试：主体是对设计文档 §1.2 样例结构的**最小内嵌 JSON 复刻**做的
- * 硬断言（不依赖 output/ 是否还在）；末尾另加两条软冒烟（真实文件存在才断言）。
+ * 硬断言（不依赖 output/ 是否还在）；末尾另加三条软冒烟（真实文件存在才断言）。
  */
 
 import { existsSync, readFileSync } from "node:fs"
@@ -119,6 +119,72 @@ describe("ruleKeyOf / cloneKeyOf 语义", () => {
     // 动作类型不同 → 不同家族
     const c: DecisionRuleV1 = { ...a, then: { action_case: "elementalTuning" } }
     expect(cloneKeyOf(c)).not.toBe(cloneKeyOf(a))
+  })
+})
+
+describe("P2 克隆键默认纳入旗标写侧（sets / setsTurn）", () => {
+  const base: DecisionRuleV1 = {
+    priority: 1,
+    when: [{ field: "hand.hasCard.322008", op: "==", value: true }],
+    then: { action_case: "playCard", card_def_id: 322008 },
+    reason: "clone base",
+  }
+
+  it("cloneKeyOf 缺省带 flags：集合顺序/重复规范化、sets 与 setsTurn 区分、显式 false 兼容旧键", () => {
+    const setsAB: DecisionRuleV1 = { ...base, sets: ["b", "a", "a"] }
+    const setsBA: DecisionRuleV1 = { ...base, sets: ["a", "b"] }
+    const setsTurnAB: DecisionRuleV1 = { ...base, setsTurn: ["a", "b"] }
+    const none: DecisionRuleV1 = { ...base }
+    expect(cloneKeyOf(setsAB)).toBe(cloneKeyOf(setsBA))
+    expect(cloneKeyOf(setsAB)).toContain("flags a+b/-")
+    expect(cloneKeyOf(setsTurnAB)).toContain("flags -/a+b")
+    expect(cloneKeyOf(setsAB)).not.toBe(cloneKeyOf(setsTurnAB))
+    expect(cloneKeyOf(setsAB)).not.toBe(cloneKeyOf(none))
+    expect(cloneKeyOf(none)).toContain("flags -/-")
+    // 显式 false：退回不含 flag 写侧的旧键（兼容旧消费方）
+    expect(cloneKeyOf(setsAB, { flagWrites: false })).toBe(cloneKeyOf(none, { flagWrites: false }))
+    expect(cloneKeyOf(setsAB, { flagWrites: false })).not.toContain("flags")
+    // 显式 true 与缺省一致
+    expect(cloneKeyOf(setsAB, { flagWrites: true })).toBe(cloneKeyOf(setsAB))
+  })
+
+  it("默认 P2：真实旗标写侧差异不并族；相同副作用（顺序不同/重复）仍并族；显式 opt-out 保留旧家族", () => {
+    const rule = (priority: number, card: number, extra: Partial<DecisionRuleV1> = {}): DecisionRuleV1 => ({
+      priority,
+      when: [{ field: `hand.hasCard.${card}`, op: "==", value: true }],
+      then: { action_case: "playCard", card_def_id: card },
+      reason: `play card ${card}`,
+      ...extra,
+    })
+    const p = plan({
+      rules: [
+        rule(1, 322006, { sets: ["burst"] }),
+        rule(2, 322007), // 与 1/3 同 when/then 形状但无旗标写侧 → 不得并族
+        rule(3, 322008, { sets: ["burst"] }),
+        rule(4, 322009, { setsTurn: ["burst"] }), // 同名但不同作用域 → 单列
+        rule(5, 322010, { sets: ["b", "a"] }),
+        rule(6, 322011, { sets: ["a", "b", "a"] }),
+      ],
+    })
+    const s = collectPlanPatternStats(p)
+    expect(s.cloneFamilies.count).toBe(2)
+    expect(s.cloneFamilies.maxSize).toBe(2)
+    expect(s.cloneFamilies.top.map((f) => f.ruleRefs)).toEqual([
+      ["global:1", "global:3"],
+      ["global:5", "global:6"],
+    ])
+    expect(s.cloneFamilies.top.flatMap((f) => f.ruleRefs)).not.toContain("global:2")
+    expect(s.cloneFamilies.top.flatMap((f) => f.ruleRefs)).not.toContain("global:4")
+    // 缺省与显式 true 同一口径
+    expect(collectPlanPatternStats(p, undefined, { cloneKeyFlagWrites: true }).cloneFamilies)
+      .toEqual(s.cloneFamilies)
+    // 显式 false（兼容旧消费方）：六条全落回同一旧克隆家族
+    const legacy = collectPlanPatternStats(p, undefined, { cloneKeyFlagWrites: false })
+    expect(legacy.cloneFamilies.count).toBe(1)
+    expect(legacy.cloneFamilies.maxSize).toBe(6)
+    expect(legacy.cloneFamilies.top[0].ruleRefs).toEqual([
+      "global:1", "global:2", "global:3", "global:4", "global:5", "global:6",
+    ])
   })
 })
 
@@ -661,6 +727,153 @@ describe("旗标链探针 probeSequenceChains（2026-09-15）", () => {
   })
 })
 
+// ── 判据 B：latch（只写不复位）精准区分开局一次性路线锁与循环中段死锁 ──────
+
+describe("判据 B：latch 精准区分开局路线锁与循环中段死锁", () => {
+  it("开局 round==1 / round<=1 的分叉锁放行（true/false 分支都在）", () => {
+    const p = plan({
+      rules: [
+        { priority: 1, when: [{ field: "round", op: "==", value: 1 }], then: { action_case: "useSkill", skill_type: "elemental_skill" }, reason: "r1 opener", sets: ["route_eq"] },
+        { priority: 2, when: [{ field: "round", op: "<=", value: 1 }], then: { action_case: "useSkill", skill_type: "elemental_skill" }, reason: "r1 opener (le)", sets: ["route_le"] },
+        { priority: 3, when: [{ field: "plan.flag.route_eq", op: "==", value: true }], then: { action_case: "useSkill", skill_type: "burst" }, reason: "route_eq true" },
+        { priority: 4, when: [{ field: "plan.flag.route_eq", op: "==", value: false }], then: { action_case: "declareEnd" }, reason: "route_eq fallback" },
+        { priority: 5, when: [{ field: "plan.flag.route_le", op: "==", value: true }], then: { action_case: "useSkill", skill_type: "burst" }, reason: "route_le true" },
+        { priority: 6, when: [{ field: "plan.flag.route_le", op: "==", value: false }], then: { action_case: "declareEnd" }, reason: "route_le fallback" },
+      ],
+    })
+    expect(probeFlagLatches(p)).toEqual([])
+  })
+
+  it("phase 的 round<=1 开局门控同样是明确开局锁", () => {
+    const p = plan({
+      phases: [{
+        phaseId: "opening",
+        when: [{ field: "round", op: "<=", value: 1 }],
+        rules: [
+          { priority: 1, when: [], then: { action_case: "useSkill", skill_type: "elemental_skill" }, reason: "phase opener", sets: ["phase_route"] },
+          { priority: 2, when: [{ field: "plan.flag.phase_route", op: "==", value: true }], then: { action_case: "useSkill", skill_type: "burst" }, reason: "true branch" },
+          { priority: 3, when: [{ field: "plan.flag.phase_route", op: "==", value: false }], then: { action_case: "declareEnd" }, reason: "false branch" },
+        ],
+      }],
+    })
+    expect(probeFlagLatches(p)).toEqual([])
+  })
+
+  it("自门控 writer 构成的互斥路线锁放行；额外非 writer 的 false 分支仍告警", () => {
+    const oneTime = plan({
+      rules: [
+        { priority: 1, when: [{ field: "plan.flag.locked", op: "==", value: false }, { field: "hand.hasCard.322012", op: "==", value: true }], then: { action_case: "playCard", card_def_id: 322012 }, reason: "liu branch", sets: ["liu", "locked"] },
+        { priority: 2, when: [{ field: "plan.flag.locked", op: "==", value: false }], then: { action_case: "useSkill", skill_type: "elemental_skill" }, reason: "rai branch", sets: ["rai", "locked"] },
+        { priority: 3, when: [{ field: "plan.flag.locked", op: "==", value: true }], then: { action_case: "declareEnd" }, reason: "after lock" },
+        { priority: 4, when: [{ field: "plan.flag.liu", op: "==", value: true }], then: { action_case: "switchActive", target: 1107 }, reason: "liu progress" },
+        { priority: 5, when: [{ field: "plan.flag.rai", op: "==", value: true }], then: { action_case: "useSkill", skill_type: "burst" }, reason: "rai progress" },
+      ],
+    })
+    expect(probeFlagLatches(oneTime)).toEqual([])
+
+    const deadBranch = plan({
+      rules: [
+        { priority: 1, when: [{ field: "round", op: ">=", value: 2 }, { field: "plan.flag.mid_route", op: "==", value: false }], then: { action_case: "elementalTuning" }, reason: "mid-loop writer", sets: ["mid_route"] },
+        { priority: 2, when: [{ field: "plan.flag.mid_route", op: "==", value: true }], then: { action_case: "useSkill", skill_type: "burst" }, reason: "true branch" },
+        { priority: 3, when: [{ field: "plan.flag.mid_route", op: "==", value: false }], then: { action_case: "declareEnd" }, reason: "other false-dependent action" },
+      ],
+    })
+    expect(probeFlagLatches(deadBranch)).toEqual([{ flag: "game:mid_route", ruleRef: "global:1" }])
+  })
+
+  it("仅有手牌消耗不能证明一次性（同名牌可能有两张），判据不明仍告警", () => {
+    const oneTime = plan({
+      rules: [
+        { priority: 1, when: [{ field: "hand.hasCard.322012", op: "==", value: true }], then: { action_case: "playCard", card_def_id: 322012 }, reason: "hand branch", sets: ["locked"] },
+      ],
+    })
+    expect(probeFlagLatches(oneTime)).toEqual([{ flag: "game:locked", ruleRef: "global:1" }])
+
+    const deadBranch = plan({
+      rules: [
+        { priority: 1, when: [{ field: "hand.hasCard.322012", op: "==", value: true }], then: { action_case: "playCard", card_def_id: 322012 }, reason: "hand branch", sets: ["locked"] },
+        { priority: 2, when: [{ field: "plan.flag.locked", op: "==", value: false }], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "other false-dependent action" },
+      ],
+    })
+    expect(probeFlagLatches(deadBranch)).toEqual([
+      { flag: "game:locked", ruleRef: "global:1" },
+    ])
+  })
+
+  it("循环中段无复位死锁仍报：round>=2 写旗标，后续 true/false 分支反复可达", () => {
+    const p = plan({
+      rules: [
+        { priority: 1, when: [{ field: "round", op: ">=", value: 2 }], then: { action_case: "elementalTuning" }, reason: "mid-loop writer", sets: ["mid_lock"] },
+        { priority: 2, when: [{ field: "plan.flag.mid_lock", op: "==", value: true }], then: { action_case: "useSkill", skill_type: "burst" }, reason: "true branch" },
+        { priority: 3, when: [{ field: "plan.flag.mid_lock", op: "==", value: false }], then: { action_case: "declareEnd" }, reason: "false branch" },
+      ],
+    })
+    expect(probeFlagLatches(p)).toEqual([{ flag: "game:mid_lock", ruleRef: "global:1" }])
+  })
+
+  it("anyOf 内的 round==1 不算明确开局门控（判据保持窄）；setsTurn 恒不报；不明形态仍报", () => {
+    const ambiguousOpening = plan({
+      rules: [
+        { priority: 1, when: [{ anyOf: [{ field: "round", op: "==", value: 1 }] }], then: { action_case: "elementalTuning" }, reason: "ambiguous opener", sets: ["amb"] },
+        { priority: 2, when: [{ field: "plan.flag.amb", op: "==", value: false }], then: { action_case: "declareEnd" }, reason: "false branch" },
+      ],
+    })
+    expect(probeFlagLatches(ambiguousOpening)).toEqual([{ flag: "game:amb", ruleRef: "global:1" }])
+
+    const turnScoped = plan({
+      rules: [
+        { priority: 1, when: [], then: { action_case: "elementalTuning" }, reason: "turn writer", setsTurn: ["prep"] },
+        { priority: 2, when: [{ field: "plan.turnFlag.prep", op: "==", value: true }], then: { action_case: "useSkill", skill_type: "burst" }, reason: "turn true" },
+        { priority: 3, when: [{ field: "plan.turnFlag.prep", op: "==", value: false }], then: { action_case: "declareEnd" }, reason: "turn false" },
+      ],
+    })
+    expect(probeFlagLatches(turnScoped)).toEqual([])
+
+    const unclear = plan({
+      rules: [
+        { priority: 1, when: [{ field: "round", op: ">=", value: 3 }], then: { action_case: "elementalTuning" }, reason: "unclear latch", sets: ["mystery"] },
+      ],
+    })
+    expect(probeFlagLatches(unclear)).toEqual([{ flag: "game:mystery", ruleRef: "global:1" }])
+  })
+
+  it("只读 true 的中段进度标记放行（无永久不可达的 false 分支）", () => {
+    const p = plan({
+      rules: [
+        { priority: 1, when: [{ field: "round", op: ">=", value: 2 }], then: { action_case: "elementalTuning" }, reason: "progress writer", sets: ["progress"] },
+        { priority: 2, when: [{ field: "plan.flag.progress", op: "==", value: true }], then: { action_case: "useSkill", skill_type: "burst" }, reason: "progress payoff" },
+      ],
+    })
+    expect(probeFlagLatches(p)).toEqual([])
+  })
+
+  /**
+   * liusu/general.r0.json 的等价旗标夹具：七个路线旗标（open/locked/switched/castE 自门控
+   * 一次性锁；liu/rai/burst 只读 true 的进度标记）与真实文件的读写关系一致。
+   */
+  const liusuFlagShape = (): GamePlanV1 => plan({
+    rules: [
+      { priority: 1, when: [{ field: "plan.flag.open", op: "==", value: false }], then: { action_case: "useSkill", skill_def_id: 14072 }, reason: "共同首步", sets: ["open"] },
+      { priority: 2, when: [{ field: "plan.flag.locked", op: "==", value: false }, { field: "hand.hasCard.322012", op: "==", value: true }], then: { action_case: "playCard", card_def_id: 322012 }, reason: "刘苏分支", sets: ["liu", "locked"] },
+      { priority: 3, when: [{ field: "plan.flag.locked", op: "==", value: false }], then: { action_case: "useSkill", skill_def_id: 14071 }, reason: "雷神轴分支", sets: ["rai", "locked"] },
+      { priority: 4, when: [{ field: "plan.flag.liu", op: "==", value: true }, { field: "plan.flag.switched", op: "==", value: false }], then: { action_case: "switchActive", target: 1107 }, reason: "切申鹤", sets: ["switched"] },
+      { priority: 5, when: [{ field: "plan.flag.liu", op: "==", value: true }, { field: "plan.flag.castE", op: "==", value: false }], then: { action_case: "useSkill", skill_def_id: 11072 }, reason: "申鹤 E", sets: ["castE"] },
+      { priority: 6, when: [{ field: "plan.flag.rai", op: "==", value: true }], then: { action_case: "useSkill", skill_def_id: 14073 }, reason: "雷神 Q", sets: ["burst"] },
+      { priority: 7, when: [{ field: "self.active.defId", op: "==", value: 1107 }], then: { action_case: "useSkill", skill_def_id: 11073 }, reason: "申鹤 Q", sets: ["burst"] },
+      { priority: 8, when: [{ field: "plan.flag.burst", op: "==", value: true }], then: { action_case: "switchActive", target: 1104 }, reason: "交棒重云" },
+      { priority: 9, when: [{ field: "round", op: "==", value: 1 }, { field: "plan.flag.locked", op: "==", value: true }], then: { action_case: "declareEnd" }, reason: "首轮收尾" },
+    ],
+  })
+
+  it("liusu 等价夹具：七个路线旗标全部放行", () => {
+    const p = liusuFlagShape()
+    expect(probeSequenceChains(p).flagKeys).toEqual([
+      "game:burst", "game:castE", "game:liu", "game:locked", "game:open", "game:rai", "game:switched",
+    ])
+    expect(probeFlagLatches(p)).toEqual([])
+  })
+})
+
 // ── 软冒烟：真实语料文件存在才断言（output/ 是未跟踪产物，删掉不应让测试失败）──────
 describe("真实语料软冒烟（文件缺失即跳过）", () => {
   const realPath = (rel: string): string | null => {
@@ -688,5 +901,15 @@ describe("真实语料软冒烟（文件缺失即跳过）", () => {
     expect(s.cloneFamilies.count).toBeGreaterThan(0)
     expect(s.crossScopeDup.extraInstances).toBeGreaterThanOrEqual(0)
     expect(s.reason.charsPerRule).toBeGreaterThan(0)
+  })
+
+  it("liusu general.r0.json：七个路线旗标全部放行（开局/一次性路线锁）", () => {
+    const p = realPath("leihe-viewer-compatible/position/plans/ours/liusu/general.r0.json")
+    if (p === null) return
+    const parsed = JSON.parse(readFileSync(p, "utf-8")) as GamePlanV1
+    expect(probeSequenceChains(parsed).flagKeys).toEqual([
+      "game:burst", "game:castE", "game:liu", "game:locked", "game:open", "game:rai", "game:switched",
+    ])
+    expect(probeFlagLatches(parsed)).toEqual([])
   })
 })

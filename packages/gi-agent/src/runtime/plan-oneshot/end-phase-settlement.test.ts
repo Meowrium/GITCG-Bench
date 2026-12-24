@@ -26,9 +26,10 @@
  * 手工另开一局"双方都宣布结束"不是可复制的前置，本文件不那样做。
  */
 
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import {
   CURRENT_VERSION,
+  Game,
   StateSymbol,
   getVersionBehavior,
   type CharacterState,
@@ -40,7 +41,7 @@ import {
 import { DiceType } from "@gi-tcg/core/builder"
 import getData from "@gi-tcg/data"
 import { endPhaseEntryStateOf } from "./turn-solver.js"
-import { settleCertifiedCloneEndPhase } from "./end-phase-settlement.js"
+import { EndPhaseSettlementTimeoutError, settleCertifiedCloneEndPhase } from "./end-phase-settlement.js"
 
 const data = getData(CURRENT_VERSION)
 
@@ -317,6 +318,39 @@ describe("settleCertifiedCloneEndPhase：入口形状与版本", () => {
     )
     expect(result).toEqual({ status: "unknown", reason: "no-audit-table:v3.3.0" })
   }, 30_000)
+})
+
+describe("settleCertifiedCloneEndPhase：墙钟超时边界", () => {
+  it("自定义 timeoutMs: 0 ⇒ 保留默认兼容行为，返回 unknown: timeout", async () => {
+    const state = entryState(singleSummon(OZ), { characters: [1103], hp: [1] })
+    const start = vi.spyOn(Game.prototype, "start").mockImplementation(() => new Promise<0 | 1 | null>(() => {}))
+    try {
+      const result = await settleCertifiedCloneEndPhase(
+        { state, ownSide: 0, targetId: 0, targetKind: "team" },
+        CURRENT_VERSION,
+        { timeoutMs: 0 },
+      )
+      expect(result).toEqual({ status: "unknown", reason: "timeout" })
+    } finally {
+      start.mockRestore()
+    }
+  })
+
+  it("failOnTimeout: true ⇒ 抛出显式超时错误，不静默按 unknown 决策", async () => {
+    const state = entryState(singleSummon(OZ), { characters: [1103], hp: [1] })
+    const start = vi.spyOn(Game.prototype, "start").mockImplementation(() => new Promise<0 | 1 | null>(() => {}))
+    try {
+      const pending = settleCertifiedCloneEndPhase(
+        { state, ownSide: 0, targetId: 0, targetKind: "team" },
+        CURRENT_VERSION,
+        { timeoutMs: 0, failOnTimeout: true },
+      )
+      await expect(pending).rejects.toBeInstanceOf(EndPhaseSettlementTimeoutError)
+      await expect(pending).rejects.toThrow("End-phase settlement timed out after 0 ms")
+    } finally {
+      start.mockRestore()
+    }
+  })
 })
 
 describe("settleCertifiedCloneEndPhase：当下分支上的独立审计", () => {

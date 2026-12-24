@@ -15,7 +15,7 @@ import { assertSeedPoolsV1, type SeedPoolV1 } from "../../src/runtime/plan-onesh
 import { cliFixtureEnvOf, populationRngSeedOf, V3_CLI_CAPS, V3_CLI_POPULATION } from "../../src/runtime/plan-oneshot/evolution/v3-population-cli-fixture.js"
 import { mulberry32Of, pcAtOf, pickOperatorOf } from "../../src/runtime/plan-oneshot/evolution/v3-population-cycle.js"
 import { TURN_SOLVER_DISABLED } from "../../src/runtime/plan-oneshot/evolution/turn-solver-config.js"
-import { V4_PLAN_FEATURES } from "../../src/runtime/plan-oneshot/evolution/v4-behavior-id.js"
+import { ROUTE_A_PLAN_FEATURES } from "../../src/runtime/plan-oneshot/evolution/v4-behavior-id.js"
 import { SEED_POOLS_FROZEN_AT, smokeOpponentPlan, V3_SMOKE_DEFAULT_MODEL, V3_SMOKE_GAME_VERSION, V3_SMOKE_METRIC_IDS, V3_SMOKE_OUR_DECK, V3_SMOKE_PUBLIC_A_DECK, V3_SMOKE_PUBLIC_B_DECK, V3_SMOKE_TRAINING_DECK } from "./v3-smoke-inputs.js"
 import { startArmMock } from "./v4-route-a-smoke-replies.js"
 
@@ -65,7 +65,7 @@ async function freeze(root: string) {
     schema: "plan-evolution-v3/1", runId: `smoke-${arm}`, comparisonGroup: group, arm, rounds, population, authorTurns: 3, fastTurns: 3, rewriteTurns: 3,
     outDir: arm, deckCode: V3_SMOKE_OUR_DECK, gameVersion: V3_SMOKE_GAME_VERSION, seedPoolsPath: "seeds.json", publicOpponents: refs.slice(1), evolutionOpponents: [{ id: "train-group", opponents: [refs[0]] }],
     crn: { gamesPerOpponentPerRound: 4, seedsFromEvidencePool: true }, metrics: { setPath: "metrics.json", metricIds: V3_SMOKE_METRIC_IDS }, caps: V3_CLI_CAPS, models: { author: { model: V3_SMOKE_DEFAULT_MODEL } },
-    ...(arm === "v4-me-mental" ? { runConfig: { schema: "v4-runtime-config/1", planFeatures: [...V4_PLAN_FEATURES], turnSolver: TURN_SOLVER_DISABLED } } : {}),
+    ...(arm === "v4-me-mental" ? { runConfig: { schema: "v4-runtime-config/1", planFeatures: [...ROUTE_A_PLAN_FEATURES], turnSolver: TURN_SOLVER_DISABLED } } : {}),
   })
 }
 

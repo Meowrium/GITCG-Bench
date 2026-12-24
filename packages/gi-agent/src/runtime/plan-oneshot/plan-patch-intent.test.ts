@@ -734,3 +734,353 @@ describe("revise_script × portfolio（layer 必填；层内步序定位）", ()
     expect(ok.ok).toBe(true)
   })
 })
+
+// ── Phase 2 复合编辑 op：split_rule（意图局部目标）与 demote_to_intent（全局下沉）──
+
+describe("split_rule 意图局部目标（Phase 2）", () => {
+  it("合并：intent:a:global:1 原位拆成两条局部规则；子字段保留、reason 缺省继承；verdict 产出 intent 键", () => {
+    const plan = baseV2()
+    const snapshot = structuredClone(plan)
+    const r = run(plan, [{
+      op: "split_rule",
+      ruleRef: "intent:a:global:1",
+      children: [
+        { priority: 1, when: [{ field: "round", op: "<=", value: 2 }], then: { action_case: "elementalTuning" }, reason: "早段" },
+        { priority: 4, when: [{ field: "round", op: ">=", value: 3 }], then: { action_case: "declareEnd" }, sets: ["a_done"], setsTurn: ["turn_done"] },
+      ],
+      reason: "用 round 拆 a 的局部规则",
+    }])
+    const a = mergedIntents(r)[0]
+    const rules = [...(a.rules ?? [])].sort((x, y) => x.priority - y.priority)
+    expect(rules.map((x) => x.priority)).toEqual([1, 4])
+    expect(rules[0].reason).toBe("早段")
+    expect(rules[1].reason).toBe("用 round 拆 a 的局部规则")
+    expect(rules[1].sets).toEqual(["a_done"])
+    expect(rules[1].setsTurn).toEqual(["turn_done"])
+    // 其它意图与全局 floor 原样
+    expect(mergedIntents(r)[1].rules!.map((x) => x.priority)).toEqual([2])
+    if (r.ok) {
+      expect(r.verdicts[0]).toMatchObject({
+        ruleRef: "intent:a:global:1",
+        verdict: "revise",
+        source: "patch",
+        op: "split_rule",
+        targetRef: "intent:a:global:1",
+        producedRefs: ["intent:a:global:1", "intent:a:global:4"],
+      })
+      expect(r.verdicts[0].justification).toContain("intent:a:global:4")
+      expect(r.appliedOps).toHaveLength(1)
+    }
+    expect(plan).toEqual(snapshot)
+  })
+
+  it("V2 全局目标（global:30）拆分不影响意图层；reflexRules 保留", () => {
+    const plan = baseV2()
+    plan.reflexRules = [{ priority: 99, when: [], then: { action_case: "declareEnd" }, reason: "Tier 0" }]
+    const before = structuredClone(plan.reflexRules)
+    const r = run(plan, [{
+      op: "split_rule",
+      ruleRef: "global:30",
+      children: [
+        { priority: 31, then: { action_case: "declareEnd" }, reason: "R1" },
+        { priority: 32, then: { action_case: "declareEnd" }, reason: "R2" },
+      ],
+      reason: "按回合拆 floor",
+    }])
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect((r.plan as unknown as GamePlanV2).reflexRules).toEqual(before)
+    expect(r.verdicts[0].producedRefs).toEqual(["global:31", "global:32"])
+    expect(mergedIntents(r).map((i) => i.id)).toEqual(["a", "b"])
+  })
+
+  it("拒收：intent 局部子规则带 insertBefore / V1 树门控 / 子 priority 与意图内其它规则撞号", () => {
+    const insert = parsePlanPatchCommand({
+      ops: [{
+        op: "split_rule",
+        ruleRef: "intent:a:global:1",
+        children: [
+          { priority: 3, then: { action_case: "declareEnd" }, insertBefore: "global:5" },
+          { priority: 4, then: { action_case: "declareEnd" } },
+        ],
+        reason: "r",
+      }],
+    })
+    expect(insert.ok).toBe(false)
+    if (!insert.ok) expect(insert.errors.join("\n")).toContain("insertBefore is only supported on floor rules")
+
+    const parsed = parsePlanPatchCommand({
+      ops: [{
+        op: "split_rule",
+        ruleRef: "intent:a:global:1",
+        children: [{ priority: 1, then: { action_case: "declareEnd" } }, { priority: 4, then: { action_case: "declareEnd" } }],
+        reason: "r",
+      }],
+    })
+    expect(parsed.ok).toBe(true)
+    if (parsed.ok) {
+      const r = applyPlanPatch(baseV1(), parsed.cmd)
+      expect(r.ok).toBe(false)
+      if (!r.ok) expect(r.errors.join("\n")).toContain("intent ops require a GamePlanV2 tree")
+    }
+
+    const plan = baseV2()
+    plan.intents![0].rules!.push({ priority: 6, when: [], then: { action_case: "declareEnd" }, reason: "a other" })
+    const collide = run(plan, [{
+      op: "split_rule",
+      ruleRef: "intent:a:global:1",
+      children: [{ priority: 1, then: { action_case: "declareEnd" } }, { priority: 6, then: { action_case: "declareEnd" } }],
+      reason: "r",
+    }])
+    expect(collide.ok).toBe(false)
+    if (!collide.ok) expect(collide.errors.join("\n")).toContain("collides with an existing rule")
+  })
+
+  it("portfolio：必须带层前缀（general:intent:...），产生带层键；裸意图键被拒", () => {
+    const general = baseV2()
+    general.planId = "ge0000000001"
+    const single = baseV2()
+    single.planId = "si0000000001"
+    const target = {
+      general: general as unknown as GamePlanV1,
+      singles: [{ label: "hongniu", plan: single as unknown as GamePlanV1 }],
+    }
+    const parsed = parsePlanPatchCommand({
+      ops: [{
+        op: "split_rule",
+        ruleRef: "general:intent:a:global:1",
+        children: [{ priority: 1, then: { action_case: "declareEnd" } }, { priority: 4, then: { action_case: "declareEnd" } }],
+        reason: "r",
+      }],
+    }, { evolutionV3: true })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    const r = applyPlanPatch(target, parsed.cmd, { evolutionV3: true })
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.touchedLayers).toEqual(["general"])
+    expect(r.verdicts[0]).toMatchObject({
+      ruleRef: "general:intent:a:global:1",
+      producedRefs: ["general:intent:a:global:1", "general:intent:a:global:4"],
+      op: "split_rule",
+    })
+
+    const bare = parsePlanPatchCommand({
+      ops: [{
+        op: "split_rule",
+        ruleRef: "intent:a:global:1",
+        children: [{ priority: 1, then: { action_case: "declareEnd" } }, { priority: 4, then: { action_case: "declareEnd" } }],
+        reason: "r",
+      }],
+    })
+    expect(bare.ok).toBe(true)
+    if (bare.ok) {
+      const rb = applyPlanPatch(target, bare.cmd)
+      expect(rb.ok).toBe(false)
+      if (!rb.ok) expect(rb.errors.join("\n")).toContain("single-tree only in P3")
+    }
+  })
+})
+
+describe("demote_to_intent（Phase 2：全局规则下沉到意图局部规则）", () => {
+  const demote = (over: Record<string, unknown> = {}) => ({
+    op: "demote_to_intent",
+    ruleRef: "global:30",
+    intentRefs: ["a", "b"],
+    reason: "用意图状态解混叠",
+    ...over,
+  })
+
+  it("move（默认）：全局规则删除，多个目标意图各得一条同 priority 局部规则；审计与 appliedOps", () => {
+    const plan = baseV2()
+    const snapshot = structuredClone(plan)
+    const r = run(plan, [demote()])
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.plan.rules).toEqual([])
+    const intents = (r.plan as unknown as GamePlanV2).intents!
+    expect(intents.find((i) => i.id === "a")!.rules!.map((x) => x.priority).sort((x, y) => x - y)).toEqual([1, 30])
+    expect(intents.find((i) => i.id === "b")!.rules!.map((x) => x.priority).sort((x, y) => x - y)).toEqual([2, 30])
+    const moved = intents.find((i) => i.id === "a")!.rules!.find((x) => x.priority === 30)!
+    expect(moved).toMatchObject({ then: { action_case: "declareEnd" }, reason: "floor" })
+    expect(moved.when).toBeUndefined()
+    expect(r.verdicts).toHaveLength(1)
+    expect(r.verdicts[0]).toMatchObject({
+      ruleRef: "global:30",
+      verdict: "revise",
+      source: "patch",
+      op: "demote_to_intent",
+      targetRef: "global:30",
+      producedRefs: ["intent:a:global:30", "intent:b:global:30"],
+    })
+    expect(r.verdicts[0].justification).toContain("move")
+    expect(r.appliedOps).toHaveLength(1)
+    expect(r.appliedOps[0]).toMatchObject(demote())
+    // 原树不变
+    expect(plan).toEqual(snapshot)
+    expect((plan as unknown as GamePlanV2).intents![0].rules!.map((x) => x.priority)).toEqual([1])
+  })
+
+  it("copy:true 保留全局；单目标别名 intentRef；copy:false 显式同 move", () => {
+    const copied = run(baseV2(), [demote({ copy: true })])
+    expect(copied.ok).toBe(true)
+    if (copied.ok) {
+      expect(copied.plan.rules.map((x) => x.priority)).toEqual([30])
+      const intents = (copied.plan as unknown as GamePlanV2).intents!
+      expect(intents[0].rules!.map((x) => x.priority).sort((x, y) => x - y)).toEqual([1, 30])
+      expect(intents[1].rules!.map((x) => x.priority).sort((x, y) => x - y)).toEqual([2, 30])
+      expect(copied.verdicts[0].justification).toContain("copy")
+    }
+    const single = run(baseV2(), [demote({ intentRef: "a", intentRefs: undefined })])
+    expect(single.ok).toBe(true)
+    if (single.ok) {
+      const intents = (single.plan as unknown as GamePlanV2).intents!
+      expect(intents[0].rules!.some((x) => x.priority === 30)).toBe(true)
+      expect(intents[1].rules!.some((x) => x.priority === 30)).toBe(false)
+      expect(single.verdicts[0].producedRefs).toEqual(["intent:a:global:30"])
+    }
+    const explicitMove = run(baseV2(), [demote({ copy: false, intentRef: undefined })])
+    expect(explicitMove.ok).toBe(true)
+    if (explicitMove.ok) expect(explicitMove.plan.rules).toEqual([])
+  })
+
+  it("priority 覆盖与额外 when 合取追加（确定）；未给时原 when/priority 原样保留", () => {
+    const plan = baseV2()
+    plan.rules[0].when = [{ field: "round", op: ">=", value: 2 }]
+    const r = run(plan, [demote({ intentRefs: ["a"], priority: 7, when: [{ field: "round", op: "<=", value: 4 }] })])
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    const rule = mergedIntents(r)[0].rules!.find((x) => x.priority === 7)!
+    expect(rule.priority).toBe(7)
+    expect(rule.when).toEqual([{ field: "round", op: ">=", value: 2 }, { field: "round", op: "<=", value: 4 }])
+    expect(r.verdicts[0].producedRefs).toEqual(["intent:a:global:7"])
+    expect(r.plan.rules).toEqual([])
+    // 原规则未被改写
+    expect(plan.rules[0].when).toEqual([{ field: "round", op: ">=", value: 2 }])
+    // 未给 when/priority：原 priority 与原 when 原样保留
+    const plain = run(plan, [demote({ intentRefs: ["b"] })])
+    expect(plain.ok).toBe(true)
+    if (!plain.ok) return
+    const plainRule = mergedIntents(plain)[1].rules!.find((x) => x.priority === 30)!
+    expect(plainRule.when).toEqual([{ field: "round", op: ">=", value: 2 }])
+  })
+
+  it("拒收：V1 树 / 非全局目标（phase、intent）/ 目标规则或意图不存在 / priority 撞号 / insertBefore / 参数形态非法", () => {
+    const v1parsed = parsePlanPatchCommand({ ops: [demote()] })
+    expect(v1parsed.ok).toBe(true)
+    if (v1parsed.ok) {
+      const r = applyPlanPatch(baseV1(), v1parsed.cmd)
+      expect(r.ok).toBe(false)
+      if (!r.ok) expect(r.errors.join("\n")).toContain("intent ops require a GamePlanV2 tree")
+    }
+    for (const ruleRef of ["phase:burst:10", "intent:a:global:1"]) {
+      const r = run(baseV2(), [demote({ ruleRef })])
+      expect(r.ok, ruleRef).toBe(false)
+      if (!r.ok) expect(r.errors.join("\n"), ruleRef).toContain("is not a top-level global rules[] rule")
+    }
+    const missingRule = run(baseV2(), [demote({ ruleRef: "global:77" })])
+    expect(missingRule.ok).toBe(false)
+    if (!missingRule.ok) expect(missingRule.errors.join("\n")).toContain("global:77")
+    const missingIntent = run(baseV2(), [demote({ intentRefs: ["a", "ghost"] })])
+    expect(missingIntent.ok).toBe(false)
+    if (!missingIntent.ok) expect(missingIntent.errors.join("\n")).toContain('intent "ghost" does not exist')
+    const collision = run(baseV2(), [demote({ intentRefs: ["a"], priority: 1 })])
+    expect(collision.ok).toBe(false)
+    if (!collision.ok) expect(collision.errors.join("\n")).toContain("already exists in intent")
+    const withInsert = baseV2()
+    withInsert.rules[0].insertBefore = "global:5"
+    const insert = run(withInsert, [demote({ intentRefs: ["a"] })])
+    expect(insert.ok).toBe(false)
+    if (!insert.ok) expect(insert.errors.join("\n")).toContain("carries insertBefore")
+
+    const bad: Array<[unknown, string]> = [
+      [{ op: "demote_to_intent", ruleRef: "global:30", reason: "r" }, "requires exactly one of intentRefs"],
+      [{ op: "demote_to_intent", ruleRef: "global:30", intentRef: "a", intentRefs: ["b"], reason: "r" }, "requires exactly one of intentRefs"],
+      [{ op: "demote_to_intent", ruleRef: "global:30", intentRefs: [], reason: "r" }, "intentRefs must be a non-empty array"],
+      [{ op: "demote_to_intent", ruleRef: "global:30", intentRefs: ["a", 1], reason: "r" }, "intentRefs entries must be non-empty intent id strings"],
+      [{ op: "demote_to_intent", ruleRef: "global:30", intentRefs: ["a", "a"], reason: "r" }, "lists the same intent id more than once"],
+      [{ op: "demote_to_intent", ruleRef: "global:30", intentRefs: ["a"], copy: "true", reason: "r" }, "copy must be a boolean"],
+      [{ op: "demote_to_intent", ruleRef: "global:30", intentRefs: ["a"], priority: "5", reason: "r" }, "priority must be a finite number"],
+      [{ op: "demote_to_intent", ruleRef: "global:30", intentRefs: ["a"], when: "x", reason: "r" }, "when must be an array"],
+      [{ op: "demote_to_intent", ruleRef: "global:30", intentRefs: ["a"], reason: "r", layer: "general" }, "has unknown keys: layer"],
+    ]
+    for (const [op, needle] of bad) {
+      const r = parsePlanPatchCommand({ ops: [op] })
+      expect(r.ok, JSON.stringify(op)).toBe(false)
+      if (!r.ok) expect(r.errors.join("\n"), JSON.stringify(op)).toContain(needle)
+    }
+  })
+
+  it("portfolio：层前缀定位；只触及目标层并重算 planId（确定性）；reflexRules 保留；裸 ruleRef 拒收；V1 层树门控", () => {
+    const general = baseV2()
+    general.planId = "ge0000000001"
+    general.reflexRules = [{ priority: 99, when: [], then: { action_case: "declareEnd" }, reason: "Tier 0" }]
+    const reflexBefore = structuredClone(general.reflexRules)
+    const single = baseV2()
+    single.planId = "si0000000001"
+    const target = {
+      general: general as unknown as GamePlanV1,
+      singles: [{ label: "hongniu", plan: single as unknown as GamePlanV1 }],
+    }
+    const parsed = parsePlanPatchCommand({ ops: [demote({ ruleRef: "general:global:30", intentRefs: ["a"] })] })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    const r = applyPlanPatch(target, parsed.cmd)
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    const r2 = applyPlanPatch(target, parsed.cmd)
+    expect(r2.ok).toBe(true)
+    if (!r2.ok) return
+    expect(r.touchedLayers).toEqual(["general"])
+    expect(r.portfolio.general.planId).not.toBe("ge0000000001")
+    expect(r.portfolio.general.planId).toBe(r2.portfolio.general.planId)
+    expect(r.portfolio.singles[0].plan.planId).toBe("si0000000001")
+    expect(r.portfolio.general.rules).toEqual([])
+    expect((r.portfolio.general as unknown as GamePlanV2).intents![0].rules!.some((x) => x.priority === 30)).toBe(true)
+    expect((r.portfolio.general as unknown as GamePlanV2).reflexRules).toEqual(reflexBefore)
+    expect(r.verdicts[0]).toMatchObject({
+      ruleRef: "general:global:30",
+      op: "demote_to_intent",
+      targetRef: "general:global:30",
+      producedRefs: ["intent:a:global:30"],
+    })
+    // 原目标不被修改
+    expect(general.rules.map((x) => x.priority)).toEqual([30])
+    expect(general.intents![0].rules!.map((x) => x.priority)).toEqual([1])
+
+    const bare = applyPlanPatch(target, {
+      ops: [{ op: "demote_to_intent", ruleRef: "global:30", intentRefs: ["a"], reason: "r" }],
+    })
+    expect(bare.ok).toBe(false)
+    if (!bare.ok) expect(bare.errors.join("\n")).toContain("must carry a layer prefix")
+
+    const v1General = baseV2()
+    ;(v1General as unknown as { version: string }).version = "GamePlanV1"
+    const v1Target = { general: v1General as unknown as GamePlanV1, singles: [] }
+    const v1Parsed = parsePlanPatchCommand({
+      ops: [{ op: "demote_to_intent", ruleRef: "general:global:30", intentRefs: ["a"], reason: "r" }],
+    })
+    expect(v1Parsed.ok).toBe(true)
+    if (v1Parsed.ok) {
+      const rv1 = applyPlanPatch(v1Target, v1Parsed.cmd)
+      expect(rv1.ok).toBe(false)
+      if (!rv1.ok) {
+        const text = rv1.errors.join("\n")
+        expect(text).toContain("intent ops require a GamePlanV2 tree")
+        expect(text).toContain("@general")
+      }
+    }
+  })
+
+  it("配额：一次 demote（多 intent）按 1 个 op 计；maxOps 上限自然生效", () => {
+    const op = demote()
+    expect(parsePlanPatchCommand({ ops: [op] }, { maxOps: 1 }).ok).toBe(true)
+    const two = parsePlanPatchCommand({ ops: [op, { ...op, ruleRef: "global:31" }] }, { maxOps: 1 })
+    expect(two.ok).toBe(false)
+    if (!two.ok) expect(two.errors.join("\n")).toContain("at most 1")
+    expect(parsePlanPatchCommand({ ops: Array.from({ length: 8 }, () => op) }).ok).toBe(true)
+    const nine = parsePlanPatchCommand({ ops: Array.from({ length: 9 }, () => op) })
+    expect(nine.ok).toBe(false)
+    if (!nine.ok) expect(nine.errors.join("\n")).toContain("at most 8")
+  })
+})

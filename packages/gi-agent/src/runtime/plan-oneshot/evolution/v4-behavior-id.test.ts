@@ -36,6 +36,7 @@ import {
   parseV4RunConfig,
   planFeaturesPresentIn,
   resolveV4RunConfig,
+  ROUTE_A_PLAN_FEATURES,
   runConfigFingerprintOf,
   turnSolverEnabledOf,
   turnSolverFingerprintOfRun,
@@ -295,6 +296,48 @@ function tacticalFieldPathsOf(plan: object): string[] {
   return v4FieldPathsPresentIn(general(plan)).filter((path) => path.startsWith("when:"))
 }
 
+describe("reflexRules 与执行策略的身份隔离", () => {
+  const reflex = (priority: number, reason = "收尾") => general({
+    ...BASE_PLAN,
+    reflexRules: [{ priority, when: [], then: { action_case: "declareEnd" }, reason }],
+  })
+
+  it("只增加或调整反射规则即换身份，说明文字除外", () => {
+    const a = reflex(1)
+    const b = reflex(2)
+    const config = v4Config({ planFeatures: ["reflexRules"] })
+    expect(v3BehaviorId(a)).toBe(PIN_GENERAL)
+    expect(behaviorIdOf(general())).toBe(PIN_GENERAL)
+    expect(v4FieldPathsPresentIn(a)).toEqual(["top:reflexRules"])
+    expect(deriveV4RunConfigFromLayers(a)).toStrictEqual(config)
+    expect(behaviorIdVersionOfLayers(a)).toBe(4)
+    expect(() => v3BaselineBehaviorIdOf(a)).toThrow(/top:reflexRules/)
+    expect(behaviorIdOf(a)).toBe(behaviorIdOf(a, config))
+    expect(behaviorIdOf(a)).not.toBe(PIN_GENERAL)
+    expect(behaviorIdOf(a)).not.toBe(behaviorIdOf(b))
+    expect(behaviorIdOf(a)).toBe(behaviorIdOf(reflex(1, "新说明")))
+    const explicit = v4Config({ planFeatures: ["handPolicy"] })
+    expect(behaviorIdOf(a, explicit)).not.toBe(behaviorIdOf(b, explicit))
+  })
+
+  it("旧七项配置的解析结果、配置指纹和行为哈希不变", () => {
+    const old = v4Config({ planFeatures: ROUTE_A_PLAN_FEATURES })
+    expect(old).not.toHaveProperty("executionPolicy")
+    expect(runConfigFingerprintOf(old)).toBe("48e789cf685c1a30")
+    expect(behaviorIdOf(general(), old)).toBe("b5c7a54cc07bbaa1256cc18514c936bd9f9ee84d15e6a3751a88e9b8071dce1c")
+  })
+
+  it("同树仅策略或版本不同，配置指纹和行为身份均分离", () => {
+    const arms = [null, ...["entry-reeval/1", "entry-reeval/2", "pre-fallback/1"].map(executionPolicy => v4Config({ executionPolicy }))]
+    expect(new Set(arms.map(runConfigFingerprintOf)).size).toBe(arms.length)
+    expect(new Set(arms.map(config => behaviorIdOf(general(), config))).size).toBe(arms.length)
+  })
+
+  it.each([null, false, {}, "", "entry", "entry/0", "entry/01", " entry/1"])("拒绝非法策略 %j", executionPolicy => {
+    expect(() => v4Config({ planFeatures: ["handPolicy"], executionPolicy })).toThrow(/executionPolicy/)
+  })
+})
+
 describe("未知/未来 V4 字段：自动切版本并留下 impliedBy", () => {
   it("未知顶层键 ⇒ 版本 4，impliedBy 记录路径，身份与基线不同", () => {
     const plan = { ...BASE_PLAN, futureFeature: { x: 1 } }
@@ -445,5 +488,87 @@ describe("配置解析 fail closed", () => {
   it("v4BehaviorId 对手搓的非法配置也拒绝", () => {
     const bogus = { schema: V4_RUN_CONFIG_SCHEMA, planFeatures: [], turnSolver: TURN_SOLVER_DISABLED } as unknown as V4RunConfigV1
     expect(() => behaviorIdOf(general(), bogus)).toThrow(/不合法/)
+  })
+})
+
+describe("candidatePredicates（cand.exists.* 只读谓词）身份隔离", () => {
+  const candRule = (field: string, value: unknown = true) => general({
+    ...BASE_PLAN,
+    rules: [{ when: [{ field, op: "==", value }], then: { kind: "action", action: { type: "skill", skillDefId: 13071 } }, reason: "cand" }],
+  })
+  it("when 里引用 cand.exists.* 自动切 V4，归入 candidatePredicates", () => {
+    const plan = candRule("cand.exists.skill.11031.killsActive")
+    expect(planFeaturesPresentIn(plan)).toEqual(["candidatePredicates"])
+    expect(behaviorIdVersionOfLayers(plan, null)).toBe(4)
+    expect(behaviorIdOf(plan, null)).not.toBe(v3BehaviorId(general()))
+    expect(behaviorIdOf(plan, null)).not.toBe(v3BehaviorId(plan))
+    expect(() => v3BaselineBehaviorIdOf(plan)).toThrow(/when:cand\.exists\./)
+  })
+  it("右值动态引用 $cand.exists.* 同样切 V4", () => {
+    const plan = general({
+      ...BASE_PLAN,
+      rules: [{ when: [{ field: "self.active.hp", op: ">=", value: "$cand.exists.anyKills" }], then: { kind: "action", action: { type: "skill", skillDefId: 13071 } }, reason: "右值" }],
+    })
+    expect(planFeaturesPresentIn(plan)).toEqual(["candidatePredicates"])
+    expect(behaviorIdVersionOfLayers(plan, null)).toBe(4)
+  })
+  it("不同 cand.exists.* 形态计划不碰撞；含 cand.exists.* 与父代/ctrl 身份不同", () => {
+    const a = candRule("cand.exists.skill.11031.kills")
+    const b = candRule("cand.exists.anyKillsActive")
+    expect(behaviorIdOf(a, null)).not.toBe(behaviorIdOf(b, null))
+    expect(behaviorIdOf(a, null)).not.toBe(behaviorIdOf(general(), null))
+    // 显式 V4 配置与自动推导结果一致
+    expect(behaviorIdOf(a)).toBe(behaviorIdOf(a, v4Config({ planFeatures: ["candidatePredicates"] })))
+  })
+  it("旧计划（无 cand.exists.*）哈希逐字节不变：仍走 v3BehaviorId", () => {
+    const plain = general()
+    expect(behaviorIdOf(plain, null)).toBe(v3BehaviorId(plain))
+    expect(v3BehaviorId(plain)).toBe(PIN_GENERAL)
+  })
+})
+
+describe("thenFallbacks（方向一：规则内动作备选链）身份隔离", () => {
+  const withFallbacks = {
+    then: { kind: "action", action: { type: "skill", skillDefId: 13071 } },
+    thenFallbacks: [{ then: { action_type: "declareEnd" }, sets: ["fb"], reason: "备选" }],
+  }
+  const rule = { ...BASE_PLAN.rules[0], ...withFallbacks, priority: 1 }
+  const cases: Array<{ name: string; plan: object; path: string }> = [
+    { name: "global rules", plan: { ...BASE_PLAN, rules: [rule] }, path: "rules[].thenFallbacks" },
+    {
+      name: "phases[].rules",
+      plan: { ...BASE_PLAN, phases: [{ ...BASE_PLAN.phases[0], rules: [rule] }] },
+      path: "phases[].rules[].thenFallbacks",
+    },
+    {
+      name: "intents[].rules",
+      plan: { ...BASE_PLAN, intents: [{ ...BASE_PLAN.intents[0], rules: [rule] }] },
+      path: "intents[].rules[].thenFallbacks",
+    },
+    { name: "reflexRules", plan: { ...BASE_PLAN, reflexRules: [rule] }, path: "reflexRules[].thenFallbacks" },
+  ]
+
+  for (const testCase of cases) {
+    it(`${testCase.name} 里的 thenFallbacks 自动切 V4 并归入 thenFallbacks 能力`, () => {
+      const layers = general(testCase.plan)
+      expect(v4FieldPathsPresentIn(layers)).toContain(testCase.path)
+      expect(planFeaturesPresentIn(layers)).toContain("thenFallbacks")
+      expect(behaviorIdVersionOfLayers(layers, null)).toBe(4)
+      expect(behaviorIdOf(layers, null)).not.toBe(v3BehaviorId(layers))
+      expect(() => v3BaselineBehaviorIdOf(layers)).toThrow(/thenFallbacks/)
+      expect(behaviorIdOf(layers)).toBe(behaviorIdOf(layers, v4Config({ planFeatures: planFeaturesPresentIn(layers) })))
+    })
+  }
+
+  it("仅 thenFallbacks.reason 文本变化不改变身份；无 thenFallbacks 的旧计划仍走 V3", () => {
+    const a = general({ ...BASE_PLAN, rules: [rule] })
+    const b = general({
+      ...BASE_PLAN,
+      rules: [{ ...rule, thenFallbacks: [{ ...rule.thenFallbacks[0], reason: "完全不同的解释文本" }] }],
+    })
+    expect(behaviorIdOf(a, null)).toBe(behaviorIdOf(b, null))
+    const plain = general()
+    expect(behaviorIdOf(plain, null)).toBe(v3BehaviorId(plain))
+    expect(v4FieldPathsPresentIn(plain)).toEqual([])
   })
 })

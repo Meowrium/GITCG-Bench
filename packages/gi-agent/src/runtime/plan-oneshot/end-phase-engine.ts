@@ -45,7 +45,7 @@
  * 的同名字段）。缓存 key 建议直接用现有的 `planStateSignature(state)`。
  */
 
-import { Game, type GameData, type GameState, type PlayerIO } from "@gi-tcg/core"
+import { Game, GiTcgError, type GameData, type GameState, type PlayerIO } from "@gi-tcg/core"
 import { planStateSignature, type PbViewState } from "./fields.js"
 
 /**
@@ -120,6 +120,15 @@ export interface EndPhaseEngineOptions {
   supportDefIds?: readonly number[]
   /** 墙钟兜底（毫秒，缺省 250）；超时即弃权 */
   timeoutMs?: number
+  /** 超时时显式抛错（缺省 false，保留返回 `unknown: timeout` 的兼容行为） */
+  failOnTimeout?: boolean
+}
+
+/** 墙钟兜底被触发且调用方要求失败时抛出的显式超时错误 */
+export class EndPhaseEngineTimeoutError extends GiTcgError {
+  constructor(readonly timeoutMs: number) {
+    super(`End-phase engine projection timed out after ${timeoutMs} ms`, { omitLogs: true })
+  }
 }
 
 /** `PlayerIO.rpc` 的响应形状（与 core 的 `Response` 同构；此处只做结构别名，避免再引一层类型） */
@@ -149,8 +158,17 @@ export async function projectEndPhaseOnEngine(
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    return await Promise.race([runAsync(input, opts, controller.signal), new Promise<EndPhaseEngineSnapshot>(resolve => {
-      timer = setTimeout(() => { controller.abort(); resolve({ status: "unknown", reason: "timeout" }) }, timeoutMs)
+    return await Promise.race([runAsync(input, opts, controller.signal), new Promise<EndPhaseEngineSnapshot>((resolve, reject) => {
+      timer = setTimeout(() => {
+        controller.abort()
+        if (opts.failOnTimeout === true) {
+          reject(new EndPhaseEngineTimeoutError(timeoutMs))
+          return
+        }
+        resolve({ status: "unknown", reason: "timeout" })
+      }, timeoutMs)
+      const unrefable = timer as { unref?: () => void }
+      unrefable.unref?.()
     })])
   } finally { clearTimeout(timer) }
 }
@@ -437,7 +455,7 @@ export async function cachedEndPhaseSnapshot(
   view: PbViewState,
   side: 0 | 1,
   data: GameData,
-  opts: { openClone: PublicCloneOpener; supportDefIds?: readonly number[]; timeoutMs?: number },
+  opts: EndPhaseEngineOptions,
   gameVersion?: string,
 ): Promise<EndPhaseEngineSnapshot> {
   const supportKey = (opts.supportDefIds ?? []).slice().sort((a, b) => a - b).join(",")
@@ -452,6 +470,12 @@ export async function cachedEndPhaseSnapshot(
   if (cached !== undefined) return cached
   const pending = projectEndPhaseOnEngine({ view, side, data }, opts)
   END_PHASE_SNAPSHOT_CACHE.set(key, pending)
+  const discardIfCurrent = (): void => {
+    if (END_PHASE_SNAPSHOT_CACHE.get(key) === pending) END_PHASE_SNAPSHOT_CACHE.delete(key)
+  }
+  void pending.then((result) => {
+    if (result.status === "unknown" && result.reason === "timeout") discardIfCurrent()
+  }, discardIfCurrent)
   if (END_PHASE_SNAPSHOT_CACHE.size > END_PHASE_SNAPSHOT_CACHE_LIMIT) {
     const excess = END_PHASE_SNAPSHOT_CACHE.size - END_PHASE_SNAPSHOT_CACHE_LIMIT
     let removed = 0

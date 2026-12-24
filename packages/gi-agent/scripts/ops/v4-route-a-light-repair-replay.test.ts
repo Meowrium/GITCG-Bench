@@ -150,11 +150,22 @@ suite('V4 paid light: read-only reply replay (not a prompt efficacy or win-rate 
       expect(old.replies).toBe(rs.length)
       expect(old.outcome.status).toBe('final')
       expect(old.outcome.stats.routeCompare?.accepted).toBe(true)
+      // Task 8 tightened isolated cost-over and unconditional switchActive-without-HP-floor
+      // from evolutionV3 advisory to blocking on these two historical turns only.
+      const task8StrictTurns = new Set(['0:6', '2:7'])
       for (const [j, record] of old.outcome.turns.entries()) {
         const historical = rs[j]!
         expect(record.command).toBe(historical.command)
         expect(record.responseEvents ?? []).toEqual(historical.responseEvents ?? [])
-        expect(summary(record.feedback)).toBe(summary(historical.feedback!))
+        if (task8StrictTurns.has(`${i}:${record.turn}`)) {
+          expect(summary(historical.feedback!)).toBe('draft passed validation')
+          expect(summary(record.feedback)).toBe('draft passed validation but the static lint gate')
+          const bullets = record.feedback.split(/\r?\n/).filter(l => l.startsWith('- '))
+          expect(bullets.length).toBeGreaterThan(0)
+          for (const bullet of bullets) expect(bullet).toMatch(/above the card cost|without an HP floor/)
+        } else {
+          expect(summary(record.feedback)).toBe(summary(historical.feedback!))
+        }
         if (record.responseEvents?.includes('command_protocol_error')) rejected.push([i, record.turn])
       }
       if (i !== 2) continue
@@ -180,7 +191,7 @@ suite('V4 paid light: read-only reply replay (not a prompt efficacy or win-rate 
       const notAccepted = (rs: { turn: number, feedback: string }[]) => rs
         .filter(r => /^(?:Protocol error|route_compare rejected|(?:draft|final) (?:failed|passed validation but))/.test(r.feedback))
         .map(r => r.turn)
-      expect(notAccepted(old.outcome.turns)).toEqual([2, 3, 4, 5, 6])
+      expect(notAccepted(old.outcome.turns)).toEqual([2, 3, 4, 5, 6, 7])
       expect(notAccepted(fixed.outcome.turns)).toEqual([2, 3])
       for (const t of placement) {
         expect(old.outcome.turns[t - 1]!.feedback).toMatch(/^Protocol error: structure mismatch: fallback appear at the action level \(depth 0\) alongside action=draft/)

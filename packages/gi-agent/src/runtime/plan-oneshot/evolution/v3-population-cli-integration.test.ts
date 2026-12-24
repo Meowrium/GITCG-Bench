@@ -306,7 +306,7 @@ describe("③ 预算与容量（per 与池容量解耦，判据仍同源）", ()
       .toEqual(pools.pools.find((pool) => pool.id === "V0")!.rawSeeds)
   })
 
-  it("预算门按 Me 真实日程算（保守上界 320 场），远低于 caps.games", () => {
+  it("预算门按 Me 真实日程算（含 32 场 Singles CRN 验证，保守上界 352 场），远低于 caps.games", () => {
     const cost = v3GameCostBreakdownOf(fixture.config)
     // Me 臂的预算门不再用单线下界公式：它给出的是种群真实日程的**保守上界**
     expect(cost.kind).toBe("population")
@@ -323,7 +323,7 @@ describe("③ 预算与容量（per 与池容量解耦，判据仍同源）", ()
     expect(schedule.evolutionGames).toBe(176)
     // V 评级：(rounds+1)2 × per4 × roster3 = 24
     expect(schedule.ratingGames).toBe(24)
-    expect(schedule.total).toBe(320)
+    expect(schedule.total).toBe(352)
     expect(cost.total).toBe(schedule.total)
     expect(V3_CLI_CAPS.games).toBeGreaterThanOrEqual(cost.total)
     // 构造期（per=32、单线臂）的预估与单线公式同源：480 场

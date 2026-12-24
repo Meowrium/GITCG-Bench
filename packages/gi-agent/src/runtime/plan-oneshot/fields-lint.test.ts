@@ -738,7 +738,7 @@ describe("lintPlan 第 5 类：重复模式（repetition，纯结构、无 ctx �
       },
       {
         priority: 7,
-        when: [{ field: "dice.total", op: ">=", value: 3 }, { field: "dice.geo+omni", op: ">=", value: 3 }],
+        when: [{ field: "dice.electro+omni", op: ">=", value: 2 }, { field: "dice.geo+omni", op: ">=", value: 3 }],
         then: { action_case: "useSkill", skill_type: "elemental_skill" },
         reason: "double gate",
       },
@@ -898,14 +898,14 @@ describe("lintPlan 第 6 类：旗标链（sequence，纯结构、无 ctx 也跑
     }
   })
 
-  it("反例：合规链（写→读、顶层合取、无死端/orphan/正反读/饱和闸）→ 除 latch 判据外零 sequence finding", () => {
+  it("反例：合规进度链（写→只读 true、顶层合取）→ 全部 sequence finding 归零", () => {
     const p = plan([
       CHAIN_SETUP,
       CHAIN_READ,
       { priority: 3, when: [{ field: "round", op: ">=", value: 3 }], then: { action_case: "declareEnd" }, reason: "closing rule" },
     ])
-    // game 作用域旗标无复位点 ⇒ 恒命中判据 B（latch），其余 5 子类零 finding
-    expect(sequence(p).map((f) => f.message)).toEqual([expect.stringContaining("latched true but never reset")])
+    // 只读 true 的路线进度标记没有 false 分支死锁，不再按 latch 误报
+    expect(sequence(p)).toHaveLength(0)
     // 换成回合作用域（每回合自动复位）⇒ latch 也不报，整类零 finding
     const turnScoped = plan([
       { ...CHAIN_SETUP, sets: undefined, setsTurn: ["combo"] },
@@ -1367,11 +1367,11 @@ describe("① preview 优先级阶梯豁免（早位 kills/damage_min + 晚位�
 describe("①b 判据 A：恒真闸（when 为空 / 全部条件构造性恒真）", () => {
   const tautology = (p: GamePlanV1) => lintPlan(p).filter((f) => f.message.includes("tautological gate"))
 
-  it("when 为空 → finding（审计 d1 形态：无条件 useSkill 规则夹在链中段）", () => {
+  it("空 when 付费技能后无 declareEnd → 真恒真遮蔽仍 finding", () => {
     const p = plan([
       { priority: 4, when: [{ field: "opponent.active.hp", op: "<=", value: 3 }], then: { action_case: "playCard", card_def_id: 312010 }, reason: "先手压制" },
       { priority: 5, when: undefined, then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "无条件（恒真闸）" },
-      { priority: 8, when: [{ field: "self.active.hp", op: "<=", value: 4 }], then: { action_case: "declareEnd" }, reason: "后手" },
+      { priority: 8, when: [{ field: "self.active.hp", op: "<=", value: 4 }], then: { action_case: "elementalTuning" }, reason: "后续付费动作" },
     ])
     const f = tautology(p)
     expect(f).toHaveLength(1)
@@ -1418,8 +1418,13 @@ describe("①b 判据 A：恒真闸（when 为空 / 全部条件构造性恒真�
     ])
     expect(tautology(withDeclareEnd({ action_case: "useSkill", skill_type: "normal_attack", kills: true }))).toEqual([])
     expect(tautology(withDeclareEnd({ action_case: "useSkill", skill_type: "normal_attack", damage_min: 5 }))).toEqual([])
-    // 反例：同一条空 when 规则去掉 preview 过滤后仍报（判据没有被整体放松）
-    expect(tautology(withDeclareEnd({ action_case: "useSkill", skill_type: "normal_attack" })).map((f) => f.path)).toEqual(["rules[0]"])
+    // 普通付费技能在 declareEnd 前同样自动穿透；若后续不是 declareEnd，真遮蔽仍报
+    expect(tautology(withDeclareEnd({ action_case: "useSkill", skill_type: "normal_attack" }))).toEqual([])
+    const withoutEnd = plan([
+      { priority: 5, when: [], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "真恒真遮蔽" },
+      { priority: 8, when: [{ field: "self.active.hp", op: "<=", value: 4 }], then: { action_case: "elementalTuning" }, reason: "后续付费动作" },
+    ])
+    expect(tautology(withoutEnd).map((f) => f.path)).toEqual(["rules[0]"])
     // V3 回注分层不复活这条假阳性（advisory 通道同样不产出）
     const v3 = lintPlan(withDeclareEnd({ action_case: "useSkill", skill_type: "normal_attack", kills: true }), undefined, { evolutionV3: true })
       .filter((f) => f.message.includes("tautological gate"))
@@ -1555,12 +1560,12 @@ describe("⑥f latch 探针（probeFlagLatches：判据 B 的单一事实源，�
     ])
   })
 
-  it("读侧存在不解除 latch（v1 无写 false 侧）：判据只看写侧作用域", () => {
+  it("只读 true 的路线进度标记不再按 latch 误报", () => {
     const read = plan([
       { priority: 1, when: [], then: { action_case: "declareEnd" }, reason: "writer", sets: ["x"] },
       { priority: 2, when: [{ field: "plan.flag.x", op: "==", value: true }], then: { action_case: "elementalTuning" }, reason: "reader" },
     ])
-    expect(probeFlagLatches(read)).toEqual([{ flag: "game:x", ruleRef: "global:1" }])
+    expect(probeFlagLatches(read)).toEqual([])
   })
 })
 
@@ -1754,8 +1759,8 @@ describe("H8：意图局部规则的旗标写侧对 ⑥ 类可见（orphan read 
     const msgs = sequenceMessages(p)
     expect(msgs.some((m) => m.includes("read but never set"))).toBe(false)
     expect(msgs.some((m) => m.includes("is set but never read"))).toBe(false)
-    // 该树仍有 latch finding（sets 无复位点是另一判据），但不再是"孤儿读"
-    expect(msgs.filter((m) => m.includes("write-true-without-false"))).toHaveLength(1)
+    // 只读 true 的进度标记也不构成 false 分支死锁
+    expect(msgs.filter((m) => m.includes("write-true-without-false"))).toHaveLength(0)
   })
 
   it("意图内 sets 写侧进入 ⑥f latch 判据，path = canonical 意图键", () => {
@@ -3646,5 +3651,68 @@ describe("reachability 静态护栏（>=7 合取 / 点等值 HP 闸）", () => {
     expect(findings.some((f) => f.path === "intents[0].entry_when" && f.message.includes("self.active.hp == 6"))).toBe(true)
     expect(findings.some((f) => f.path === "intents[0].rules[0].when" && f.message.includes("unchecked enemy-burst defensive gate"))).toBe(true)
     expect(findings.some((f) => f.path === "intents[0].rules[1]" && !f.message.includes("insertBefore"))).toBe(true)
+  })
+})
+
+// ── 方向五：cand.exists.* 不误报（lint 识别为合法时机字段、不产死规则/未知字段）──
+describe("cand.exists.* 在 fields-lint 中的识别", () => {
+  it("isTimingAwareField 识别只读候选谓词", () => {
+    for (const field of [
+      "cand.exists.skill.11031", "cand.exists.skill.11031.kills", "cand.exists.skill.11031.killsActive",
+      "cand.exists.card.332004", "cand.exists.switch.1404", "cand.exists.anyKills", "cand.exists.anyKillsActive",
+    ]) expect(isTimingAwareField(field)).toBe(true)
+    expect(isTimingAwareField("self.active.hp")).toBe(false)
+  })
+  it("含 cand.exists.* 的规则不产 unknown-field 类 finding（lint 不重复 validate 存在性）", () => {
+    const plan: GamePlanV1 = {
+      version: "GamePlanV1",
+      planId: "candlint001",
+      parentPlanId: null,
+      createdAt: "2026-12-23T00:00:00.000Z",
+      author: "test",
+      context: { deckCode: "code", opponent: { kind: "mirror" } },
+      predictions: { winRateEstimate: 0.5, expectedRounds: 5, confidence: 0.5, keyThreats: [] },
+      opening: { chooseActive: [], mulligan: [], reroll: [] },
+      phases: [],
+      rules: [
+        { priority: 1, when: [{ field: "cand.exists.skill.11031.killsActive", op: "==", value: true }], then: { action_case: "useSkill", skill_def_id: 11031 }, reason: "cand kill" },
+        { priority: 2, when: [{ field: "cand.exists.anyKills", op: "==", value: true }], then: { action_case: "useSkill", kills: true }, reason: "any kill" },
+        { priority: 99, when: [], then: { action_case: "declareEnd" }, reason: "end" },
+      ],
+      fallback: { policy: "conservative" },
+    }
+    const findings = lintPlan(plan)
+    expect(findings.some((f) => f.message.includes("cand.exists") && f.message.includes("unknown"))).toBe(false)
+    expect(findings.some((f) => f.message.includes("dead rule") || f.message.includes("can never match"))).toBe(false)
+  })
+})
+
+describe("thenFallbacks 卡面动作静态检查（方向一）", () => {
+  it("备选 then 同样检查动作费用、skill_def_id 与 damage_min", () => {
+    const fallbackCtx: PlanLintContext = { cardFace: ctx.cardFace, deck: { characters: [RAIDEN] } }
+    const p = plan([{
+      priority: 1,
+      when: [OWNER],
+      then: { action_case: "declareEnd" },
+      thenFallbacks: [
+        { then: { action_case: "playCard", card_def_id: ELECTRO_CARD } },
+        { then: { action_case: "useSkill", skill_def_id: 999999 } },
+        { then: { action_case: "useSkill", skill_type: "burst", skill_def_id: 14073, target: OPP_TARGET, damage_min: 99 } },
+      ],
+      reason: "带备选链的规则",
+    }])
+    const findings = cardFaceFindings(p, fallbackCtx)
+    // 费用腿：when 没有骰子闸时不会触发 under；这里补一条带闸的备选规则再验费用
+    const costPlan = plan([{
+      priority: 2,
+      when: [{ field: "dice.electro+omni", op: ">=", value: 2 }],
+      then: { action_case: "declareEnd" },
+      thenFallbacks: [{ then: { action_case: "playCard", card_def_id: ELECTRO_CARD } }],
+      reason: "备选费用闸低于卡面费用",
+    }])
+    const costFindings = cardFaceFindings(costPlan, fallbackCtx)
+    expect(costFindings.some((f) => f.path === "rules[0].thenFallbacks[0]" && f.message.includes("below the card cost 3electro"))).toBe(true)
+    expect(findings.some((f) => f.path === "rules[0].thenFallbacks[1]" && f.message.includes("then.skill_def_id 999999"))).toBe(true)
+    expect(findings.some((f) => f.path === "rules[0].thenFallbacks[2]" && f.message.includes("damage_min=99"))).toBe(true)
   })
 })

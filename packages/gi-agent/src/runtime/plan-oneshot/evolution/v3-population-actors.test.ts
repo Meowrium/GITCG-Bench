@@ -393,6 +393,12 @@ describe("V3 种群演员（General-only）", () => {
     const mutation = (dir: string) => ({ generation: 1, neRound: 1, parent, trainingDirs: [join(bench.root, "ev1")], outDir: join(bench.root, dir) })
     await expect(actors.mutate({ ...mutation("wrong-id"), parent: { ...parent, behaviorId: "other-arm" } })).rejects.toMatchObject({ code: "invalid-artifact" })
     expect(bench.commands).toHaveLength(1)
+    // 即使显式配置没有声明 reflexRules，真实变更也不能按父代去重。
+    general = { ...general, reflexRules: [{ priority: 10, when: [{ field: "round", op: ">=", value: 3 }], then: { action_case: "declareEnd" }, reason: "收尾" }] }
+    general.planId = computePlanId(general as unknown as PlanIdInput)
+    const reflexChild = await actors.mutate(mutation("reflex-child"))
+    expect(reflexChild.behaviorId).not.toBe(parent.behaviorId)
+    expect(reflexChild.behaviorId).toBe(behaviorIdOf([{ route: "general", plan: general }], config.runConfig))
     general = withExpressionFields(base, 4)
     const child = await actors.mutate(mutation("v4-child"))
     expect(child.plan).toMatchObject({ opening: general.opening, handPolicy: general.handPolicy, intents: general.intents, onDefeatChooseActive: general.onDefeatChooseActive })
@@ -546,6 +552,74 @@ describe("V3 种群演员（General-only）", () => {
     expect(child.plan.planId).toBe(childPlan.planId)
   })
 
+  it("mutate：prob 臂传 --v3-prob-tool 且不触碰 V3 关闭的 --note-file（检查点由 reflect 系统提示词注入）", async () => {
+    const parentPlan = makePlan({ opponent: { kind: "unknown_deck" }, intentId: "setup" })
+    const childPlan = makePlan({ opponent: { kind: "unknown_deck" }, intentId: "burst", actionCase: "playCard" })
+    const bench = await harness()
+    const parent = await authorParent(bench, parentPlan)
+    const options = bench.options({
+      transport: async (command) => {
+        bench.commands.push(command)
+        const out = flagOf(command.args, "--out")!
+        await mkdir(join(out, "plans"), { recursive: true })
+        await writeFile(join(out, "plans", "general.r0.json"), `${JSON.stringify(childPlan, null, 2)}\n`)
+        await writeFile(join(out, "portfolio.r0.json"), `${JSON.stringify({ version: "PlanPortfolioV1", generalPlan: "plans/general.r0.json", singles: [] }, null, 2)}\n`)
+        await writeFile(join(out, V3_POPULATION_MUTATION_NOTE), `${JSON.stringify({ summary: makePublicSummary(), mutationSummary: makeMutationSummary() })}\n`)
+        return { code: 0, stdout: "", stderr: "", timedOut: false }
+      },
+    })
+    const actors = createV3PopulationActors({ ...options, config: { ...options.config, arm: "v3-me-tool-prob" } })
+    await actors.mutate({ generation: 0, neRound: 1, parent, trainingDirs: [join(bench.root, "e0")], outDir: join(bench.root, "prob-child") })
+    const command = bench.commands.at(-1)!
+    expect(command.args).toContain("--v3-sandbox")
+    expect(command.args).toContain("--v3-prob-tool")
+    expect(flagOf(command.args, "--note-file")).toBeUndefined()
+    expect(command.args).not.toContain("--v3-telemetry-tool")
+  })
+
+  it("telemetryTool 开启时：mutate 传 --v3-telemetry-tool，authorGeneral/refreshSingles 传 --v3-telemetry-prompt；关闭时都不传", async () => {
+    const parentPlan = makePlan({ opponent: { kind: "unknown_deck" }, intentId: "setup" })
+    const childPlan = makePlan({ opponent: { kind: "unknown_deck" }, intentId: "burst", actionCase: "playCard" })
+    const bench = await harness()
+    const options = bench.options({
+      transport: async (command) => {
+        bench.commands.push(command)
+        const stage = command.stage
+        const out = flagOf(command.args, "--out")!
+        if (stage === "author-general") {
+          await writeDraft(command, parentPlan)
+          await writeFile(join(out, "..", "..", "..", V3_POPULATION_AUTHOR_NOTE), `${JSON.stringify({ summary: makePublicSummary() })}\n`, "utf-8")
+        } else if (stage === "author-single") {
+          const opponent = flagOf(command.args, "--opponent-deck")!
+          await writeDraft(command, makePlan({ opponent: { kind: "known_deck", deckCode: opponent } }))
+        } else if (stage === "reflect") {
+          await mkdir(join(out, "plans"), { recursive: true })
+          await writeFile(join(out, "plans", "general.r0.json"), `${JSON.stringify(childPlan, null, 2)}\n`)
+          await writeFile(join(out, "portfolio.r0.json"), `${JSON.stringify({ version: "PlanPortfolioV1", generalPlan: "plans/general.r0.json", singles: [] }, null, 2)}\n`)
+          await writeFile(join(out, V3_POPULATION_MUTATION_NOTE), `${JSON.stringify({ summary: makePublicSummary(), mutationSummary: makeMutationSummary() })}\n`)
+        }
+        return { code: 0, stdout: "", stderr: "", timedOut: false }
+      },
+    })
+    const onActors = createV3PopulationActors({ ...options, config: { ...options.config, arm: "v3-me-tool-prob", telemetryTool: true } })
+    const parent = await onActors.authorGeneral({ generation: 0, index: 0, previousMechanisms: [], outDir: join(bench.root, "on-g0") })
+    expect(bench.commands.at(-1)!.args).toContain("--v3-telemetry-prompt")
+    await onActors.mutate({ generation: 0, neRound: 1, parent, trainingDirs: [join(bench.root, "e0")], outDir: join(bench.root, "on-mut") })
+    expect(bench.commands.at(-1)!.args).toContain("--v3-telemetry-tool")
+    await onActors.refreshSingles({ generation: 1, general: parent, outDir: join(bench.root, "on-singles") })
+    expect(bench.commands.at(-1)!.args).toContain("--v3-telemetry-prompt")
+
+    const offStart = bench.commands.length
+    const offActors = createV3PopulationActors({ ...options, config: { ...options.config, arm: "v3-me-tool-prob" } })
+    const offParent = await offActors.authorGeneral({ generation: 0, index: 1, previousMechanisms: [], outDir: join(bench.root, "off-g0") })
+    await offActors.mutate({ generation: 0, neRound: 2, parent: offParent, trainingDirs: [join(bench.root, "e0")], outDir: join(bench.root, "off-mut") })
+    await offActors.refreshSingles({ generation: 1, general: offParent, outDir: join(bench.root, "off-singles") })
+    for (const cmd of bench.commands.slice(offStart)) {
+      expect(cmd.args).not.toContain("--v3-telemetry-prompt")
+      expect(cmd.args).not.toContain("--v3-telemetry-tool")
+    }
+  })
+
   it("mutate：机制没变 ⇒ 拒（只改措辞不算变异）", async () => {
     const parentPlan = makePlan({ opponent: { kind: "unknown_deck" } })
     const bench = await harness()
@@ -664,6 +738,33 @@ describe("V3 种群演员（General-only）", () => {
     expect(loaded.portfolio.singles.map((single) => single.label).sort()).toEqual(["a", "b"])
     expect(loaded.portfolio.general.planId).toBe(generalPlan.planId)
     expect(published.mechanism).toBe(v3PopulationMechanismOf(loaded.portfolio.general))
+    expect(published.path).toBe(published.portfolio)
+    expect(published.hash).toBe(published.behaviorId)
+  })
+
+  it("refreshSingles：prob 臂把 --v3-prob-tool 与 known_deck 对手上下文传到每个 Single", async () => {
+    const bench = await harness()
+    const parent = await authorParent(bench, makePlan({ opponent: { kind: "unknown_deck" } }))
+    const options = bench.options()
+    const actors = createV3PopulationActors({
+      ...options,
+      config: { ...options.config, arm: "v3-me-tool-prob" },
+      transport: async (command) => {
+        bench.commands.push(command)
+        const opponent = flagOf(command.args, "--opponent-deck")!
+        expect(command.args).toContain("--v3-sandbox")
+        expect(command.args).toContain("--v3-prob-tool")
+        expect(command.args).toContain("--general-plan")
+        await writeDraft(command, makePlan({ opponent: { kind: "known_deck", deckCode: opponent } }))
+        return { code: 0, stdout: "", stderr: "", timedOut: false }
+      },
+    })
+    const published = await actors.refreshSingles({ generation: 1, general: parent, outDir: join(bench.root, "prob-singles") })
+    const loaded = await loadPortfolioWithValidation(published.portfolio)
+    expect(loaded.portfolio.singles).toHaveLength(2)
+    for (const single of loaded.portfolio.singles) {
+      expect(single.plan.context.opponent).toEqual({ kind: "known_deck", deckCode: single.opponentDeckCode })
+    }
   })
 
   it("refreshSingles：某个 Single 失败 ⇒ 整次失败（不发布少层的树）", async () => {

@@ -66,8 +66,11 @@ import {
 } from "./agent-loop.js"
 import {
   V3_SANDBOX_COR_MAX,
+  V3_SANDBOX_EXTENDED_RULE_COR_MAX,
+  assertV3ProbToolGate,
   assertV3SandboxGate,
   createV3SandboxCorrection,
+  v3ProbToolSystemSection,
   v3SandboxCorrectionEnabled,
   v3SandboxSystemSection,
   v4SandboxScenarioSection,
@@ -100,6 +103,7 @@ import {
   planSchemaSpec,
   substNumber,
   substPlaceholder,
+  task9PromptText,
   V4_REWRITE_APPENDIX,
 } from "./plan-prompts.js"
 import {
@@ -167,6 +171,8 @@ const KNOWN_REWRITE_FLAGS: ReadonlySet<string> = new Set([
   "--metric-report",
   // WP4 修错回合沙盒（V3-only、布尔；缺省不出现 ⇒ 协议/提示词/产物逐字节不变）
   "--v3-sandbox",
+  "--v3-prob-tool",
+  "--v3-sandbox-max-calls",
   // V3 策略改进消融实验旗标（V3-only、布尔）
   "--v3-prompt-fix",
   "--v3-default-opener",
@@ -180,6 +186,7 @@ const REWRITE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "--evolution-v3",
   "--evolution-v4",
   "--v3-sandbox",
+  "--v3-prob-tool",
   "--v3-prompt-fix",
   "--v3-default-opener",
 ])
@@ -221,6 +228,10 @@ export interface RewriteArgs {
    * 缺省 undefined ⇒ 与改动前逐字节相同；Mental 臂拿不到任何沙盒读数。
    */
   v3Sandbox?: boolean
+  /** 确定性精确概率计算工具（--v3-prob-tool；需同时开启 --evolution-v3 与 --v3-sandbox） */
+  v3ProbTool?: boolean
+  /** matched 控制臂可选：覆盖 rule-sandbox 最大 COR 次数（--v3-sandbox-max-calls 1..4） */
+  v3SandboxMaxCalls?: number
   /** 臂 B/C/D opt-in：定向修复 V3 系统提示词自相矛盾条款 */
   v3PromptFix?: boolean
   /** 臂 C opt-in：允许 Single 层 `opening.chooseActive` 无 `when` 默认首发覆盖 */
@@ -314,7 +325,22 @@ export function parseRewriteArgs(argv: readonly string[] = process.argv.slice(2)
   }
   // --v3-sandbox（WP4）：生产 Tool 臂的修错回合沙盒，只在 --evolution-v3 下成立——
   // 没有 Mental 对照臂时静默降级会让四臂对照的归因作废，所以启动即拒。
-  assertV3SandboxGate({ v3Sandbox: args.includes("--v3-sandbox"), evolutionV3: args.includes("--evolution-v3") })
+  const v3Sandbox = args.includes("--v3-sandbox")
+  assertV3SandboxGate({ v3Sandbox, evolutionV3: args.includes("--evolution-v3") })
+  const v3ProbTool = args.includes("--v3-prob-tool")
+  assertV3ProbToolGate({ v3ProbTool, v3Sandbox, evolutionV3: args.includes("--evolution-v3") })
+  const v3SandboxMaxCallsRaw = get("v3-sandbox-max-calls")
+  let v3SandboxMaxCalls: number | undefined
+  if (v3SandboxMaxCallsRaw !== undefined) {
+    if (!v3Sandbox || !args.includes("--evolution-v3")) {
+      throw new Error("--v3-sandbox-max-calls requires --evolution-v3 and --v3-sandbox")
+    }
+    const parsedMax = Number(v3SandboxMaxCallsRaw)
+    if (!Number.isInteger(parsedMax) || parsedMax < 1 || parsedMax > V3_SANDBOX_EXTENDED_RULE_COR_MAX) {
+      throw new Error(`--v3-sandbox-max-calls must be an integer in 1..${V3_SANDBOX_EXTENDED_RULE_COR_MAX} (got ${JSON.stringify(v3SandboxMaxCallsRaw)})`)
+    }
+    v3SandboxMaxCalls = parsedMax
+  }
   // --evolution-v4（V4 独立 opt-in）：V4 是 V3 之上的增量（契约段的基座是 V3 的原生 V2 定稿，
   // 结构闸判的是 GamePlanV2 意图图）⇒ 缺 V3 启动即拒，不让"V4 臂"静默跑成 V3 臂。
   const v3PromptFix = args.includes("--v3-prompt-fix")
@@ -394,7 +420,9 @@ export function parseRewriteArgs(argv: readonly string[] = process.argv.slice(2)
     noteFile: get("note-file"),
     evolutionV3: args.includes("--evolution-v3"),
     evolutionV4: v4OptInEnabled(args),
-    ...(args.includes("--v3-sandbox") ? { v3Sandbox: true } : {}),
+    ...(v3Sandbox ? { v3Sandbox: true } : {}),
+    ...(v3ProbTool ? { v3ProbTool: true } : {}),
+    ...(v3SandboxMaxCalls !== undefined ? { v3SandboxMaxCalls } : {}),
     ...(v3PromptFix ? { v3PromptFix } : {}),
     ...(v3DefaultOpener ? { v3DefaultOpener } : {}),
     ...(promoteIndependent !== undefined ? { promoteIndependent } : {}),
@@ -421,7 +449,7 @@ export function buildRewriteSystemPrompt(opts: {
     "{{GAME_RULES}}",
     GAME_RULES,
   )
-  return substNumber(
+  const filled = substNumber(
     substNumber(
       substNumber(withSpec, "{{MAX_TURNS}}", opts.maxTurns),
       "{{MODULE_BUDGET}}",
@@ -430,6 +458,7 @@ export function buildRewriteSystemPrompt(opts: {
     "{{PER_TURN_MODULES}}",
     opts.perTurnModules,
   )
+  return task9PromptText(filled, false)
 }
 
 /**
@@ -491,6 +520,8 @@ export function buildRewriteSystemPromptV3(opts: {
   v3PromptFix?: boolean
   v3DefaultOpener?: boolean
   independentSingle?: boolean
+  /** Opt-in deck-neutral task-9 wording; legacy false preserves frozen prompt bytes. */
+  telemetryPrompt?: boolean
 }): string {
   const withSpec = substPlaceholder(
     substPlaceholder(
@@ -513,12 +544,13 @@ export function buildRewriteSystemPromptV3(opts: {
   const v3prefix = `${filled}\n\n${REWRITE_SYSTEM_V3_APPENDIX}`
   // V4 只在**末尾追加**一段（不重写 V3 正文）⇒ 缺省 false 时返回同一字符串
   const raw = opts.evolutionV4 === true ? `${v3prefix}\n\n${V4_REWRITE_APPENDIX}` : v3prefix
-  return opts.v3PromptFix || opts.v3DefaultOpener || opts.independentSingle
+  const result = opts.v3PromptFix || opts.v3DefaultOpener || opts.independentSingle
     ? applyV3PromptFixes(raw, {
         defaultOpener: opts.v3DefaultOpener === true,
         independentSingle: opts.independentSingle === true,
       })
     : raw
+  return task9PromptText(result, opts.telemetryPrompt === true)
 }
 
 /**
@@ -1516,29 +1548,44 @@ export async function runPortfolioRewriteV3(
      * 独立的起草会话，共用预算会让后跑的层拿不到工具）。
      */
     const sandboxEnabled = v3SandboxCorrectionEnabled({ v3Sandbox: args.v3Sandbox === true, evolutionV3: true })
-    const sandboxFor = (currentDraft: () => unknown, layeredDraft?: () => { general: unknown; single: unknown } | null) => sandboxEnabled
+    const sandboxFor = (
+      currentDraft: () => unknown,
+      layeredDraft?: () => { general: unknown; single: unknown } | null,
+      opponentDeckCode?: string,
+    ) => sandboxEnabled
       ? createV3SandboxCorrection({
         deckCode: ownDeckCode,
         gameVersion,
         // V4 声明盘面（中盘转换 / 斩杀）：只有 `--evolution-v4` 才放行 `scenario` 命令键
         v4Scenarios: args.evolutionV4 === true,
+        probTools: args.v3ProbTool === true,
+        ...(opponentDeckCode !== undefined ? { opponentDeckCode } : {}),
+        ...(args.v3SandboxMaxCalls !== undefined ? { maxCalls: args.v3SandboxMaxCalls, allowExtendedRuleMax: true } : {}),
         draft: currentDraft,
         ...(layeredDraft !== undefined ? { layeredDraft } : {}),
       })
       : null
     if (sandboxEnabled) {
-      console.log(`[rewrite v3] 修错回合沙盒已启用（COR<=${V3_SANDBOX_COR_MAX}：每次受理的调用追加 1 轮，逐层各自记账）`)
+      const ruleMax = args.v3SandboxMaxCalls ?? V3_SANDBOX_COR_MAX
+      const probNote = args.v3ProbTool === true ? "；概率工具已启用（probCalls<=2）" : ""
+      console.log(`[rewrite v3] 修错回合沙盒已启用（ruleCOR<=${ruleMax}${probNote}：每次受理的调用追加 1 轮，逐层各自记账）`)
     }
     /** Tool 臂的系统提示词（Mental 臂原样返回，不做字符串拼接） */
     const systemWithSandbox = (handler: { maxCalls: number } | null, promptText: string = systemPrompt): string =>
-      handler === null ? promptText : `${promptText}\n\n${v3SandboxSystemSection()}${v4SandboxScenarioSection(args.evolutionV4 === true)}`
+      handler === null ? promptText : `${promptText}\n\n${v3SandboxSystemSection()}${v4SandboxScenarioSection(args.evolutionV4 === true)}${v3ProbToolSystemSection(args.v3ProbTool === true)}`
     /** Tool 臂的 loop 选项（缺省返回空对象 ⇒ 逐字节不变） */
     const sandboxOptions = (handler: ReturnType<typeof sandboxFor>): Partial<AgentLoopOptions<RewriteCandidate>> =>
       handler === null
         ? {}
         : {
             applySandbox: (payload: unknown, pos?: AgentLoopTurnPosition): Promise<SandboxApplyResult> => handler.apply(payload, pos),
-            sandboxCorrection: { max: handler.maxCalls },
+            sandboxCorrection: (args.v3ProbTool === true || args.v3SandboxMaxCalls !== undefined)
+              ? {
+                  max: handler.maxCalls,
+                  ...(handler.probMaxCalls > 0 ? { probMax: handler.probMaxCalls } : {}),
+                  ...(args.v3SandboxMaxCalls !== undefined ? { allowExtendedRuleMax: true } : {}),
+                }
+              : { max: handler.maxCalls },
           }
 
     stage = "evidence"
@@ -2105,6 +2152,7 @@ export async function runPortfolioRewriteV3(
       const singleSandbox = sandboxFor(
         () => currentSinglePreview,
         isIndependent ? undefined : () => ({ general: rewrittenGeneral, single: currentSinglePreview }),
+        single.opponentDeckCode,
       )
       const singleOutcome = await runAgentLoop<RewriteCandidate>({
         label: "reflect",

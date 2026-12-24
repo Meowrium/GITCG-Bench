@@ -408,7 +408,7 @@ export function auditOpeningAxisDiagnosis(items: readonly CounterfactualDiagnosi
       issues.push(`开局轴诊断 ${JSON.stringify(item.axisKind)} 条目缺少 candidateOpenerDefIds（候选首发角色 defId 清单）`)
     }
     if (item.expectedOpeningLedger === undefined || item.expectedOpeningLedger.trim() === "") {
-      issues.push("开局轴诊断条目缺少 expectedOpeningLedger（换首发后 R1–R2 的骰/充能账预期）")
+      issues.push("开局轴诊断条目缺少 expectedOpeningLedger（换首发后的开局资源与转化节奏账预期）")
     }
   }
   return issues

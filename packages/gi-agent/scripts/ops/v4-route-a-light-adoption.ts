@@ -6,7 +6,7 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { V4_PLAN_FEATURES, behaviorIdOf, tacticalPredicateFieldsIn, type V4PlanFeature } from '../../src/runtime/plan-oneshot/evolution/v4-behavior-id.js'
+import { ROUTE_A_PLAN_FEATURES, behaviorIdOf, tacticalPredicateFieldsIn } from '../../src/runtime/plan-oneshot/evolution/v4-behavior-id.js'
 import { computePlanId } from '../../src/runtime/plan-oneshot/validate.js'
 import { computePortfolioId } from '../../src/runtime/plan-oneshot/portfolio.js'
 import { parseRuleKey } from '../../src/runtime/plan-oneshot/rule-key.js'
@@ -59,9 +59,10 @@ function read(path: string): J {
 }
 const optional = (path: string) => checked(path) ? read(path) : undefined
 
+type V4PlanFeature = (typeof ROUTE_A_PLAN_FEATURES)[number]
 type Layer = { route: string, path: string, plan: J, id: string, deck?: string, mesh: boolean, fields: Record<V4PlanFeature, Counts> }
 type Portfolio = { path: string, layers: Layer[], generalId: string, hash: string, id: string }
-const featureMap = <T>(fn: (feature: V4PlanFeature) => T) => Object.fromEntries(V4_PLAN_FEATURES.map(f => [f, fn(f)])) as Record<V4PlanFeature, T>
+const featureMap = <T>(fn: (feature: V4PlanFeature) => T) => Object.fromEntries(ROUTE_A_PLAN_FEATURES.map(f => [f, fn(f)])) as Record<V4PlanFeature, T>
 const handKeys = ['protect', 'preferDiscard', 'latePlayMaxRound'] as const
 const rollKeys = ['buckets', 'intentIds', 'keepOmni'] as const
 // Count condition operands, including $field RHS; never scan prose, metadata or transcripts.
@@ -371,7 +372,7 @@ export class Meters { // also usable for in-memory regression checks; importing 
     for (const [k, v] of Object.entries(m.decisions)) inc(this.decisions, k, v)
     for (const [k, v] of Object.entries(m.bucketByRow)) inc(this.bucketByRow, k, v)
     for (const [k, v] of Object.entries(m.byOwner)) inc(this.byOwner, k, v)
-    for (const f of V4_PLAN_FEATURES) for (const [k, n] of Object.entries(m.n[f])) inc(this.n[f], k, n)
+    for (const f of ROUTE_A_PLAN_FEATURES) for (const [k, n] of Object.entries(m.n[f])) inc(this.n[f], k, n)
     for (const [k, n] of Object.entries(m.details)) inc(this.details, k, n)
     for (const [k, v] of Object.entries(m.examples)) this.examples[k] ??= v
   }
@@ -414,7 +415,7 @@ function analyzeArm(root: string, arm: string, fixture: boolean) {
   if (!manifest) return unavailable('arm manifest not present')
   const cfg: J = manifest
   need(cfg.arm === arm && Number.isInteger(cfg.rounds) && (fixture ? [1, 2].includes(cfg.rounds) : cfg.rounds === 1) && cfg.population?.neRounds >= 1, 'not the expected Route A configuration')
-  need(arm === arms[0] ? cfg.runConfig == null : cfg.runConfig?.turnSolver?.enabled === false && Array.isArray(cfg.runConfig.planFeatures) && [...cfg.runConfig.planFeatures].sort().join() === [...V4_PLAN_FEATURES].join(), 'capability/solver configuration mismatch')
+  need(arm === arms[0] ? cfg.runConfig == null : cfg.runConfig?.turnSolver?.enabled === false && cfg.runConfig.executionPolicy === undefined && Array.isArray(cfg.runConfig.planFeatures) && [...cfg.runConfig.planFeatures].sort().join() === [...ROUTE_A_PLAN_FEATURES].join(), 'capability/solver configuration mismatch')
   const issues: { artifact: string, reason: string }[] = []
   function attempt<T>(p: string, f: () => T) { try { return f() } catch (e) { issues.push({ artifact: rel(p), reason: reason(e) }); return undefined } }
   const summaryFile = join(dir, 'training-summary.json'), summary = attempt(summaryFile, () => optional(summaryFile))

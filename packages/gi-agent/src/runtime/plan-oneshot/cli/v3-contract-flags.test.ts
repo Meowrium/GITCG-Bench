@@ -19,6 +19,7 @@ import { join } from "node:path"
 import { reserveV3Output } from "../v3-output.js"
 import { describe, expect, it } from "vitest"
 import { parseArgs, parseFinalizedGeneralPlan, prepareCandidate } from "./run-plan-author.js"
+import { buildPlanBatchEvolutionFlags } from "./run-plan-batch.js"
 import { validateBatchRuntimeConfig } from "../batch-runner.js"
 import { V3_AUTHOR_TURNS_DEFAULT } from "../evolution/v3-config.js"
 
@@ -95,5 +96,23 @@ describe("explicit evolution contract", () => {
     expect(validateBatchRuntimeConfig(raw).errors).toEqual([])
     expect(validateBatchRuntimeConfig({ ...raw, evolutionV3: true }).errors).toContainEqual(expect.stringMatching(/excludes/))
     expect(validateBatchRuntimeConfig({ ...raw, opponent: { type: "baseline" }, spendGate: {}, opponentEvolutionV3: true }).errors).toContainEqual(expect.stringMatching(/excludes/))
+  })
+
+  it("maps evolutionV3 and opponentEvolutionV3 independently in run-plan-batch CLI", async () => {
+    expect(buildPlanBatchEvolutionFlags({})).toEqual({})
+    expect(buildPlanBatchEvolutionFlags({ evolutionV3: true, opponentEvolutionV3: false })).toEqual({ evolutionV3: true })
+    expect(buildPlanBatchEvolutionFlags({ evolutionV3: false, opponentEvolutionV3: true })).toEqual({ opponentEvolutionV3: true })
+    expect(buildPlanBatchEvolutionFlags({ evolutionV3: true, opponentEvolutionV3: true })).toEqual({
+      evolutionV3: true,
+      opponentEvolutionV3: true,
+    })
+    const src = await readFile(new URL("./run-plan-batch.ts", import.meta.url), "utf-8")
+    expect(src).not.toContain("config.opponentEvolutionV3 ? { evolutionV3: true }")
+  })
+
+  it("gates --v3-telemetry-prompt behind --evolution-v3 and omits it by default", () => {
+    expect(parseArgs(args)).not.toHaveProperty("v3TelemetryPrompt")
+    expect(() => parseArgs([...args, "--v3-telemetry-prompt"])).toThrow(/--v3-telemetry-prompt requires --evolution-v3/)
+    expect(parseArgs([...args, "--evolution-v3", "--v3-telemetry-prompt"])).toMatchObject({ v3TelemetryPrompt: true })
   })
 })

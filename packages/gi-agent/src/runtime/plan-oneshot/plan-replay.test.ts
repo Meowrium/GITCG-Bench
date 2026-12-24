@@ -160,23 +160,38 @@ function phasePlanForM1(): GamePlanV1 {
 function writeFixture(
   runDir: string,
   side: 0 | 1,
-  points: Array<{ seq: number; state: unknown; blunder?: boolean; rule?: string | null; entryRule?: FixtureEntryRule | null }>,
+  points: Array<{
+    seq: number
+    state: unknown
+    blunder?: boolean
+    rule?: string | null
+    entryRule?: FixtureEntryRule | null
+    flagsSet?: string[]
+    infoFlow?: unknown[]
+    oppCardPlayedDefIds?: number[]
+    method?: "action" | "rerollDice" | "chooseActive" | "switchHands"
+  }>,
   routing?: "general-only" | `single:${string}`,
+  oppCardPlayedExact?: true,
 ): void {
   const { traceName, evalName } = sideFileNames(side)
   const gameDir = join(runDir, "game-0001")
   mkdirSync(gameDir, { recursive: true })
   const entries = points.map((p) => ({
-    seq: p.seq, stateLogIndex: null, round: 3, turn: 1, method: "action",
+    seq: p.seq, stateLogIndex: null, round: 3, turn: 1, method: p.method ?? "action",
     phaseId: null, candidateCount: 5,
     matchedRule: p.entryRule ?? null, fallbackUsed: false,
     chosen: { actionCase: "declareEnd" }, notes: [],
     stateSignature: JSON.stringify(p.state),
+    flagsSet: p.flagsSet,
+    ...(p.infoFlow !== undefined ? { infoFlow: p.infoFlow } : {}),
+    ...(p.oppCardPlayedDefIds !== undefined ? { oppCardPlayedDefIds: p.oppCardPlayedDefIds } : {}),
   }))
   const trace = {
     version: "PlanTraceV1", planId: "bbbbbbbbbbbb", parentPlanId: null, seed: 1,
     deckCodes: ["ABC", "ABC"], side, opponentPolicy: "baseline",
     ...(routing !== undefined ? { routing } : {}),
+    ...(oppCardPlayedExact ? { oppCardPlayedExact } : {}),
     entries,
     summary: { result: "win", rounds: 5, decisionCounts: { total: points.length, ruleMatched: points.length, fallback: 0 }, coverage: 1, perMethod: {}, perRuleHits: {}, perRuleThenMiss: {} },
   }
@@ -230,6 +245,130 @@ describe("loadReplayCorpus", () => {
       const corpus1 = await loadReplayCorpus(runDir, 1)
       expect(corpus1.points).toHaveLength(1)
       expect(corpus1.points[0].traceRule).toBe("global:999")
+    } finally {
+      rmSync(runDir, { recursive: true, force: true })
+    }
+  })
+})
+
+// ── 任务 6：opp.cardPlayedThisGame 的 trace 精确增量（优先）与旧 trace infoFlow 回退 ──
+
+describe("L1-10 × 任务 6：opp.cardPlayedThisGame 的 trace 精确增量优先级", () => {
+  const TARGET = 312027
+  /** 精确计数闸：≥2 / ≥1 / 兜底 */
+  const gatePlan = (): GamePlanV1 => ({
+    ...plan(),
+    rules: [
+      { priority: 5, when: [{ field: `opp.cardPlayedThisGame.${TARGET}`, op: ">=", value: 2 }], then: { action_case: "declareEnd" }, reason: "两张" },
+      { priority: 10, when: [{ field: `opp.cardPlayedThisGame.${TARGET}`, op: ">=", value: 1 }], then: { action_case: "declareEnd" }, reason: "至少一张" },
+      { priority: 30, when: [], then: { action_case: "declareEnd" }, reason: "兜底" },
+    ],
+  })
+
+  it("新 trace：oppCardPlayedDefIds 优先；空数组不回退 infoFlow（被去重的同实体 remove 不复活）", async () => {
+    const runDir = makeRunDir()
+    try {
+      writeFixture(runDir, 0, [
+        { seq: 0, state: state({}), oppCardPlayedDefIds: [TARGET] },
+        {
+          seq: 1,
+          state: state({}),
+          infoFlow: [{ kind: "remove", who: 1, defId: TARGET, area: "support", reason: "target-of-support" }],
+          oppCardPlayedDefIds: [],
+        },
+      ])
+      const corpus = await loadReplayCorpus(runDir, 0)
+      expect(corpus.points[0].oppRevealedCardDefIds).toEqual([TARGET])
+      expect(corpus.points[1].oppRevealedCardDefIds).toBeUndefined()
+      const replay = replayPlan(gatePlan(), corpus, gameData)
+      expect(replay.pointKeys).toEqual(["global:10", "global:10"])
+    } finally {
+      rmSync(runDir, { recursive: true, force: true })
+    }
+  })
+
+  it("新 trace：oppCardPlayedExact: true 且条目省略空数组时，同样不回退 infoFlow", async () => {
+    const runDir = makeRunDir()
+    try {
+      writeFixture(
+        runDir,
+        0,
+        [
+          { seq: 0, state: state({}), oppCardPlayedDefIds: [TARGET] },
+          {
+            seq: 1,
+            state: state({}),
+            infoFlow: [{ kind: "remove", who: 1, defId: TARGET, area: "support", reason: "target-of-support" }],
+          },
+        ],
+        undefined,
+        true,
+      )
+      const corpus = await loadReplayCorpus(runDir, 0)
+      expect(corpus.points[0].oppRevealedCardDefIds).toEqual([TARGET])
+      expect(corpus.points[1].oppRevealedCardDefIds).toBeUndefined()
+      const replay = replayPlan(gatePlan(), corpus, gameData)
+      expect(replay.pointKeys).toEqual(["global:10", "global:10"])
+    } finally {
+      rmSync(runDir, { recursive: true, force: true })
+    }
+  })
+
+  it("旧 trace（无 oppCardPlayedDefIds）回退 infoFlow 派生：move equip / createSupport 也计入", async () => {
+    const runDir = makeRunDir()
+    try {
+      writeFixture(runDir, 0, [
+        {
+          seq: 0,
+          state: state({}),
+          infoFlow: [
+            { kind: "move", who: 1, defId: TARGET, area: "hand", reason: "equip", toArea: "character", toWho: 1 },
+          ],
+        },
+      ])
+      const corpus = await loadReplayCorpus(runDir, 0)
+      expect(corpus.points[0].oppRevealedCardDefIds).toEqual([TARGET])
+      const replay = replayPlan(gatePlan(), corpus, gameData)
+      expect(replay.pointKeys).toEqual(["global:10"])
+    } finally {
+      rmSync(runDir, { recursive: true, force: true })
+    }
+  })
+
+  it("旧 trace：非 action 条目（rerollDice）上 infoFlow 的可见揭示同样顺延并入下一条 action 点", async () => {
+    const runDir = makeRunDir()
+    try {
+      writeFixture(runDir, 0, [
+        {
+          seq: 0,
+          state: state({}),
+          method: "rerollDice",
+          infoFlow: [{ kind: "remove", who: 1, defId: TARGET, area: "hand", reason: "played" }],
+        },
+        { seq: 1, state: state({}) },
+      ])
+      const corpus = await loadReplayCorpus(runDir, 0)
+      expect(corpus.points).toHaveLength(1)
+      expect(corpus.points[0].oppRevealedCardDefIds).toEqual([TARGET])
+      const replay = replayPlan(gatePlan(), corpus, gameData)
+      expect(replay.pointKeys).toEqual(["global:10"])
+    } finally {
+      rmSync(runDir, { recursive: true, force: true })
+    }
+  })
+
+  it("非 action 条目（rerollDice 等）上的精确增量顺延并入下一条 action 点", async () => {
+    const runDir = makeRunDir()
+    try {
+      writeFixture(runDir, 0, [
+        { seq: 0, state: state({}), method: "rerollDice", oppCardPlayedDefIds: [TARGET] },
+        { seq: 1, state: state({}), oppCardPlayedDefIds: [] },
+      ])
+      const corpus = await loadReplayCorpus(runDir, 0)
+      expect(corpus.points).toHaveLength(1)
+      expect(corpus.points[0].oppRevealedCardDefIds).toEqual([TARGET])
+      const replay = replayPlan(gatePlan(), corpus, gameData)
+      expect(replay.pointKeys).toEqual(["global:10"])
     } finally {
       rmSync(runDir, { recursive: true, force: true })
     }
@@ -744,11 +883,59 @@ describe("replay × GamePlanV2：意图状态机与执行期同源", () => {
     expect(views.map((v) => v[0].transition)).toEqual(["entry", "edge", "entry"])
   })
 
+  it("Tier 0 在执行期与静态回放的首条归因键一致，并保留 survive_lethal 状态", async () => {
+    const reflexPlan: GamePlanV2 = {
+      ...v2plan([{
+        id: "survive_lethal",
+        entry_priority: 100,
+        entry_when: [],
+        rules: [{ priority: 10, when: [], then: { action_case: "declareEnd" }, reason: "local" }],
+      }]),
+      reflexRules: [{ priority: 1, when: [], then: { action_case: "useSkill", kills: true }, reason: "Tier 0 kill" }],
+    }
+    const view = state({})
+    const io = new PlanPlayerIO({
+      side: 0,
+      plan: reflexPlan,
+      gameData,
+      trace: { planId: reflexPlan.planId, parentPlanId: null, side: 0, opponentPolicy: "test" },
+    })
+    io.notify({ state: view } as never)
+    const kill = {
+      action: { $case: "useSkill", value: { skillDefinitionId: 16051, targetIds: [] } },
+      preview: [{ mutation: { $case: "damage", value: { targetId: -4, value: 10, causeDefeated: true } } }],
+      requiredCost: [], autoSelectedDice: [], validity: ActionValidity.VALID, isFast: false,
+    }
+    const end = {
+      action: { $case: "declareEnd", value: {} },
+      preview: [], requiredCost: [], autoSelectedDice: [], validity: ActionValidity.VALID, isFast: false,
+    }
+    const response = await io.rpc(createRpcRequest("action", { action: [kill, end] as never }))
+    expect(response.response?.$case === "action" && response.response.value.chosenActionIndex).toBe(0)
+    expect(io.getTraceFile().entries[0].intent).toMatchObject({ id: "survive_lethal" })
+    expect(Object.keys(io.getTraceFile().summary.perRuleHits)).toEqual(["reflex:1"])
+    const c: ReplayCorpus = {
+      side: 0,
+      gameCount: 1,
+      hasEval: false,
+      points: [{ game: "game-0001", seq: 0, round: 3, turn: 1, state: view as never }],
+    }
+    expect(replayChainPointKeys({ general: reflexPlan }, c, gameData)).toEqual(["reflex:1"])
+    expect(replayChainIntentViews({ general: reflexPlan }, c, gameData)[0][0].id).toBe("survive_lethal")
+  })
+
   it("V1 树（无 intents）的键面不含 intent 前缀（旧行为逐字节不变）", () => {
     const c = corpus("game-0001", 2)
     const keys = replayChainPointKeys({ general: plan() }, c, gameData)
     expect(keys.every((k) => k === null || !k.startsWith("intent:"))).toBe(true)
     expect(replayChainIntentViews({ general: plan() }, c, gameData)).toEqual([[], []])
+  })
+
+  it("空 reflexRules 与省略字段的静态回放逐键相同", () => {
+    const c = corpus("game-0001", 2)
+    const omitted = v2plan(mesh())
+    const empty = { ...omitted, reflexRules: [] }
+    expect(replayChainPointKeys({ general: empty }, c, gameData)).toEqual(replayChainPointKeys({ general: omitted }, c, gameData))
   })
 })
 
@@ -1689,5 +1876,151 @@ describe("WP1 evolutionV3：回放侧接线（ReplayChainInput / PortfolioReplay
       singles: [{ label: "indep", plan: indep, mode: "independent" }],
     } as never, { label: "g1", corpus, singleLabel: "indep", evolutionV3: true })
     expect(chainInput.single?.mode).toBe("independent")
+  })
+
+  it("uses trace writes after the decision, including explicit empty writes and round resets", async () => {
+    const runDir = makeRunDir()
+    try {
+      writeFixture(runDir, 0, [
+        { seq: 1, state: state({}), flagsSet: [] },
+        { seq: 2, state: state({}), flagsSet: ["game:axis_b", "turn:ramp"] },
+        { seq: 3, state: state({}), flagsSet: [] },
+        { seq: 4, state: state({}) },
+      ])
+      const corpus = await loadReplayCorpus(runDir, 0)
+      corpus.points[3] = { ...corpus.points[3], round: 4 }
+      const plan = {
+        ...intentPlan("fl0000000002", false),
+        rules: ["plan.flag.spurious", "plan.turnFlag.ramp", "plan.flag.axis_b", null].map((field, i) => ({
+          priority: i + 1, when: field ? [{ field, op: "==", value: true }] : [],
+          then: { action_case: "declareEnd" }, reason: "flag probe", sets: ["spurious"],
+        })),
+      } as never
+      expect(replayChainPointKeys({ general: plan }, corpus, gameData))
+        .toEqual(["global:4", "global:4", "global:2", "global:3"])
+    } finally {
+      rmSync(runDir, { recursive: true, force: true })
+    }
+  })
+
+  it("tracks stateful plan.flag.* (sets) across rounds and plan.turnFlag.* (setsTurn) within a round", () => {
+    const plan = {
+      ...intentPlan("fl0000000001", false),
+      rules: [
+        {
+          priority: 10,
+          when: [{ field: "plan.flag.setup_done", op: "==", value: true }],
+          then: { action_case: "declareEnd" },
+          reason: "uses persistent game flag",
+        },
+        {
+          priority: 20,
+          when: [{ field: "plan.turnFlag.used_ramp", op: "==", value: true }],
+          then: { action_case: "declareEnd" },
+          reason: "uses round-scoped turn flag",
+        },
+        {
+          priority: 50,
+          when: [],
+          then: { action_case: "elementalTuning" },
+          sets: ["setup_done"],
+          setsTurn: ["used_ramp"],
+          reason: "sets both flags",
+        },
+      ],
+    } as never
+    const corpus: ReplayCorpus = {
+      side: 0,
+      gameCount: 2,
+      points: [
+        { game: "g1", seq: 1, round: 1, turn: 1, state: state({}) as never },
+        { game: "g1", seq: 2, round: 1, turn: 2, state: state({}) as never },
+        { game: "g1", seq: 3, round: 2, turn: 1, state: state({}) as never },
+        { game: "g2", seq: 1, round: 1, turn: 1, state: state({}) as never },
+      ],
+      hasEval: false,
+    }
+    const keys = replayChainPointKeys({ general: plan, layered: false }, corpus, gameData)
+    // g1 r1t1: sets both -> global:50
+    // g1 r1t2: setup_done is true -> global:10 (higher precedence than global:20/50)
+    // g1 r2t1: setup_done persists across round -> global:10
+    // g2 r1t1: new game resets flags -> global:50
+    expect(keys).toEqual(["global:50", "global:10", "global:10", "global:50"])
+
+    const turnOnlyPlan = {
+      ...intentPlan("tf0000000001", false),
+      rules: [
+        {
+          priority: 20,
+          when: [{ field: "plan.turnFlag.used_ramp", op: "==", value: true }],
+          then: { action_case: "declareEnd" },
+          reason: "fires only in same round",
+        },
+        {
+          priority: 50,
+          when: [],
+          then: { action_case: "elementalTuning" },
+          setsTurn: ["used_ramp"],
+          reason: "sets turn flag only",
+        },
+      ],
+    } as never
+    const turnKeys = replayChainPointKeys({ general: turnOnlyPlan, layered: false }, corpus, gameData)
+    // g1 r1t1: sets used_ramp -> global:50
+    // g1 r1t2: used_ramp true in same round -> global:20
+    // g1 r2t1: round advanced, used_ramp cleared -> global:50
+    // g2 r1t1: new game -> global:50
+    expect(turnKeys).toEqual(["global:50", "global:20", "global:50", "global:50"])
+  })
+})
+
+// ── 方向五：静态回放缺候选时 cand.exists.* 保持 undefined（not-evaluable）──
+import { candExistsFieldRuleKeysOfPlan } from "./plan-replay.js"
+
+describe("cand.exists.* 静态回放：缺候选不可评估，不计入负样本", () => {
+  const candPlan = (): GamePlanV1 => ({
+    ...plan(),
+    rules: [
+      { priority: 5, when: [{ field: "cand.exists.skill.11031.killsActive", op: "==", value: true }], then: { action_case: "useSkill", skill_def_id: 11031 }, reason: "斩杀" },
+      { priority: 10, when: [{ field: "cand.exists.anyKills", op: "==", value: false }], then: { action_case: "declareEnd" }, reason: "无斩杀则结束" },
+      { priority: 30, when: [], then: { action_case: "declareEnd" }, reason: "兜底" },
+    ],
+  })
+
+  it("静态回放无 publicCandidates：引用 cand.exists.* 的规则恒不匹配，落 fallback 而非假阴性命中", () => {
+    const p = candPlan()
+    const corpus: ReplayCorpus = {
+      side: 0, gameCount: 1,
+      points: [{ game: "g1", seq: 1, round: 3, turn: 1, state: state({}) as never }],
+      hasEval: false,
+    }
+    const r = replayPlan(p, corpus, gameData)
+    // priority 5 / 10 都因候选缺失（undefined）不成立；只有兜底规则命中
+    expect(r.pointKeys).toEqual(["global:30"])
+    expect(r.perRule["global:5"]).toBeUndefined()
+    expect(r.perRule["global:10"]).toBeUndefined()
+  })
+
+  it("candExistsFieldsNotEvaluable 列出受影响规则键（带层前缀由外补；此处单树）", () => {
+    const p = candPlan()
+    const corpus: ReplayCorpus = {
+      side: 0, gameCount: 1,
+      points: [{ game: "g1", seq: 1, round: 3, turn: 1, state: state({}) as never }],
+      hasEval: false,
+    }
+    const r = replayPlan(p, corpus, gameData)
+    expect(r.candExistsFieldsNotEvaluable).toEqual(["global:5", "global:10"])
+    expect(candExistsFieldRuleKeysOfPlan(p)).toEqual(["global:5", "global:10"])
+  })
+
+  it("无 cand.exists.* 引用 ⇒ 不落 candExistsFieldsNotEvaluable 键（旧产物形状不变）", () => {
+    const corpus: ReplayCorpus = {
+      side: 0, gameCount: 1,
+      points: [{ game: "g1", seq: 1, round: 3, turn: 1, state: state({}) as never }],
+      hasEval: false,
+    }
+    const r = replayPlan(plan(), corpus, gameData)
+    expect(r.candExistsFieldsNotEvaluable).toBeUndefined()
+    expect(candExistsFieldRuleKeysOfPlan(plan())).toEqual([])
   })
 })

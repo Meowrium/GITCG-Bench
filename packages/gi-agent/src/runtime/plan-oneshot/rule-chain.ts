@@ -65,13 +65,15 @@
 import type { DecisionRuleV1, GamePlanPhaseV1, GamePlanV1, OpeningChooseActiveRuleV1 } from "./game-plan-v1.js"
 import type { ScriptPolicyV2 } from "./game-plan-v2.js"
 import type { ScriptStepRef } from "./intent-machine.js"
-import type { RuleLayer } from "./rule-key.js"
+import type { RuleKeyScope, RuleLayer } from "./rule-key.js"
 
 /**
- * 链构造的计划结构视图：GamePlanV1 与 GamePlanV2 都适配（V2 只是多一个
- * `intents` 键，链构造只读 rules/phases，故不需要知道版本）。
+ * 链构造的计划结构视图：GamePlanV1 与 GamePlanV2 都适配。
+ * `reflexRules` 是 V2 专有键；V1 即使误带该字段也不会进入执行链。
  */
 export interface ChainPlanView {
+  version?: string
+  reflexRules?: DecisionRuleV1[]
   rules?: DecisionRuleV1[]
   phases?: GamePlanPhaseV1[]
   opening?: GamePlanV1["opening"]
@@ -79,7 +81,7 @@ export interface ChainPlanView {
 
 /** 链内规则（在 DecisionRuleV1 之上标注 scope/所属层） */
 export interface ChainScopedRule extends DecisionRuleV1 {
-  scope: "phase" | "global" | "script"
+  scope: RuleKeyScope
   /** scope === "phase" 时所属层的命中阶段 id */
   phaseId?: string
   /** 层标注；缺省 = 旧单树（键无前缀） */
@@ -276,6 +278,13 @@ export function combinedChain(specs: readonly ChainLayerSpec[], opts?: ChainBuil
       scriptStep: index,
       ...(step.on_step_miss !== undefined ? { onStepMiss: step.on_step_miss } : {}),
     }))
+    const reflex = (spec.plan.version === "GamePlanV2" ? spec.plan.reflexRules ?? [] : [])
+      .map((r, order) => ({
+        rule: { ...r, scope: "reflex" as const, ...tag },
+        order,
+      }))
+      .sort((a, b) => a.rule.priority - b.rule.priority || a.order - b.order)
+      .map(({ rule }) => ({ rule, layerIndex }))
     const localRules: ChainScopedRule[] = (spec.localRules ?? [])
       .map((r, order) => ({
         rule: {
@@ -304,7 +313,7 @@ export function combinedChain(specs: readonly ChainLayerSpec[], opts?: ChainBuil
       .sort((a, b) => a.rule.priority - b.rule.priority || a.order - b.order)
       .map(({ rule }) => ({ rule, layerIndex }))
     const head = withIntentOwner([...scriptRules, ...localRules].map((rule) => ({ rule, layerIndex })), spec)
-    return { spec, head, floor: withIntentOwner(floor, spec) }
+    return { spec, reflex, head, floor: withIntentOwner(floor, spec) }
   })
 
   const singleIdx = layerBlocks.findIndex((b) => b.spec.layer === "single")
@@ -315,7 +324,9 @@ export function combinedChain(specs: readonly ChainLayerSpec[], opts?: ChainBuil
     && layerBlocks[singleIdx].floor.some(({ rule }) => rule.insertBefore !== undefined)
 
   if (!hasAnchoredSingle) {
-    const out: ChainOrderedRule[] = []
+    // Tier 0 是跨层全局反射层：两层各自保持 [single, general] 层序，
+    // 但任何一层的 Tier 1/2 都不得抢在另一层的反射规则之前。
+    const out: ChainOrderedRule[] = layerBlocks.flatMap((block) => block.reflex)
     if (antiPreempt) {
       // V3：Single 无锚点规则排在 General head（活跃意图序列）之后、General floor 之前
       for (const [i, block] of layerBlocks.entries()) {
@@ -386,6 +397,7 @@ export function combinedChain(specs: readonly ChainLayerSpec[], opts?: ChainBuil
   generalBlock.floor = splicedGeneralFloor
 
   const out: ChainOrderedRule[] = []
+  out.push(...layerBlocks.flatMap((block) => block.reflex))
   if (antiPreempt) {
     // V3：Single 无锚点规则改排到 General head 之后（显式 intent 锚点仍留在 General head 内）
     for (const [i, block] of layerBlocks.entries()) {

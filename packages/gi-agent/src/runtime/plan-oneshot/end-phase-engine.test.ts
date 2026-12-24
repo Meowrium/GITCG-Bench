@@ -31,6 +31,7 @@ import getData from "@gi-tcg/data"
 import {
   cachedEndPhaseSnapshot,
   clearEndPhaseSnapshotCache,
+  EndPhaseEngineTimeoutError,
   planNeedsEndPhase,
   projectEndPhaseOnEngine,
   type PublicCloneOpener,
@@ -242,6 +243,50 @@ describe("cachedEndPhaseSnapshot：公开键缓存", () => {
     await cachedEndPhaseSnapshot(EMPTY_VIEW, 0, data, { openClone: opener })
     await cachedEndPhaseSnapshot(EMPTY_VIEW, 1, data, { openClone: opener })
     expect(opens).toBe(2)
+  })
+
+  it("timeout 不留缓存：下一次调用重新计算并命中正常投影", async () => {
+    clearEndPhaseSnapshotCache()
+    let opens = 0
+    const opener: PublicCloneOpener = () => {
+      opens++
+      if (opens === 1) return new Promise<PublicCloneResult>(() => {})
+      return {
+        ok: true,
+        clone: { state: actionPhaseState({ myCharacters: [1309, 1315, 1205], dice: 8 }) },
+        certification: { full: true },
+      }
+    }
+    const first = await cachedEndPhaseSnapshot(
+      EMPTY_VIEW,
+      0,
+      data,
+      { openClone: opener, timeoutMs: 1 },
+      CURRENT_VERSION,
+    )
+    expect(first).toEqual({ status: "unknown", reason: "timeout" })
+    const second = await cachedEndPhaseSnapshot(
+      EMPTY_VIEW,
+      0,
+      data,
+      { openClone: opener, timeoutMs: 30_000 },
+      CURRENT_VERSION,
+    )
+    expect(opens).toBe(2)
+    expect(second.status).toBe("projected")
+  }, 30_000)
+
+  it("failOnTimeout: true ⇒ 抛出显式超时错误，不伪装成确定性 unknown", async () => {
+    const pending = projectEndPhaseOnEngine(
+      { view: EMPTY_VIEW, side: 0, data },
+      {
+        openClone: () => new Promise<PublicCloneResult>(() => {}),
+        timeoutMs: 1,
+        failOnTimeout: true,
+      },
+    )
+    await expect(pending).rejects.toBeInstanceOf(EndPhaseEngineTimeoutError)
+    await expect(pending).rejects.toThrow("End-phase engine projection timed out after 1 ms")
   })
 })
 

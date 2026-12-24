@@ -20,7 +20,8 @@
  */
 
 import type { GameData } from "@gi-tcg/core"
-import { DiceType, type Notification, type ReadonlyDiceRequirement } from "@gi-tcg/typings"
+import { ActionValidity, DiceType, type Notification, type ReadonlyDiceRequirement } from "@gi-tcg/typings"
+import type { RpcAction } from "./action-match.js"
 import type { PlanConditionOp, SimpleWhenConditionV1, WhenConditionV1 } from "./game-plan-v1.js"
 import { isAnyOfWhenCondition } from "./game-plan-v1.js"
 import { resolveThreatField, shieldTotal, MAX_THREAT_ACTIONS } from "./threat.js"
@@ -176,6 +177,20 @@ export interface PlanFieldContext {
    * 说不可判"的场面被静态上界悄悄覆盖，破坏归因。缺省 ⇒ 走静态臂（`endPhaseFacts`）。
    */
   endPhaseSnapshot?: EndPhaseEngineSnapshot
+  /**
+   * 当前决策点引擎给出的**合法候选**（仅 `validity === ActionValidity.VALID`），
+   * 位于 `handPolicy` / 预算闸过滤之前、且与意图私有手牌限制无关。`cand.exists.*`
+   * 只消费这份公开候选面，避免入口被自身过滤结果反向决定。
+   *
+   * 缺省（旧日志、静态回放、opening 钩子、无候选路径）⇒ `cand.exists.*` 一律
+   * `undefined`（不可评估，条件恒假但**不得**读成 false 负样本）。
+   */
+  publicCandidates?: readonly RpcAction[]
+  /**
+   * 方向五：`cand.exists.*` 的决策点内读数累计器（仅 PlanPlayerIO 注入；旧路径缺省）。
+   * 由 `resolveCandExistsField` 就地累加，供 trace/漏斗分析读取；不改任何求值语义。
+   */
+  candPredicateReads?: CandPredicateReads
 
   // ── 序列设施字段的求值状态（F1/F2；全部可选，缺省 = 未设置/false/"none"）──
   /**
@@ -223,9 +238,10 @@ export interface PlanFieldContext {
   tuningsThisGame?: number
   /**
    * F6 整局计数：本局对手**可见**打出/弃置的卡 defId → 次数（逐副本）。
-   * 来源 = 引擎 mutation 流的 `removeEntity` 可见性白名单（口径唯一来源 =
-   * trace.ts 的 {@link isOppRevealedPlay}：who = 对手、defId > 0、reason ∈ 打出/可见弃置；
-   * 调和 / 溢出被引擎把 defId 置 0 ⇒ 不计）。缺省 = 空表 ⇒ `opp.cardPlayedThisGame.<defId>` 恒 0。
+   * 来源 = 引擎 mutation 流的公开揭示（口径唯一来源 = trace.ts 的
+   * {@link isOppRevealedPlay}）：`removeEntity` 的事件牌打出 / 可见弃置，以及
+   * `moveEntity` 从手牌公开打出装备 / 支援；共同前提 who = 对手、defId > 0。
+   * 调和 / 溢出等隐藏来源被引擎把 defId 置 0 ⇒ 不计。缺省 = 空表 ⇒ 该字段恒 0。
    */
   oppCardPlayedThisGame?: ReadonlyMap<number, number>
   /**
@@ -235,6 +251,14 @@ export interface PlanFieldContext {
    * 快照）均返回 `undefined`，不再静默补成 `"none"` / `false` / `0` / 静态先验。
    */
   readonly strictMissingRuntimeFields?: boolean
+}
+
+/** `cand.exists.*` 逐字段评估读数（分母 = 被求值的原子条件次数） */
+export interface CandPredicateReads {
+  evaluated: number
+  truthy: number
+  notEvaluable: number
+  byField: Record<string, { evaluated: number; truthy: number; notEvaluable: number }>
 }
 
 /** DeckConfig.cards（每张携带卡一个条目）→ defId 携带张数表 */
@@ -294,11 +318,13 @@ const NIGHTSOUL_VAR_NAME = "nightsoul"
 const ENTITY_VAR_NAME_SRC = "[A-Za-z_][A-Za-z0-9_]{0,63}"
 
 /**
- * 实体变量比较字段（P0-3）：`(self|opponent).(summons|supports).<defId>.var.<name>`。
+ * 实体变量比较字段（P0-3）：召唤物 / 支援、角色附着与战斗状态的 `.var.<name>`。
  * 模块级编译（无 `g` 旗标 ⇒ 无 lastIndex 状态，白名单 `test` 与求值 `exec` 共用同一实例）：
  * 求值在每次决策的每条 when 上跑，不能每次 new RegExp。
  */
 const ENTITY_VAR_FIELD_RE = new RegExp(`^(self|opponent)\\.(summons|supports)\\.(\\d+)\\.var\\.(${ENTITY_VAR_NAME_SRC})$`)
+const STATUS_VAR_FIELD_RE = new RegExp(`^(self|opponent)\\.(active|characters\\.(\\d+))\\.status\\.(\\d+)\\.var\\.(${ENTITY_VAR_NAME_SRC})$`)
+const COMBAT_STATUS_VAR_FIELD_RE = new RegExp(`^(self|opponent)\\.combatStatus\\.(\\d+)\\.var\\.(${ENTITY_VAR_NAME_SRC})$`)
 
 const STATIC_FIELDS = new Set([
   "round", "turn", "phase", "actionsTakenThisTurn",
@@ -338,6 +364,25 @@ const STATIC_FIELDS = new Set([
   "endPhase.ifBothEndNow.opponent.active.projectedHpIsExact",
 ])
 
+/**
+ * `cand.exists.*` 的封闭 7 形态白名单（与 validate.ts 的槽位校核逐形态对应）。
+ * 顺序/词表即契约：任何未列出的形态都走 `unknown field` 拒收。
+ */
+export const CAND_EXISTS_PATTERNS: readonly RegExp[] = Object.freeze([
+  /^cand\.exists\.skill\.\d+$/,
+  /^cand\.exists\.skill\.\d+\.kills$/,
+  /^cand\.exists\.skill\.\d+\.killsActive$/,
+  /^cand\.exists\.card\.\d+$/,
+  /^cand\.exists\.switch\.\d+$/,
+  /^cand\.exists\.anyKills$/,
+  /^cand\.exists\.anyKillsActive$/,
+])
+
+/** 该字段是否属于 `cand.exists.*` 只读候选谓词族 */
+export function isCandExistsField(field: string): boolean {
+  return CAND_EXISTS_PATTERNS.some((pattern) => pattern.test(field))
+}
+
 const FIELD_PATTERNS: readonly RegExp[] = [
   // maxHealth（2026-09-19 P0-3 小字段补齐）：角色 HP 上限，用于"按上限比例判断危险"的闸
   /^(self|opponent)\.active\.(hp|energy|maxEnergy|maxHealth|aura|defId|element|alive|satied)$/,
@@ -346,6 +391,7 @@ const FIELD_PATTERNS: readonly RegExp[] = [
   // 唯一合法的"加法"形态：元素+万能总数（万能骰可抵元素费的精确支付能力）
   /^dice\.(cryo|hydro|pyro|electro|anemo|geo|dendro)\+omni$/,
   /^hand\.hasCard\.\d+$/,
+  /^hand\.countCard\.\d+$/,
   /^hand\.countWithTag\.[a-z_]+$/,
   // 对手手牌估牌概率（明牌先验，dice-prior.ts 超几何；注入对手牌表时可用）
   /^opp\.hand\.hasCardP\.\d+$/,
@@ -378,6 +424,10 @@ const FIELD_PATTERNS: readonly RegExp[] = [
   /^(self|opponent)\.characters\.withAura\.(cryo|hydro|pyro|electro|anemo|geo|dendro)\.count$/,
   // 条件结束预览的支援触发判定（投影内核见 end-phase-projection.ts）
   /^endPhase\.ifBothEndNow\.self\.supports\.\d+\.willTrigger$/,
+  // ── 方向五（2026-12-23）：只读候选存在性谓词 `cand.exists.*` ──────────────
+  // 封闭 7 形态；只消费引擎给出的合法候选（RPC action 动作体）与官方单步 preview。
+  // 缺少 publicCandidates（静态回放 / 旧日志 / opening）时求值为 undefined（不可评估）。
+  ...CAND_EXISTS_PATTERNS,
 ]
 
 /**
@@ -444,6 +494,10 @@ const SEQUENCE_FIELD_PATTERNS: readonly RegExp[] = [
   // 多变量实体的非暴露变量读不到（不存在/不匹配 ⇒ undefined ⇒ 条件不成立）。
   // 正则与求值共用同一编译实例（ENTITY_VAR_FIELD_RE，无 g 旗标 ⇒ 无 lastIndex 状态）。
   ENTITY_VAR_FIELD_RE,
+  // 角色附着 / 战斗状态的可见变量，与 summons/supports 的 .var 同口径：
+  // 同 defId 多层附着取实体列表里的第一个匹配项；实体或变量不存在 ⇒ undefined。
+  STATUS_VAR_FIELD_RE,
+  COMBAT_STATUS_VAR_FIELD_RE,
   // F3 夜魂快捷域（P0-3）：角色 entity[] 里 variableName === "nightsoul" 的实体值；
   // 不在场 = 0（夜魂加持离场即夜魂值为 0，语义安全，不是"未知"）。
   /^(self|opponent)\.(active|characters\.\d+)\.nightsoul$/,
@@ -517,6 +571,7 @@ export function resolvePlanField(
     if (ctx.strictMissingRuntimeFields === true && !Number.isFinite(ctx.actionsTakenThisTurn)) return undefined
     return ctx.actionsTakenThisTurn
   }
+  if (field.startsWith("cand.exists.")) return resolveCandExistsField(field, ctx, opponent)
 
   if (field === "self.aliveCount") return self.character.filter((c) => !c.defeated).length
   if (field === "opponent.aliveCount") return opponent.character.filter((c) => !c.defeated).length
@@ -652,6 +707,11 @@ export function resolvePlanField(
     const defId = Number(m[1])
     return self.handCard.some((c) => c.definitionId === defId)
   }
+  m = /^hand\.countCard\.(\d+)$/.exec(field)
+  if (m) {
+    const defId = Number(m[1])
+    return self.handCard.filter((c) => c.definitionId === defId).length
+  }
   m = /^hand\.countWithTag\.([a-z_]+)$/.exec(field)
   if (m) {
     const tag = m[1]
@@ -755,6 +815,117 @@ export function resolvePlanField(
   return undefined
 }
 
+/**
+ * `cand.exists.*` 只读候选存在性谓词（方向五首个公开谓词）。
+ *
+ * 唯一数据面 = `ctx.publicCandidates`（引擎在本次行动请求给出的 VALID 候选，
+ * 位于 `handPolicy` / 预算闸之前）与官方单步 `preview`。**缺候选即不可评估**：
+ * `publicCandidates === undefined` 时一律返回 `undefined`，绝不返回 `false`。
+ */
+function resolveCandExistsField(
+  field: string,
+  ctx: PlanFieldContext,
+  opponent: PbViewPlayer,
+): boolean | undefined {
+  if (!isCandExistsField(field)) return undefined
+  // 缺候选（旧日志 / 静态回放 / opening 钩子）⇒ 不可评估，绝不返回 false。
+  if (ctx.publicCandidates === undefined) {
+    noteCandRead(ctx, field, "notEvaluable")
+    return undefined
+  }
+  const result = evaluateCandExists(field, ctx, opponent)
+  noteCandRead(ctx, field, result === undefined ? "notEvaluable" : result ? "truthy" : "falsy")
+  return result
+}
+
+function noteCandRead(
+  ctx: PlanFieldContext,
+  field: string,
+  kind: "evaluated" | "truthy" | "falsy" | "notEvaluable",
+): void {
+  const reads = ctx.candPredicateReads
+  if (reads === undefined) return
+  if (kind === "evaluated") return
+  reads.evaluated += 1
+  if (kind === "truthy") reads.truthy += 1
+  if (kind === "notEvaluable") reads.notEvaluable += 1
+  const entry = (reads.byField[field] ??= { evaluated: 0, truthy: 0, notEvaluable: 0 })
+  entry.evaluated += 1
+  if (kind === "truthy") entry.truthy += 1
+  if (kind === "notEvaluable") entry.notEvaluable += 1
+}
+
+function evaluateCandExists(
+  field: string,
+  ctx: PlanFieldContext,
+  opponent: PbViewPlayer,
+): boolean | undefined {
+  if (field === "cand.exists.anyKills") {
+    return validPublicCandidatesOf(ctx).some((action) => previewDefeatsEnemy(action, opponent, false))
+  }
+  if (field === "cand.exists.anyKillsActive") {
+    return validPublicCandidatesOf(ctx).some((action) => previewDefeatsEnemy(action, opponent, true))
+  }
+  let m = /^cand\.exists\.skill\.(\d+)(?:\.(kills|killsActive))?$/.exec(field)
+  if (m) {
+    const skillDefId = Number(m[1])
+    const mode = m[2]
+    return validPublicCandidatesOf(ctx).some((action) => {
+      const inner = action.action
+      if (!inner || inner.$case !== "useSkill" || inner.value.skillDefinitionId !== skillDefId) return false
+      if (mode === undefined) return true
+      return previewDefeatsEnemy(action, opponent, mode === "killsActive")
+    })
+  }
+  m = /^cand\.exists\.card\.(\d+)$/.exec(field)
+  if (m) {
+    const cardDefId = Number(m[1])
+    return validPublicCandidatesOf(ctx).some((action) => {
+      const inner = action.action
+      return !!inner && inner.$case === "playCard" && inner.value.cardDefinitionId === cardDefId
+    })
+  }
+  m = /^cand\.exists\.switch\.(\d+)$/.exec(field)
+  if (m) {
+    const charDefId = Number(m[1])
+    return validPublicCandidatesOf(ctx).some((action) => {
+      const inner = action.action
+      return !!inner && inner.$case === "switchActive" && inner.value.characterDefinitionId === charDefId
+    })
+  }
+  return undefined
+}
+
+/**
+ * `cand.exists.*` 的候选面（仅引擎 VALID 动作；保持原序）。
+ * 缺候选（`publicCandidates === undefined`）⇒ 返回 `null`（调用方落 undefined）。
+ */
+function validPublicCandidatesOf(ctx: PlanFieldContext): readonly RpcAction[] {
+  const candidates = ctx.publicCandidates
+  if (candidates === undefined) return EMPTY_RPC_ACTIONS
+  return candidates.filter((action) => action.validity === ActionValidity.VALID)
+}
+
+const EMPTY_RPC_ACTIONS: readonly RpcAction[] = Object.freeze([])
+
+/**
+ * 单步 `preview` 是否击倒敌方角色（同一动作实例的同一伤害条目）。
+ * `activeOnly` = 只认敌方当前出战角色（实体 id = `activeCharacterId`），
+ * 避免把后台角色击倒归给前台。
+ */
+function previewDefeatsEnemy(action: RpcAction, opponent: PbViewPlayer, activeOnly: boolean): boolean {
+  const opponentIds = new Set((opponent.character ?? []).map((c) => c.id))
+  for (const p of action.preview ?? []) {
+    if (p.mutation?.$case !== "damage") continue
+    const d = p.mutation.value
+    if (d.causeDefeated !== true) continue
+    if (!opponentIds.has(d.targetId)) continue
+    if (activeOnly && d.targetId !== opponent.activeCharacterId) continue
+    return true
+  }
+  return false
+}
+
 // ── 序列设施字段求值（F1/F2/F3） ────────────────────────────────────────
 //
 // 口径：
@@ -788,12 +959,13 @@ export function resolvePlanField(
 // - `characters.<defId>.shield` 只计**该角色自身**实体上的 shield 变量（后台口径）；
 //   出战位的合计（角色实体 + 己方 combatStatus shield，与 threat.ts 的 lethal 同源）
 //   用 `active.shield`。
-// - F3 实体变量比较（P0-3，`(self|opponent).(summons|supports).<defId>.var.<name>`）：
-//   读该侧 summon/support 区中 defId 实体的 `variableName`/`variableValue`。**引擎每实体
+// - F3 实体变量比较（召唤物 / 支援 / 角色附着 / 战斗状态的 `.var.<name>`）：
+//   读对应实体区中 defId 实体的 `variableName`/`variableValue`。**引擎每实体
 //   只暴露一个可见变量**（定义里最后声明的 visible 变量，io.ts:524-527；
 //   `usagePerRound*` 一类是 visible:false 的内部变量，不进此通道）。口径：
 //   **名字不匹配或实体不存在 ⇒ undefined**（= "没有这个值" ⇒ 条件不成立），
 //   与 hasStatus/shield 的 false/0 口径刻意不同——变量比较没有"缺失即 0"的自然解释。
+//   同一区域有多层同 defId 附着时，所有区域统一取实体列表中的第一个匹配项。
 // - F3 夜魂快捷域（P0-3，`(self|opponent).(active|characters.<defId>).nightsoul`）：
 //   夜魂加持 = 角色 entity[] 里 `variableName === "nightsoul"` 的 status 实体；
 //   无该实体 ⇒ **0**（不在场 = 夜魂值为 0，与 hasStatus 的 false 同族）。
@@ -1210,6 +1382,25 @@ function resolveSequenceField(
     if (!entity || entity.variableName !== m[4]) return undefined
     return entity.variableValue
   }
+  m = STATUS_VAR_FIELD_RE.exec(field)
+  if (m) {
+    const player = m[1] === "self" ? self : opponent
+    const character = m[2] === "active"
+      ? activeCharacterOf(player)
+      : characterByDefIdOf(player, Number(m[3]))
+    const defId = Number(m[4])
+    const entity = (character?.entity ?? []).find((e) => e.definitionId === defId)
+    if (!entity || entity.variableName !== m[5]) return undefined
+    return entity.variableValue
+  }
+  m = COMBAT_STATUS_VAR_FIELD_RE.exec(field)
+  if (m) {
+    const player = m[1] === "self" ? self : opponent
+    const defId = Number(m[2])
+    const entity = (player.combatStatus ?? []).find((e) => e.definitionId === defId)
+    if (!entity || entity.variableName !== m[3]) return undefined
+    return entity.variableValue
+  }
   // F3 夜魂快捷域（P0-3）：角色 entity[] 中 variableName === "nightsoul" 的实体值；不在场 = 0
   m = /^(self|opponent)\.(active|characters\.(\d+))\.nightsoul$/.exec(field)
   if (m) {
@@ -1295,6 +1486,7 @@ export const BOOLEAN_FIELD_PATTERNS: readonly RegExp[] = Object.freeze([
   /^(self|opponent)\.nextActive\.alive$/,
   /^endPhase\.ifBothEndNow\.self\.supports\.\d+\.willTrigger$/,
   /^endPhase\.ifBothEndNow\.opponent\.active\.projectedHpIsExact$/,
+  ...CAND_EXISTS_PATTERNS,
 ])
 
 /** 该字段是否为布尔语义（见 BOOLEAN_FIELD_PATTERNS 的同步纪律） */

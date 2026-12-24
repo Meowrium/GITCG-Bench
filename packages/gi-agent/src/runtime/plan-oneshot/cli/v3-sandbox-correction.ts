@@ -82,6 +82,22 @@
 import { createHash } from "node:crypto"
 
 import type { ActionSpecV1 } from "../game-plan-v1.js"
+import {
+  calcDiceFeasibility,
+  calcDrawFeasibility,
+  calcOppHoldProb,
+  deckCountsFromCode,
+  V3_PROB_DICE_ELEMENTS,
+  V3_PROB_RESPONSE_BUCKETS,
+  V3_PROB_TOOLS,
+  type CalcDiceFeasibilityInput,
+  type CalcDiceFeasibilityResult,
+  type CalcDrawFeasibilityInput,
+  type CalcDrawFeasibilityResult,
+  type CalcOppHoldProbInput,
+  type CalcOppHoldProbResult,
+  type V3ProbTool,
+} from "../v3-prob-calc.js"
 import type {
   V3RuleSandboxRequest as EngineRequest,
   V3RuleSandboxResult as EngineResult,
@@ -89,13 +105,34 @@ import type {
   V3RuleSandboxStepResult as EngineStep,
 } from "../v3-rule-sandbox.js"
 import { parseRuleKey, parsedIntentIdOf } from "../rule-key.js"
+import {
+  executeV3TelemetryQuery,
+  formatV3TelemetryFeedback,
+  parseV3TelemetryCommand,
+  V3_TELEMETRY_MAX_CALLS,
+  V3_TELEMETRY_TOOLS,
+  type V3TelemetryTool,
+} from "../v3-telemetry.js"
+import type { TemporalTelemetryGame } from "../temporal-telemetry.js"
 
 /** 两个工具（闭集；与引擎 `V3_RULE_SANDBOX_TOOLS` 同词） */
 export const V3_SANDBOX_TOOLS = ["dry_run_opening", "simulate_line"] as const
 export type V3SandboxTool = (typeof V3_SANDBOX_TOOLS)[number]
 
+/** 三个精确概率工具（闭集；只在 `--v3-prob-tool` 开启时放行） */
+export const V3_SANDBOX_PROB_TOOLS = V3_PROB_TOOLS
+export type V3SandboxProbTool = V3ProbTool
+export type V3SandboxTelemetryTool = V3TelemetryTool
+export type V3SandboxAnyTool = V3SandboxTool | V3SandboxProbTool | V3SandboxTelemetryTool
+
 /** COR 上限：整 run 最多 2 次「工具补轮」；硬夹紧，传更大也只给 2 */
 export const V3_SANDBOX_COR_MAX = 2
+/** 概率计算池上限：独立子池最多 2 次 */
+export const V3_SANDBOX_PROB_COR_MAX = 2
+/** Read-only training-replay telemetry pool limit. */
+export const V3_SANDBOX_TELEMETRY_COR_MAX = V3_TELEMETRY_MAX_CALLS
+/** 匹配对照臂（B+）放开后的规则池上限 */
+export const V3_SANDBOX_EXTENDED_RULE_COR_MAX = 4
 /** 每次工具调用最多补几轮 */
 export const V3_SANDBOX_GRANT_PER_CALL = 1
 
@@ -1011,6 +1048,43 @@ export function v4SandboxScenarioSection(v4Scenarios: boolean): string {
   return v4Scenarios ? [...V4_SCENARIO_SECTION_LINES].join("\n") : ""
 }
 
+/**
+ * 概率计算工具提示词段（`--v3-prob-tool` 且沙盒开启时追加）。
+ *
+ * `false` ⇒ 返回**空串**（Mental 与基线 Tool 臂逐字节不变）。
+ */
+export function v3ProbToolSystemSection(probTools: boolean): string {
+  return probTools ? [...V3_PROB_SECTION_LINES].join("\n") : ""
+}
+
+/**
+ * Harness-generated probability checkpoint (prob-tool arm only), identical to
+ * `V3_OPERATOR_PROB_CHECKPOINT` used by the in-process population operators.
+ * Injected by `plan:reflect` when `--v3-prob-tool` is on so that mutate drafts
+ * receive the same checkpoint without opening the closed `--note-file` channel.
+ */
+export function v3ProbCheckpointSection(probTools: boolean): string {
+  return probTools ? [...V3_PROB_CHECKPOINT_LINES].join("\n") : ""
+}
+
+/** Pull-based E_r telemetry instructions; false is the byte-identical legacy arm. */
+export function v3TelemetryToolSystemSection(telemetryTools: boolean): string {
+  return telemetryTools ? [...V3_TELEMETRY_SECTION_LINES].join("\n") : ""
+}
+
+/** Tier 1 telemetry & branch-decoupling checkpoint (telemetry-tool arm only). */
+export function v3TelemetryCheckpointSection(telemetryTools: boolean, requireQuery = false): string {
+  if (!telemetryTools) return ""
+  const base = [...V3_TELEMETRY_CHECKPOINT_LINES].join("\n")
+  if (!requireQuery) return base
+  return `${base}\nIf the first \`final\` attempt is made with telemetryCallsUsed === 0 and turns remain, the harness bounces it back once and requires at least one \`query_*\` telemetry call first.`
+}
+
+/** Branch-decoupling guidance appended to pushed E_r telemetry summaries (telemetry-push arm only). */
+export function v3TelemetryPushGuidanceSection(telemetryPush: boolean): string {
+  return telemetryPush ? [...V3_TELEMETRY_PUSH_GUIDANCE_LINES].join("\n") : ""
+}
+
 /** 基础沙盒段（V3 原文，逐字节不变；`v3SandboxSystemSection` 的缺省形态就是它） */
 function sandboxBaseSectionLines(): readonly string[] {
   return [
@@ -1052,6 +1126,60 @@ const V4_SCENARIO_SECTION_LINES: readonly string[] = [
   "- `scenario.own.hp` / `.energy` declare your own characters (for example energy that is still short of a burst).",
   "- Declared values are the **start position of a dry run**, not a match reading: they are clamped to each character's printed maxima, the opponent is still the inert dummy, and neither hand nor pile changes. Never cite a declared-position result as a measured win-rate.",
   "- Use it to answer exactly two questions: does my `convert` intent take over once round 2 starts, and does this line actually kill a low-HP active.",
+]
+
+const V3_PROB_SECTION_LINES: readonly string[] = [
+  "",
+  "## Exact probability calculators (split pool: probCalls <= 2)",
+  "",
+  "注意，每一个事件的概率都可能会被庞大的状态空间稀释 — avoid over-conditioning a single rule or opening line on rare joint events without checking their combined probability, and compare alternatives before discarding or committing to a line.",
+  "",
+  "Three read-only, exact combinatorial calculators share the `{\"action\":\"sandbox\",\"tool\":...}` command envelope under a **separate budget (`probCalls <= 2`)** that does NOT consume your `ruleCOR <= 2` dry-run quota. Unlike `dry_run_opening` / `simulate_line`, probability tools **do NOT require a draft first** — you can call them before or right after `route_compare` to guide opening character priority, mulligan keep/toss, dice/tuning thresholds, and opponent-hand gates. Each accepted call grants 1 extra turn beyond the base budget.",
+  "",
+  "1. `calc_dice_feasibility` (exact 8-sided dice DP, 0..2 rerolls, tuning distribution `P(tunings <= m)` & `E[tunings]`):",
+  '   {"action":"sandbox","tool":"calc_dice_feasibility","diceCount":8,"rerolls":1,"requirements":[{"kind":"aligned","count":3}],"maxTunings":3,"fixedOmni":0}',
+  '   (`requirements[].kind`: `"specific"` with `"element"` in cryo/hydro/pyro/electro/anemo/geo/dendro, `"aligned"` for same-color, `"unaligned"` for any-color; 1..3 entries.)',
+  "",
+  "2. `calc_draw_feasibility` (exact opening + `switchHands` mulligan arrival + failure bottleneck breakdown over your `deckCode`):",
+  '   {"action":"sandbox","tool":"calc_draw_feasibility","groups":[{"name":"talent","defIds":[211041],"need":1},{"name":"res","defIds":[331401,331402],"need":1}],"combine":"allOf","openingDraw":5,"mulligan":true,"extraDraws":0}',
+  "   (`defIds` must belong to your deck and be disjoint across groups; `combine`: `\"allOf\" | \"anyOf\"`.)",
+  "",
+  "3. `calc_opp_hold_prob` (exact hypergeometric `P(hold >= 1)` across opening/mid/late scenarios; requires `known_deck` opponent):",
+  '   {"action":"sandbox","tool":"calc_opp_hold_prob","targets":[{"kind":"card","defId":333002},{"kind":"bucket","bucket":"heal"},{"kind":"bucket","bucket":"diceFix"}],"scenarios":[{"label":"r1_open","unseen":30,"oppHand":5,"revealedCopies":0},{"label":"r2_mid","unseen":22,"oppHand":6,"revealedCopies":0}]}',
+  "   (Use `scenarios` output to calibrate selective thresholds instead of setting gates that stay open every turn; `trueZero: true` means 0 copies in the opponent deck.)",
+]
+
+const V3_PROB_CHECKPOINT_LINES: readonly string[] = [
+  "",
+  "## Probability checkpoint (prob-tool arm only)",
+  "Before changing opening, mulligan, tuning, or opponent-threshold gates, use the independent `probCalls <= 2` pool to check the relevant exact probability with `calc_dice_feasibility`, `calc_draw_feasibility`, or `calc_opp_hold_prob`; do not set loose thresholds by intuition.",
+  "Before final, complete at least one accepted probability calculation; each accepted call grants one extra turn without consuming `ruleCOR`.",
+  "注意，每一个事件的概率都可能会被庞大的状态空间稀释 — verify the joint event instead of assuming that individually plausible components compose.",
+  "When the opponent context is `known_deck` and you write or revise an `opp.estimate.*` gate, call `calc_opp_hold_prob` as needed and use the returned probabilities to choose a selective threshold; never infer hidden cards.",
+]
+
+const V3_TELEMETRY_SECTION_LINES: readonly string[] = [
+  "",
+  "## Training-replay telemetry (split pool: telemetryCalls <= 2)",
+  "",
+  "Three read-only, CPU-only query tools inspect only the current training replay pool E_r. They never query E_test, run a search, estimate a position, or start a game. They share a separate `telemetryCalls <= 2` budget that does NOT consume `ruleCOR` or `probCalls`, and they may be called before a draft. Each accepted call grants one extra turn.",
+  '1. {"action":"sandbox","tool":"query_temporal_aliasing","branchId":"<optional branch key>","opponent":"<optional training opponent>"} — cross-round delta_p, per-bucket sample_games and Top-K anomalous branches.',
+  '2. {"action":"sandbox","tool":"query_shadowing_and_oscillation"} — true priority shadowing with topShadowers, separate thenMiss-dominated candidates, opening:0-free oscillations and intent first_entry_round / mean_dwell_steps.',
+  '3. {"action":"sandbox","tool":"query_subtree_conflicts"} — cross-opponent win-rate conflicts and win/loss trajectory fork rounds (JS divergence).',
+  "Optional `branchId` / `opponent` filters and `topK` (1..10) are supported. Every response is capped by `maxChars` (default and maximum 6000). Use `split_rule` for genuine temporal aliasing and `demote_to_intent` when a global rule needs intent-local state; do not treat thenMiss-dominated rows as priority-shadowing evidence.",
+]
+
+const V3_TELEMETRY_CHECKPOINT_LINES: readonly string[] = [
+  "",
+  "## Telemetry & branch-decoupling checkpoint (telemetry-tool arm only)",
+  "Before submitting your patch or final revision, complete at least one accepted E_r telemetry query (`query_temporal_aliasing`, `query_shadowing_and_oscillation`, or `query_subtree_conflicts`) using the independent `telemetryCalls <= 2` pool; each accepted call grants one extra turn without consuming `ruleCOR` or `probCalls`.",
+  "When the returned telemetry shows cross-round win-rate divergence (temporal aliasing) or priority shadowing on an existing rule, prefer a single atomic `split_rule` (to gate by round/phase/state) or `demote_to_intent` (to scope a global rule inside an intent) instead of deleting or micro-patching the aliased rule.",
+]
+
+const V3_TELEMETRY_PUSH_GUIDANCE_LINES: readonly string[] = [
+  "",
+  "## Branch-decoupling guidance (telemetry-push arm only)",
+  "When the pushed E_r temporal telemetry summary above highlights cross-round win-rate divergence (temporal aliasing) or priority shadowing on an existing rule, prefer a single atomic `split_rule` (to gate by round/phase/state) or `demote_to_intent` (to scope a global rule inside an intent) instead of deleting or micro-patching the aliased rule.",
 ]
 
 
@@ -1259,6 +1387,18 @@ export interface V3SandboxGateFlags {
   evolutionV3: boolean
 }
 
+export interface V3ProbToolGateFlags extends V3SandboxGateFlags {
+  /** 命令行是否给了 `--v3-prob-tool` */
+  v3ProbTool: boolean
+}
+
+export interface V3TelemetryGateFlags extends V3SandboxGateFlags {
+  readonly v3TelemetryTool: boolean
+  readonly v3TelemetryPush: boolean
+  /** 命令行是否给了 `--v3-telemetry-require-query`（opt-in；缺省 = 旧行为） */
+  readonly v3TelemetryRequireQuery?: boolean
+}
+
 /** 本 run 是否真的启用沙盒（两旗标同时在场） */
 export function v3SandboxCorrectionEnabled(flags: V3SandboxGateFlags): boolean {
   return flags.v3Sandbox && flags.evolutionV3
@@ -1278,10 +1418,45 @@ export function assertV3SandboxGate(flags: V3SandboxGateFlags): void {
   }
 }
 
+/**
+ * 旗标闸：`--v3-prob-tool` 必须同时给 `--evolution-v3` 与 `--v3-sandbox`。
+ */
+export function assertV3ProbToolGate(flags: V3ProbToolGateFlags): void {
+  if (flags.v3ProbTool && (!flags.evolutionV3 || !flags.v3Sandbox)) {
+    throw new V3SandboxGateError(
+      "--v3-prob-tool requires --evolution-v3 and --v3-sandbox: probability tools run as a split-pool extension of the V3 sandbox.",
+    )
+  }
+}
+
+export function assertV3TelemetryGate(flags: V3TelemetryGateFlags): void {
+  if (flags.v3TelemetryRequireQuery && !flags.v3TelemetryTool) {
+    throw new V3SandboxGateError("--v3-telemetry-require-query requires --v3-telemetry-tool (which requires --evolution-v3 and --v3-sandbox).")
+  }
+  if (flags.v3TelemetryTool && (!flags.evolutionV3 || !flags.v3Sandbox)) {
+    throw new V3SandboxGateError("--v3-telemetry-tool requires --evolution-v3 and --v3-sandbox: telemetry queries run as a read-only split pool of the V3 sandbox.")
+  }
+  if (flags.v3TelemetryPush && !flags.evolutionV3) {
+    throw new V3SandboxGateError("--v3-telemetry-push requires --evolution-v3: the filtered summary is assembled only from the audited E_r reflection corpus.")
+  }
+}
+
 /** COR 上限夹紧（纯函数；对外暴露便于种群算子预检预算） */
-export function v3SandboxCorrectionBudget(maxCalls?: number): number {
+export function v3SandboxCorrectionBudget(maxCalls?: number, allowExtendedRuleMax = false): number {
+  const cap = allowExtendedRuleMax ? V3_SANDBOX_EXTENDED_RULE_COR_MAX : V3_SANDBOX_COR_MAX
   if (maxCalls === undefined || !Number.isFinite(maxCalls)) return V3_SANDBOX_COR_MAX
-  return Math.max(0, Math.min(Math.trunc(maxCalls), V3_SANDBOX_COR_MAX))
+  return Math.max(0, Math.min(Math.trunc(maxCalls), cap))
+}
+
+/** 概率池 COR 上限夹紧 */
+export function v3SandboxProbBudget(maxCalls?: number): number {
+  if (maxCalls === undefined || !Number.isFinite(maxCalls)) return V3_SANDBOX_PROB_COR_MAX
+  return Math.max(0, Math.min(Math.trunc(maxCalls), V3_SANDBOX_PROB_COR_MAX))
+}
+
+export function v3SandboxTelemetryBudget(maxCalls?: number): number {
+  if (maxCalls === undefined || !Number.isFinite(maxCalls)) return V3_SANDBOX_TELEMETRY_COR_MAX
+  return Math.max(0, Math.min(Math.trunc(maxCalls), V3_SANDBOX_TELEMETRY_COR_MAX))
 }
 
 // ── 诊断记录 ─────────────────────────────────────────────────────────────────
@@ -1299,7 +1474,9 @@ export interface V3SandboxCallRecord {
   seq: number
   /** harness 回合（1 基）；无法得知时 0 */
   turn: number
-  tool: V3SandboxTool | null
+  tool: V3SandboxAnyTool | null
+  /** 所属池（仅开启 probTools 或概率调用时标注） */
+  pool?: "rule" | "prob" | "telemetry"
   /**
    * **场景指纹**：工具 + 有序步序 + 自方假设（`ownHand` / `ownDice` / `rounds`）。
    *
@@ -1369,6 +1546,13 @@ export interface V3SandboxCorrectionSnapshot {
   accepted: number
   rejected: number
   toolCalls: Record<V3SandboxTool, number>
+  /** 概率池增量字段（未开启 probTools 时省略，旧产物逐字节不变） */
+  probMaxCalls?: number
+  probCallsUsed?: number
+  probToolCalls?: Record<V3SandboxProbTool, number>
+  telemetryMaxCalls?: number
+  telemetryCallsUsed?: number
+  telemetryToolCalls?: Record<V3SandboxTelemetryTool, number>
   records: V3SandboxCallRecord[]
   breaks: V3SandboxSequenceBreak[]
   checkpoints: V3SandboxCheckpoint[]
@@ -1386,6 +1570,7 @@ export interface V3SandboxApplyResult {
   ok: boolean
   feedback: string
   record: V3SandboxCallRecord
+  pool?: "rule" | "prob" | "telemetry"
 }
 
 export interface V3SandboxCorrectionDeps {
@@ -1415,9 +1600,21 @@ export interface V3SandboxCorrectionDeps {
    * 应用读数投影给模型。缺省 false ⇒ `scenario` 仍按未知键拒收、投影不多任何字段。
    */
   v4Scenarios?: boolean
+  /** 概率计算工具开关（`--v3-prob-tool`）；缺省 false ⇒ 闭集与既有提示词逐字节不变 */
+  probTools?: boolean
+  /** 概率池调用上限（probTools=true 时缺省 `V3_SANDBOX_PROB_COR_MAX=2`） */
+  probMaxCalls?: number
+  /** Pull telemetry tools over an already audited E_r replay corpus. */
+  telemetryTools?: boolean
+  telemetryGames?: readonly TemporalTelemetryGame[]
+  telemetryMaxCalls?: number
+  /** 放宽规则池上限到 4（供匹配对照臂 B+ 使用；缺省 false 仍夹紧到 2） */
+  allowExtendedRuleMax?: boolean
+  /** 对手牌表分享码（仅给 `calc_opp_hold_prob` 使用；规则沙盒永不读取它） */
+  opponentDeckCode?: string | null
   /** 引擎覆盖（测试/种群算子注入）；缺省走 `resolveV3RuleSandboxEngine()` 懒加载 */
   engine?: V3RuleSandboxEngine
-  /** COR 上限（缺省 = `V3_SANDBOX_COR_MAX`，硬夹紧到 [0, 2]） */
+  /** COR 上限（缺省 = `V3_SANDBOX_COR_MAX`，默认硬夹紧到 [0, 2]） */
   maxCalls?: number
   /** 单次请求步数上限（缺省 8；夹紧到 [1, 8]） */
   maxSteps?: number
@@ -1433,6 +1630,8 @@ export interface V3SandboxCorrectionHandler {
   /** 调用方在 final 被采纳时通报（用于 `after_accepted_final` 断裂检测） */
   markFinalAccepted: (turn: number) => void
   readonly maxCalls: number
+  readonly probMaxCalls: number
+  readonly telemetryMaxCalls: number
   /** 只读视图（元素是快照副本） */
   snapshot: () => V3SandboxCorrectionSnapshot
 }
@@ -1449,7 +1648,12 @@ export interface V3SandboxCorrectionHandler {
  * 本函数零 IO：只做纯校验 + 调注入的引擎 + 记内存诊断。
  */
 export function createV3SandboxCorrection(deps: V3SandboxCorrectionDeps): V3SandboxCorrectionHandler {
-  const maxCalls = v3SandboxCorrectionBudget(deps.maxCalls)
+  const maxCalls = v3SandboxCorrectionBudget(deps.maxCalls, deps.allowExtendedRuleMax === true)
+  const probToolsEnabled = deps.probTools === true
+  const probMaxCalls = probToolsEnabled ? v3SandboxProbBudget(deps.probMaxCalls) : 0
+  const telemetryToolsEnabled = deps.telemetryTools === true
+  const telemetryMaxCalls = telemetryToolsEnabled ? v3SandboxTelemetryBudget(deps.telemetryMaxCalls) : 0
+  const telemetryGames = deps.telemetryGames ?? []
   const maxSteps = Math.max(1, Math.min(Math.trunc(deps.maxSteps ?? V3_SANDBOX_MAX_STEPS), V3_SANDBOX_MAX_STEPS))
   const maxPublicSteps = Math.max(1, Math.min(Math.trunc(deps.maxPublicSteps ?? V3_SANDBOX_MAX_PUBLIC_STEPS), V3_SANDBOX_MAX_STEPS))
   const now = deps.now ?? (() => Date.now())
@@ -1459,13 +1663,52 @@ export function createV3SandboxCorrection(deps: V3SandboxCorrectionDeps): V3Sand
   const breaks: V3SandboxSequenceBreak[] = []
   const checkpoints: V3SandboxCheckpoint[] = []
   const toolCalls: Record<V3SandboxTool, number> = { dry_run_opening: 0, simulate_line: 0 }
+  const probToolCalls: Record<V3SandboxProbTool, number> = {
+    calc_dice_feasibility: 0,
+    calc_draw_feasibility: 0,
+    calc_opp_hold_prob: 0,
+  }
+  const telemetryToolCalls: Record<V3SandboxTelemetryTool, number> = {
+    query_temporal_aliasing: 0,
+    query_shadowing_and_oscillation: 0,
+    query_subtree_conflicts: 0,
+  }
   const seenRequests = new Set<string>()
   let callsUsed = 0
+  let probCallsUsed = 0
+  let telemetryCallsUsed = 0
   let accepted = 0
   let rejected = 0
   let seq = 0
   let lastAcceptedDraftDigest: string | null = null
   let finalAcceptedTurn: number | null = null
+  let cachedOwnDeckCards: ReadonlyMap<number, number> | null | undefined
+  let cachedOppDeckCards: ReadonlyMap<number, number> | null | undefined
+
+  const getOwnDeckCards = (): ReadonlyMap<number, number> | null => {
+    if (cachedOwnDeckCards !== undefined) return cachedOwnDeckCards
+    try {
+      cachedOwnDeckCards = deckCountsFromCode(deps.deckCode)
+    } catch {
+      cachedOwnDeckCards = null
+    }
+    return cachedOwnDeckCards
+  }
+
+  const getOppDeckCards = (): ReadonlyMap<number, number> | null => {
+    if (cachedOppDeckCards !== undefined) return cachedOppDeckCards
+    const code = deps.opponentDeckCode?.trim()
+    if (!code) {
+      cachedOppDeckCards = null
+      return null
+    }
+    try {
+      cachedOppDeckCards = deckCountsFromCode(code)
+    } catch {
+      cachedOppDeckCards = null
+    }
+    return cachedOppDeckCards
+  }
 
   /**
    * 工作稿只**读一次**并复用（摘要与引擎入参必须同源，否则检查点记录的那棵树和
@@ -1492,7 +1735,8 @@ export function createV3SandboxCorrection(deps: V3SandboxCorrectionDeps): V3Sand
     turn: number,
     started: number,
     entry: {
-      tool: V3SandboxTool | null
+      tool: V3SandboxAnyTool | null
+      pool?: "rule" | "prob" | "telemetry"
       code: string
       requestedSteps: number
       draftDigest: string | null
@@ -1506,10 +1750,12 @@ export function createV3SandboxCorrection(deps: V3SandboxCorrectionDeps): V3Sand
   ): V3SandboxApplyResult => {
     rejected += 1
     pushBreak(turn, entry.breakCode, entry.breakNote)
+    const pool = entry.pool
     const record: V3SandboxCallRecord = {
       seq,
       turn,
       tool: entry.tool,
+      ...(pool !== undefined ? { pool } : {}),
       scenario: entry.scenario ?? "",
       // 被拒 = 引擎没跑过，逐拍读数必须为空（否则审计会拿"没执行"当"执行了"）
       steps: [],
@@ -1523,18 +1769,210 @@ export function createV3SandboxCorrection(deps: V3SandboxCorrectionDeps): V3Sand
       wallMs: Math.max(0, now() - started),
     }
     records.push(record)
-    return { ok: false, feedback: formatV3SandboxRefusal(entry.issues, { used: callsUsed, max: maxCalls }), record }
+    const feedback = pool === "telemetry"
+      ? [
+          `Telemetry command refused (${entry.issues.length} problem(s); no telemetryCall was spent):`,
+          ...entry.issues.map((issue) => `- ${issue}`),
+          `Telemetry calls used: ${telemetryCallsUsed}/${telemetryMaxCalls}; ruleCOR=${callsUsed}/${maxCalls}; probCalls=${probCallsUsed}/${probMaxCalls}.`,
+        ].join("\n")
+      : pool === "prob"
+      ? formatV3ProbRefusal(entry.issues, { probUsed: probCallsUsed, probMax: probMaxCalls, ruleUsed: callsUsed, ruleMax: maxCalls })
+      : formatV3SandboxRefusal(entry.issues, { used: callsUsed, max: maxCalls })
+    return { ok: false, feedback, record, ...(pool !== undefined ? { pool } : {}) }
+  }
+
+  const applyProbTool = (raw: unknown, turn: number, started: number): V3SandboxApplyResult => {
+    const parsed = parseV3ProbCommand(raw)
+    if (!parsed.ok) {
+      return reject(turn, started, {
+        tool: toolNameOfRaw(raw, true),
+        pool: "prob",
+        code: "protocol",
+        requestedSteps: 0,
+        draftDigest: null,
+        issues: parsed.issues,
+        breakCode: "protocol_rejected",
+        breakNote: `${parsed.issues.length} prob protocol problem(s); nothing executed`,
+        detailRedacted: redactSandboxDetail(parsed.issues.join("; ")) ?? null,
+      })
+    }
+    const cmd = parsed.command
+    if (finalAcceptedTurn !== null) {
+      return reject(turn, started, {
+        tool: cmd.tool,
+        pool: "prob",
+        code: "after_accepted_final",
+        requestedSteps: 0,
+        draftDigest: null,
+        issues: ["a final plan was already accepted, so the sandbox is closed for this run; the accepted final stands unchanged"],
+        breakCode: "after_accepted_final",
+        breakNote: `a final was already accepted at turn ${finalAcceptedTurn}`,
+      })
+    }
+    if (probCallsUsed >= probMaxCalls) {
+      return reject(turn, started, {
+        tool: cmd.tool,
+        pool: "prob",
+        code: "budget_exhausted",
+        requestedSteps: 0,
+        draftDigest: null,
+        issues: [`probability calculator budget exhausted (${probCallsUsed}/${probMaxCalls}); rule sandbox calls remaining: ${Math.max(0, maxCalls - callsUsed)}/${maxCalls}`],
+        breakCode: "budget_exhausted",
+        breakNote: `${probCallsUsed}/${probMaxCalls} prob calls already used`,
+      })
+    }
+    const requestKey = probRequestKeyOf(cmd)
+    const callKey = `prob#${requestKey}`
+    if (seenRequests.has(callKey)) {
+      return reject(turn, started, {
+        tool: cmd.tool,
+        pool: "prob",
+        code: "repeated_request",
+        requestedSteps: 0,
+        draftDigest: null,
+        scenario: requestKey,
+        issues: ["this exact probability calculation was already executed; the calculator is deterministic and independent of the draft, so repeating it returns identical numbers"],
+        breakCode: "repeated_request",
+        breakNote: "identical probability request; carries no new information",
+      })
+    }
+
+    let calcResult: CalcDiceFeasibilityResult | CalcDrawFeasibilityResult | CalcOppHoldProbResult
+    if (cmd.tool === "calc_dice_feasibility") {
+      calcResult = calcDiceFeasibility(cmd.input)
+    } else if (cmd.tool === "calc_draw_feasibility") {
+      const ownDeck = getOwnDeckCards()
+      if (ownDeck === null) {
+        return reject(turn, started, {
+          tool: cmd.tool,
+          pool: "prob",
+          code: "invalid_deck",
+          requestedSteps: 0,
+          draftDigest: null,
+          scenario: requestKey,
+          issues: ["could not decode own deckCode for calc_draw_feasibility; no call was spent"],
+          breakCode: "unavailable",
+          breakNote: "failed to decode own deckCode",
+        })
+      }
+      calcResult = calcDrawFeasibility(cmd.input, ownDeck, { gameVersion: deps.gameVersion })
+    } else {
+      calcResult = calcOppHoldProb(cmd.input, getOppDeckCards())
+    }
+
+    if (!calcResult.ok) {
+      return reject(turn, started, {
+        tool: cmd.tool,
+        pool: "prob",
+        code: calcResult.code,
+        requestedSteps: 0,
+        draftDigest: null,
+        scenario: requestKey,
+        issues: [`${calcResult.code}: ${calcResult.detail}`],
+        breakCode: calcResult.code === "unavailable_input" ? "unavailable" : "protocol_rejected",
+        breakNote: redactSandboxDetail(calcResult.detail) ?? calcResult.code,
+        detailRedacted: redactSandboxDetail(calcResult.detail) ?? null,
+      })
+    }
+
+    probCallsUsed += 1
+    probToolCalls[cmd.tool] += 1
+    seenRequests.add(callKey)
+    accepted += 1
+    const record: V3SandboxCallRecord = {
+      seq,
+      turn,
+      tool: cmd.tool,
+      pool: "prob",
+      scenario: requestKey,
+      steps: [],
+      accepted: true,
+      code: null,
+      requestedSteps: 0,
+      reportedSteps: 0,
+      firstFailureIndex: null,
+      detailRedacted: null,
+      draftDigest: null,
+      wallMs: Math.max(0, now() - started),
+    }
+    records.push(record)
+    return {
+      ok: true,
+      pool: "prob",
+      feedback: formatV3ProbFeedback(calcResult, { probUsed: probCallsUsed, probMax: probMaxCalls, ruleUsed: callsUsed, ruleMax: maxCalls }),
+      record,
+    }
   }
 
   const apply: V3SandboxCorrectionHandler["apply"] = async (raw, pos) => {
     seq += 1
     const turn = typeof pos?.turn === "number" && Number.isInteger(pos.turn) && pos.turn > 0 ? pos.turn : 0
     const started = now()
+
+    if (telemetryToolsEnabled && isPlainObject(raw) && typeof raw.tool === "string" && (V3_TELEMETRY_TOOLS as readonly string[]).includes(raw.tool)) {
+      const parsedTelemetry = parseV3TelemetryCommand(raw)
+      if (!parsedTelemetry.ok) {
+        return reject(turn, started, {
+          tool: toolNameOfRaw(raw, false, true), pool: "telemetry", code: "protocol", requestedSteps: 0,
+          draftDigest: null, issues: [...parsedTelemetry.issues], breakCode: "protocol_rejected",
+          breakNote: `${parsedTelemetry.issues.length} telemetry protocol problem(s); nothing executed`,
+        })
+      }
+      const command = parsedTelemetry.command
+      const requestKey = digestOf(command) ?? JSON.stringify(command)
+      if (finalAcceptedTurn !== null) {
+        return reject(turn, started, {
+          tool: command.tool, pool: "telemetry", code: "after_accepted_final", requestedSteps: 0,
+          draftDigest: null, scenario: requestKey,
+          issues: ["a final plan was already accepted; telemetry is closed for this run"],
+          breakCode: "after_accepted_final", breakNote: `a final was already accepted at turn ${finalAcceptedTurn}`,
+        })
+      }
+      if (telemetryCallsUsed >= telemetryMaxCalls) {
+        return reject(turn, started, {
+          tool: command.tool, pool: "telemetry", code: "budget_exhausted", requestedSteps: 0,
+          draftDigest: null, scenario: requestKey,
+          issues: [`telemetry budget exhausted (${telemetryCallsUsed}/${telemetryMaxCalls}); ruleCOR and probCalls are unchanged`],
+          breakCode: "budget_exhausted", breakNote: `${telemetryCallsUsed}/${telemetryMaxCalls} telemetry calls already used`,
+        })
+      }
+      const callKey = `telemetry#${requestKey}`
+      if (seenRequests.has(callKey)) {
+        return reject(turn, started, {
+          tool: command.tool, pool: "telemetry", code: "repeated_request", requestedSteps: 0,
+          draftDigest: null, scenario: requestKey,
+          issues: ["this exact telemetry query was already executed; the E_r corpus is immutable within this reflection run"],
+          breakCode: "repeated_request", breakNote: "identical telemetry request; carries no new information",
+        })
+      }
+      const text = executeV3TelemetryQuery(telemetryGames, command)
+      telemetryCallsUsed += 1
+      telemetryToolCalls[command.tool] += 1
+      seenRequests.add(callKey)
+      accepted += 1
+      const record: V3SandboxCallRecord = {
+        seq, turn, tool: command.tool, pool: "telemetry", scenario: requestKey,
+        steps: [], accepted: true, code: null, requestedSteps: 0, reportedSteps: 0,
+        firstFailureIndex: null, detailRedacted: null, draftDigest: null,
+        wallMs: Math.max(0, now() - started),
+      }
+      records.push(record)
+      return {
+        ok: true,
+        pool: "telemetry",
+        feedback: formatV3TelemetryFeedback(text, telemetryCallsUsed, telemetryMaxCalls, command.maxChars),
+        record,
+      }
+    }
+    if (probToolsEnabled && isPlainObject(raw) && typeof raw.tool === "string" && (V3_PROB_TOOLS as readonly string[]).includes(raw.tool)) {
+      return applyProbTool(raw, turn, started)
+    }
+
     const parsed = parseV3SandboxCommand(raw, { v4Scenarios })
 
     if (!parsed.ok) {
       return reject(turn, started, {
-        tool: toolNameOfRaw(raw),
+        tool: toolNameOfRaw(raw, false, telemetryToolsEnabled),
         code: "protocol",
         requestedSteps: requestedStepsOfRaw(raw, maxSteps),
         draftDigest: null,
@@ -1751,6 +2189,8 @@ export function createV3SandboxCorrection(deps: V3SandboxCorrectionDeps): V3Sand
       finalAcceptedTurn = Number.isInteger(turn) && turn > 0 ? turn : 0
     },
     maxCalls,
+    probMaxCalls,
+    telemetryMaxCalls,
     snapshot: () => {
       const recordsCopy = records.map((record) => ({ ...record, steps: record.steps.map((step) => ({ ...step })) }))
       return {
@@ -1760,6 +2200,20 @@ export function createV3SandboxCorrection(deps: V3SandboxCorrectionDeps): V3Sand
         accepted,
         rejected,
         toolCalls: { ...toolCalls },
+        ...(probToolsEnabled
+          ? {
+              probMaxCalls,
+              probCallsUsed,
+              probToolCalls: { ...probToolCalls },
+            }
+          : {}),
+        ...(telemetryToolsEnabled
+          ? {
+              telemetryMaxCalls,
+              telemetryCallsUsed,
+              telemetryToolCalls: { ...telemetryToolCalls },
+            }
+          : {}),
         records: recordsCopy,
         breaks: breaks.map((entry) => ({ ...entry })),
         checkpoints: checkpoints.map((entry) => ({ ...entry })),
@@ -1840,7 +2294,7 @@ const NON_REPAIRABLE_CODES: ReadonlySet<string> = new Set(["engine_limit"])
  * 本函数只看记录数组，**不接收任何目录/路径**：审计侧不得把训练目录传进来。
  */
 export function auditV3SandboxRepairs(records: readonly V3SandboxCallRecord[]): V3SandboxRepairAudit {
-  const executed = records.filter((record) => record.accepted && record.scenario !== "")
+  const executed = records.filter((record) => record.accepted && record.scenario !== "" && record.pool !== "prob" && record.pool !== "telemetry")
   const byScenario = new Map<string, V3SandboxCallRecord[]>()
   for (const record of executed) {
     const bucket = byScenario.get(record.scenario)
@@ -1870,7 +2324,7 @@ export function auditV3SandboxRepairs(records: readonly V3SandboxCallRecord[]): 
         used.add(repaired.seq)
         episodes.push({
           scenario,
-          tool: failed.tool,
+          tool: failed.tool === "dry_run_opening" || failed.tool === "simulate_line" ? failed.tool : null,
           failedSeq: failed.seq,
           failedStepIndex: failedStep.index,
           failedCode: failedStep.code ?? "unclassified",
@@ -1939,9 +2393,16 @@ function engineDetailOf(result: V3RuleSandboxResult): string | null {
 }
 
 /** 尽力从原始命令里取工具名（协议拒收时也可能拿到，用于归因） */
-function toolNameOfRaw(raw: unknown): V3SandboxTool | null {
+function toolNameOfRaw(raw: unknown, allowProb: boolean, allowTelemetry = false): V3SandboxAnyTool | null {
   if (!isPlainObject(raw)) return null
-  return raw.tool === "dry_run_opening" || raw.tool === "simulate_line" ? raw.tool : null
+  if (raw.tool === "dry_run_opening" || raw.tool === "simulate_line") return raw.tool
+  if (allowProb && typeof raw.tool === "string" && (V3_PROB_TOOLS as readonly string[]).includes(raw.tool)) {
+    return raw.tool as V3SandboxProbTool
+  }
+  if (allowTelemetry && typeof raw.tool === "string" && (V3_TELEMETRY_TOOLS as readonly string[]).includes(raw.tool)) {
+    return raw.tool as V3SandboxTelemetryTool
+  }
+  return null
 }
 
 /** 尽力从原始命令里取请求步数（协议拒收时用于诊断） */
@@ -1949,4 +2410,189 @@ function requestedStepsOfRaw(raw: unknown, maxSteps: number): number {
   if (!isPlainObject(raw)) return 0
   const steps = raw.opening ?? raw.line
   return Array.isArray(steps) ? Math.min(steps.length, maxSteps) : 0
+}
+
+// ── 概率计算工具协议解析与格式化 ───────────────────────────────────────────
+
+type ParsedV3ProbCommand =
+  | { readonly tool: "calc_dice_feasibility"; readonly input: CalcDiceFeasibilityInput }
+  | { readonly tool: "calc_draw_feasibility"; readonly input: CalcDrawFeasibilityInput }
+  | { readonly tool: "calc_opp_hold_prob"; readonly input: CalcOppHoldProbInput }
+
+const DICE_PROB_KEYS: ReadonlySet<string> = new Set([
+  "action", "tool", "reason", "diceCount", "rerolls", "requirements", "maxTunings", "fixedOmni",
+])
+const DRAW_PROB_KEYS: ReadonlySet<string> = new Set([
+  "action", "tool", "reason", "groups", "combine", "openingDraw", "mulligan", "extraDraws", "poolExcludeDefIds",
+])
+const OPP_PROB_KEYS: ReadonlySet<string> = new Set([
+  "action", "tool", "reason", "targets", "scenarios",
+])
+
+export function parseV3ProbCommand(
+  raw: unknown,
+): { ok: true; command: ParsedV3ProbCommand } | { ok: false; issues: string[] } {
+  const issues: string[] = []
+  if (!isPlainObject(raw)) return { ok: false, issues: ["probability command must be a JSON object"] }
+  if (raw.action !== undefined && raw.action !== "sandbox") {
+    issues.push(`sandbox command "action" must be "sandbox" (got ${JSON.stringify(raw.action)})`)
+  }
+  const tool = raw.tool
+  if (tool === "calc_dice_feasibility") {
+    const unknown = Object.keys(raw).filter((k) => !DICE_PROB_KEYS.has(k))
+    if (unknown.length > 0) issues.push(`unexpected keys for calc_dice_feasibility: ${unknown.join(", ")}`)
+    if (!Array.isArray(raw.requirements) || raw.requirements.length === 0 || raw.requirements.length > 3) {
+      issues.push("requirements must be an array of 1..3 requirement objects")
+    } else {
+      raw.requirements.forEach((r, idx) => {
+        if (!isPlainObject(r)) {
+          issues.push(`requirements[${idx}] must be an object`)
+          return
+        }
+        if (r.kind === "specific") {
+          if (typeof r.element !== "string" || !(V3_PROB_DICE_ELEMENTS as readonly string[]).includes(r.element)) {
+            issues.push(`requirements[${idx}].element must be one of ${V3_PROB_DICE_ELEMENTS.join("/")}`)
+          }
+        } else if (r.kind !== "aligned" && r.kind !== "unaligned") {
+          issues.push(`requirements[${idx}].kind must be specific, aligned, or unaligned`)
+        }
+        if (!isPositiveInt(r.count) || r.count > 12) issues.push(`requirements[${idx}].count must be an integer in 1..12`)
+      })
+    }
+    if (issues.length > 0) return { ok: false, issues }
+    return {
+      ok: true,
+      command: {
+        tool,
+        input: {
+          ...(raw.diceCount !== undefined ? { diceCount: raw.diceCount as number } : {}),
+          ...(raw.rerolls !== undefined ? { rerolls: raw.rerolls as 0 | 1 | 2 } : {}),
+          requirements: raw.requirements as CalcDiceFeasibilityInput["requirements"],
+          ...(raw.maxTunings !== undefined ? { maxTunings: raw.maxTunings as number } : {}),
+          ...(raw.fixedOmni !== undefined ? { fixedOmni: raw.fixedOmni as number } : {}),
+        },
+      },
+    }
+  }
+  if (tool === "calc_draw_feasibility") {
+    const unknown = Object.keys(raw).filter((k) => !DRAW_PROB_KEYS.has(k))
+    if (unknown.length > 0) issues.push(`unexpected keys for calc_draw_feasibility: ${unknown.join(", ")}`)
+    if (!Array.isArray(raw.groups) || raw.groups.length === 0 || raw.groups.length > 3) {
+      issues.push("groups must be an array of 1..3 group objects ({name, defIds, need})")
+    }
+    if (raw.mulligan !== undefined && typeof raw.mulligan !== "boolean") {
+      issues.push("mulligan must be a boolean")
+    }
+    if (issues.length > 0) return { ok: false, issues }
+    return {
+      ok: true,
+      command: {
+        tool,
+        input: {
+          groups: raw.groups as CalcDrawFeasibilityInput["groups"],
+          ...(raw.combine !== undefined ? { combine: raw.combine as "allOf" | "anyOf" } : {}),
+          ...(raw.openingDraw !== undefined ? { openingDraw: raw.openingDraw as number } : {}),
+          ...(typeof raw.mulligan === "boolean" ? { mulligan: raw.mulligan } : {}),
+          ...(raw.extraDraws !== undefined ? { extraDraws: raw.extraDraws as number } : {}),
+          ...(raw.poolExcludeDefIds !== undefined ? { poolExcludeDefIds: raw.poolExcludeDefIds as number[] } : {}),
+        },
+      },
+    }
+  }
+  if (tool === "calc_opp_hold_prob") {
+    const unknown = Object.keys(raw).filter((k) => !OPP_PROB_KEYS.has(k))
+    if (unknown.length > 0) issues.push(`unexpected keys for calc_opp_hold_prob: ${unknown.join(", ")}`)
+    if (!Array.isArray(raw.targets) || raw.targets.length === 0 || raw.targets.length > 6) {
+      issues.push("targets must be an array of 1..6 target objects")
+    } else {
+      raw.targets.forEach((t, idx) => {
+        if (!isPlainObject(t)) {
+          issues.push(`targets[${idx}] must be an object`)
+          return
+        }
+        if (t.kind === "card") {
+          if (!isPositiveInt(t.defId)) issues.push(`targets[${idx}].defId must be a positive integer`)
+        } else if (t.kind === "bucket") {
+          if (typeof t.bucket !== "string" || !(V3_PROB_RESPONSE_BUCKETS as readonly string[]).includes(t.bucket)) {
+            issues.push(`targets[${idx}].bucket must be one of ${V3_PROB_RESPONSE_BUCKETS.join("/")}`)
+          }
+        } else {
+          issues.push(`targets[${idx}].kind must be card or bucket`)
+        }
+      })
+    }
+    if (issues.length > 0) return { ok: false, issues }
+    return {
+      ok: true,
+      command: {
+        tool,
+        input: {
+          targets: raw.targets as CalcOppHoldProbInput["targets"],
+          ...(raw.scenarios !== undefined ? { scenarios: raw.scenarios as CalcOppHoldProbInput["scenarios"] } : {}),
+        },
+      },
+    }
+  }
+  return { ok: false, issues: [`tool must be one of ${V3_PROB_TOOLS.join(" / ")}`] }
+}
+
+function probRequestKeyOf(cmd: ParsedV3ProbCommand): string {
+  return JSON.stringify([cmd.tool, cmd.input])
+}
+
+function fmtPct(p: number): string {
+  return `${(p * 100).toFixed(2)}%`
+}
+
+function formatV3ProbRefusal(
+  issues: readonly string[],
+  budget: { probUsed: number; probMax: number; ruleUsed: number; ruleMax: number },
+): string {
+  return [
+    `Probability calculator command refused (${issues.length} problem(s); nothing was executed and no probCall was spent):`,
+    ...issues.map((issue) => `- ${issue}`),
+    "Emit a corrected probability command, or continue with draft / final / rule sandbox / request_modules.",
+    `Prob calls used: ${budget.probUsed}/${budget.probMax}; Rule sandbox calls used: ${budget.ruleUsed}/${budget.ruleMax}.`,
+  ].join("\n")
+}
+
+export function formatV3ProbFeedback(
+  result: Extract<CalcDiceFeasibilityResult | CalcDrawFeasibilityResult | CalcOppHoldProbResult, { readonly ok: true }>,
+  budget: { probUsed: number; probMax: number; ruleUsed: number; ruleMax: number },
+): string {
+  const lines: string[] = []
+  if (result.tool === "calc_dice_feasibility") {
+    lines.push(
+      `Prob calc_dice_feasibility (${result.modelVersion}; dice=${result.diceCount}, rerolls=${result.rerolls}, fixedOmni=${result.fixedOmni}, totalReq=${result.totalRequiredDice}):`,
+      `  pDirect (0 rerolls, 0 tunings): ${fmtPct(result.pDirect)}`,
+      `  pAfterReroll (${result.rerolls} reroll(s), 0 tunings): ${fmtPct(result.pAfterReroll)}`,
+      `  tuningDist P(tunings <= m): ${result.tuningDist.map((e) => `m=${e.maxTunings}:${fmtPct(e.probability)}`).join(", ")} | E[tunings]=${result.expectedTunings === null ? "n/a" : result.expectedTunings}`,
+      `  Policy: ${result.rerollPolicyNote}`,
+      `  Basis: ${result.basisNote}`,
+    )
+  } else if (result.tool === "calc_draw_feasibility") {
+    const autoPart = result.autoOpeningDefIds.length > 0 ? `, autoOpening=[${result.autoOpeningDefIds.join(",")}]` : ""
+    lines.push(
+      `Prob calc_draw_feasibility (${result.modelVersion}; deckSize=${result.deckSize}, openingDraw=${result.openingDraw}${autoPart}, mulligan=${result.mulligan}, extraDraws=${result.extraDraws}, combine=${result.combine}):`,
+      `  pBeforeMulligan: ${fmtPct(result.pBeforeMulligan)} | pAfterMulligan: ${fmtPct(result.pAfterMulligan)} | pFinal: ${fmtPct(result.pFinal)}`,
+      ...result.marginals.map((m) => `  group "${m.name}" (copies=${m.copiesInDeck}, need=${m.need}): open=${fmtPct(m.pBeforeMulligan)}, final=${fmtPct(m.pFinal)}`),
+      ...result.failureBreakdown.map((f) => `  bottleneck "${f.name}": missProb=${fmtPct(f.missProb)}, shareOfTotalFailure=${(f.shareOfTotalFailure * 100).toFixed(1)}%, soleBottleneck=${fmtPct(f.soleBottleneckProb)}`),
+      `  Policy: ${result.mulliganPolicyNote}`,
+    )
+  } else {
+    lines.push(`Prob calc_opp_hold_prob (${result.modelVersion}; exact hypergeometric over known opponent deck):`)
+    for (const t of result.targets) {
+      const zeroTag = t.trueZero ? " [TRUE ZERO: 0 copies in opponent deck]" : ""
+      const scText = t.scenarios.map((s) =>
+        `${s.label}(unseen=${s.unseen},hand=${s.oppHand},rem=${s.remainingCopies}):holdP=${fmtPct(s.holdP)},field=${s.runtimeFieldP}${s.anyMemberP !== undefined ? `,any=${fmtPct(s.anyMemberP)}` : ""}`,
+      ).join(" | ")
+      lines.push(`  ${t.kind} ${t.id} (deckCopies=${t.deckCopies})${zeroTag}: ${scText}`)
+    }
+    lines.push(`  Basis: ${result.basisNote}`)
+  }
+  lines.push(
+    "This is an exact combinatorial calculation over public assumptions, not a measured match win-rate.",
+    `Prob calls used: ${budget.probUsed}/${budget.probMax} (${Math.max(0, budget.probMax - budget.probUsed)} left); Rule sandbox calls used: ${budget.ruleUsed}/${budget.ruleMax}.`,
+  )
+  return lines.join("\n")
 }

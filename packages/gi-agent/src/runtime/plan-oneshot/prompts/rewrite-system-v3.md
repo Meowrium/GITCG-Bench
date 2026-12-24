@@ -14,7 +14,7 @@ This run is the **V3 slow loop**: clean-sheet structural rewrite on the native V
 `counterfactualDiagnosis` must contain **at least one item with `axisKind: "opening"`**, and that item must fill:
 
 - `candidateOpenerDefIds`: the character defIds you are proposing to start with (subset of your own deck);
-- `expectedOpeningLedger`: the rounds-1–2 ledger the change is supposed to buy (dice spent, energy on whom, which burst lands one turn earlier);
+- `expectedOpeningLedger`: the opening-window ledger the change is supposed to buy (resources committed or left on whom, which key win-condition or tempo milestone becomes reachable sooner);
 - `evidenceRef` / `observedAction` / `counterfactualAction` / `expectedMechanismShift` / `structuralChange` as usual.
 
 The ledger must be computed from the card faces above (costs, energy, damage), never from memory. This is the item that breaks the historical opener anchoring: a rewrite that keeps the old first character without an explicit counterfactual is rejected.

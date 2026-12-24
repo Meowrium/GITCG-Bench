@@ -23,9 +23,10 @@
  * 规则编号 #1–#11 见 docs/plans/2026-09-15-strategy-mesh-unification.md §3.4。
  *
  * 2026-09-19（oracle-free 审计 F7/F8）：本文件补齐两条**存在性/词表**校验缺口——
- * F7 = when 侧 defId/tag/实体变量名槽位（`hand.hasCard.<defId>`、`hand.countWithTag.<tag>`、
+ * F7 = when 侧 defId/tag/实体变量名槽位（`hand.hasCard.<defId>` / `hand.countCard.<defId>`、`hand.countWithTag.<tag>`、
  * `hand.attached.<defId>`、`*.hasStatus.<defId>`、`(summons|supports|combatStatus).has.<defId>`、
- * `(summons|supports).<defId>.var.<name>`、`*.equipped.<tag>`、`self.cardPlayedThisTurn.<defId>`、
+ * `(summons|supports).<defId>.var.<name>`、角色附着 / 战斗状态的 `.var.<name>`、
+ * `*.equipped.<tag>`、`self.cardPlayedThisTurn.<defId>`、
  * **`self.cardPlayedThisGame.<defId>`（L1-10 整局计数，判据与上个槽位同源）与
  * `opp.cardPlayedThisGame.<defId>`（对手侧，劝告性 warning，判据同 `opp.hand.hasCardP`）**），
  * F8 = then 侧 `card_tag` / `require_tag` / `prefer_reaction`（类型 + action_case 适用性 +
@@ -221,7 +222,7 @@ function noteFlagRef(field: string, path: string, usage: PlanFlagUsage | undefin
  * - `entities`：实体 defId → 定义。状态 / 装备 / 召唤物 / 支援 / 战斗状态同在这一张表
  *   （运行时 `gameData.entities` 是唯一取数路径，见 fields.ts 的 entityHasTag 与
  *   resolveSequenceField）——`*.hasStatus.<id>`、`(summons|supports|combatStatus).has.<id>`、
- *   `(summons|supports).<id>.var.<name>` 的存在性与区归属判据；
+ *   `(summons|supports).<id>.var.<name>`、角色附着 / 战斗状态变量的存在性与区归属判据；
  * - `attachmentIds`：手牌附着 defId 词表（@gi-tcg/data commons 的 201/202/204/206/207/208，
  *   与 fields.ts 白名单注释同源）——`hand.attached.*` / `hand.<cardDefId>.attached.*` /
  *   `hand.countAttached.*` 的判据；
@@ -298,7 +299,7 @@ interface WhenCharContext {
   selfChars: Set<number>
   /** null = 对手牌表未知，跳过对手侧引用检查 */
   oppChars: Set<number> | null
-  /** 己方牌表行动牌集合（F7：hand.hasCard / hand.<cardDefId>.attached / cardPlayedThisTurn 判据） */
+  /** 己方牌表行动牌集合（F7：hand.hasCard / hand.countCard / hand.<cardDefId>.attached / cardPlayedThisTurn 判据） */
   selfCards: Set<number>
   /** 对手牌表行动牌集合（hasCardP 语义校验用）；null = 未知，给警告 */
   oppCards: Set<number> | null
@@ -362,6 +363,7 @@ const PLAN_VALUE_KEY_RE = /^(defId:([1-9]\d*)|tag:([a-z_][a-z0-9_]*))$/
 // fields.ts 的白名单（FIELD_PATTERNS / SEQUENCE_FIELD_PATTERNS）逐形态对应，
 // 只匹配合法形态（非法形态已被 `unknown field` 拒收，不会走到这里）。
 const HAND_HAS_CARD_RE = /^hand\.hasCard\.(\d+)$/
+const HAND_COUNT_CARD_RE = /^hand\.countCard\.(\d+)$/
 const HAND_COUNT_WITH_TAG_RE = /^hand\.countWithTag\.([a-z_]+)$/
 const HAND_ATTACHED_RE = /^hand\.attached\.(\d+)$/
 const HAND_CARD_ATTACHED_RE = /^hand\.(\d+)\.attached\.(\d+)$/
@@ -377,6 +379,8 @@ const COMBAT_STATUS_HAS_RE = /^(self|opponent)\.combatStatus\.has\.(\d+)$/
 const EQUIPPED_TAG_RE = /^(self|opponent)\.(active|characters\.\d+)\.equipped\.([a-z_]+)$/
 /** `…var.<name>`：变量名 charset 与 fields.ts 的 ENTITY_VAR_NAME_SRC 同域 */
 const ENTITY_VAR_RE = /^(self|opponent)\.(summons|supports)\.(\d+)\.var\.([A-Za-z_][A-Za-z0-9_]{0,63})$/
+const STATUS_VAR_RE = /^(self|opponent)\.(active|characters\.\d+)\.status\.(\d+)\.var\.([A-Za-z_][A-Za-z0-9_]{0,63})$/
+const COMBAT_STATUS_VAR_RE = /^(self|opponent)\.combatStatus\.(\d+)\.var\.([A-Za-z_][A-Za-z0-9_]{0,63})$/
 
 /**
  * L1-6：调和可达性字段的两个形态（**与 fields.ts 的白名单逐形态对应**，只取槽位捕获组）。
@@ -386,6 +390,14 @@ const ENTITY_VAR_RE = /^(self|opponent)\.(summons|supports)\.(\d+)\.var\.([A-Za-
  * 两者的 K 都走 {@link validateTuningReachDomain}（**词表无关**，无版本数据时同样判）。
  */
 const DICE_CAN_REACH_RE = /^dice\.canReach\.(cryo|hydro|pyro|electro|anemo|geo|dendro)Omni\.withinTunings\.(\d+)$/
+
+/**
+ * 方向五：`cand.exists.*` 槽位校核（形状由 fields.ts 的 CAND_EXISTS_PATTERNS 限死；
+ * 这里只取定义 id 做存在性校验）。无 `gameData`（vocab === null）时整批跳过。
+ */
+const CAND_EXISTS_SKILL_RE = /^cand\.exists\.skill\.(\d+)(?:\.(?:kills|killsActive))?$/
+const CAND_EXISTS_CARD_RE = /^cand\.exists\.card\.(\d+)$/
+const CAND_EXISTS_SWITCH_RE = /^cand\.exists\.switch\.(\d+)$/
 
 /**
  * L1-6：`…withinTunings.<K>` 的 K 槽位域校核（0..{@link MAX_TUNING_REACH_K}，正整数形态）。
@@ -552,7 +564,7 @@ function isKnownCardDefId(id: number, ctx: WhenCharContext): boolean {
 }
 
 /**
- * 牌 defId 槽位（`hand.hasCard.<id>` / `hand.<cardDefId>.attached.*` /
+ * 牌 defId 槽位（`hand.hasCard.<id>` / `hand.countCard.<id>` / `hand.<cardDefId>.attached.*` /
  * `self.cardPlayedThisTurn.<id>`）的存在性判定。两档判据（宁漏不误判）：
  * - **有版本数据**：id 不在（己方牌表 ∪ 对手牌表 ∪ 版本定义）里 ⇒ issue —— 该 defId
  *   在整个游戏数据里都不存在，条件恒假（LLM 幻觉 id 的典型形态）；
@@ -608,7 +620,7 @@ function validateWhenRefExistence(
   let m: RegExpExecArray | null
 
   // ── 牌 defId 槽位（牌表判据；无 data 时降级 warning）──────────────────
-  m = HAND_HAS_CARD_RE.exec(field)
+  m = HAND_HAS_CARD_RE.exec(field) ?? HAND_COUNT_CARD_RE.exec(field)
   if (m) {
     checkCardDefRef(field, path, Number(m[1]), ctx, issues, warnings)
     return
@@ -674,7 +686,7 @@ function validateWhenRefExistence(
   // ── 实体 defId 槽位（只有 gameData 词表可判：无 data 即跳过）──────────
   m = HAND_ATTACHED_RE.exec(field)
   if (m) {
-    if (vocab !== null && !vocab.attachmentIds.has(Number(m[1]))) {
+  if (vocab !== null && !vocab.attachmentIds.has(Number(m[1]))) {
       issues.push(fail(path, unknownAttachmentMessage(field, Number(m[1]), vocab.label)))
     }
     return
@@ -694,6 +706,24 @@ function validateWhenRefExistence(
     const id = Number(m[3])
     if (vocab !== null && !vocab.entities.has(id)) {
       issues.push(fail(path, `entity ${id} is not defined in ${vocab.label} (${field} can never be true — this rule can never match)`))
+    }
+    return
+  }
+  m = STATUS_VAR_RE.exec(field)
+  if (m) {
+    // 与 hasStatus 一样只校实体存在性和可见变量名，不按 type 限死：
+    // character.entity 同时容纳 status 与装备（如赌徒的耳环 312004.usage）。
+    const id = Number(m[3])
+    const name = m[4]
+    const def = vocab?.entities.get(id)
+    if (vocab !== null && !def) {
+      issues.push(fail(path, `entity ${id} is not defined in ${vocab.label} (${field} can never be true — this rule can never match)`))
+    } else if (vocab !== null && def) {
+      if (def.visibleVarName === null) {
+        issues.push(fail(path, `entity ${id} exposes no visible variable in ${vocab.label} (the RPC view exposes at most one variable per entity; ${field} is always unknown, so the whole when is false)`))
+      } else if (def.visibleVarName !== name) {
+        issues.push(fail(path, `entity ${id} exposes the visible variable "${def.visibleVarName}" only, not "${name}" (the RPC view exposes exactly one variable per entity; ${field} is always unknown, so the whole when is false — never read a name mismatch as 0)`))
+      }
     }
     return
   }
@@ -717,6 +747,22 @@ function validateWhenRefExistence(
       issues.push(fail(path, `entity ${id} is not defined in ${vocab.label} (${field} can never be true — this rule can never match)`))
     } else if (def.type !== "combatStatus") {
       issues.push(fail(path, `entity ${id} is a ${def.type} in ${vocab.label}, so it can never sit in the combatStatus area (${field} can never be true — this rule can never match)`))
+    }
+    return
+  }
+  m = COMBAT_STATUS_VAR_RE.exec(field)
+  if (m && vocab !== null) {
+    const id = Number(m[2])
+    const name = m[3]
+    const def = vocab.entities.get(id)
+    if (!def) {
+      issues.push(fail(path, `entity ${id} is not defined in ${vocab.label} (${field} can never be true — this rule can never match)`))
+    } else if (def.type !== "combatStatus") {
+      issues.push(fail(path, `entity ${id} is a ${def.type} in ${vocab.label}, so it can never sit in the combatStatus area (${field} can never be true — this rule can never match)`))
+    } else if (def.visibleVarName === null) {
+      issues.push(fail(path, `entity ${id} exposes no visible variable in ${vocab.label} (the RPC view exposes at most one variable per entity; ${field} is always unknown, so the whole when is false)`))
+    } else if (def.visibleVarName !== name) {
+      issues.push(fail(path, `entity ${id} exposes the visible variable "${def.visibleVarName}" only, not "${name}" (the RPC view exposes exactly one variable per entity; ${field} is always unknown, so the whole when is false — never read a name mismatch as 0)`))
     }
     return
   }
@@ -750,6 +796,32 @@ function validateWhenRefExistence(
   if (m) {
     if (vocab !== null && !vocab.entityTags.has(m[3])) {
       issues.push(fail(path, `unknown tag "${m[3]}": no entity definition in ${vocab.label} carries it, so ${field} is always false (the tag vocabulary is the one hand.countWithTag uses)`))
+    }
+    return
+  }
+
+  // ── 方向五：cand.exists.* 的定义 id 存在性（防幻觉 id）────────────────
+  m = CAND_EXISTS_SKILL_RE.exec(field)
+  if (m) {
+    const skillDefId = Number(m[1])
+    if (vocab !== null && !vocab.skillOwner.has(skillDefId)) {
+      issues.push(fail(path, `skill ${skillDefId} is not a playable skill definition in ${vocab.label} (${field} can never match a legal candidate — use a skill defId printed as "#<id>" on the deck-detail skill lines)`))
+    }
+    return
+  }
+  m = CAND_EXISTS_CARD_RE.exec(field)
+  if (m) {
+    const cardDefId = Number(m[1])
+    if (vocab !== null && !vocab.entities.has(cardDefId)) {
+      issues.push(fail(path, `card ${cardDefId} is not a card definition in ${vocab.label} (${field} can never be true — this rule can never match)`))
+    }
+    return
+  }
+  m = CAND_EXISTS_SWITCH_RE.exec(field)
+  if (m) {
+    const charDefId = Number(m[1])
+    if (vocab !== null && !vocab.characters.has(charDefId)) {
+      issues.push(fail(path, `character ${charDefId} is not a character definition in ${vocab.label} (${field} can never be true — this rule can never match)`))
     }
     return
   }
@@ -925,7 +997,21 @@ function validateFlagKeys(
   sequenceFields: boolean,
   usage: PlanFlagUsage,
 ): void {
-  const raw = rule as unknown as Record<string, unknown>
+  validateFlagFields(rule as unknown as Record<string, unknown>, path, issues, sequenceFields, usage)
+}
+
+/**
+ * 通用旗标写侧校验（规则本体与 `thenFallbacks[]` 选项共用同一实现）：
+ * `sets`（对局作用域）/ `setsTurn`（回合作用域）必须是旗名数组，且名字满足
+ * `^[A-Za-z][A-Za-z0-9_]{0,31}$`。F5 off 模式两键按未知键拒收。
+ */
+function validateFlagFields(
+  raw: Record<string, unknown>,
+  path: string,
+  issues: PlanValidationIssue[],
+  sequenceFields: boolean,
+  usage: PlanFlagUsage,
+): void {
   if (!sequenceFields) {
     for (const key of ["sets", "setsTurn"] as const) {
       if (raw[key] !== undefined) issues.push(fail(`${path}.${key}`, `unknown key: ${key} (sequence fields are off)`))
@@ -948,6 +1034,50 @@ function validateFlagKeys(
       else usage.setTurn.add(name)
     })
   }
+}
+
+/**
+ * 方向一（`thenFallbacks`）校验：非空数组（长度 1..4），每项对象仅接受
+ * `then` / `sets` / `setsTurn` / `reason`；`.then` 复用 `validateThenSpec`（单一实现），
+ * `.sets` / `.setsTurn` 复用 `validateFlagFields`（同一旗标校验器）。
+ */
+function validateThenFallbacks(
+  rule: DecisionRuleV1,
+  path: string,
+  deckCards: Set<number>,
+  issues: PlanValidationIssue[],
+  charCtx: WhenCharContext | undefined,
+  warnings: PlanValidationIssue[] | undefined,
+  sequenceFields: boolean,
+  usage: PlanFlagUsage,
+): void {
+  const raw = (rule as unknown as Record<string, unknown>).thenFallbacks
+  if (raw === undefined) return
+  const base = `${path}.thenFallbacks`
+  if (!Array.isArray(raw)) {
+    issues.push(fail(base, "thenFallbacks must be an array of fallback options {then, sets?, setsTurn?, reason?}"))
+    return
+  }
+  if (raw.length === 0) {
+    issues.push(fail(base, "thenFallbacks must be a non-empty array (omit the key to remove the fallback chain)"))
+    return
+  }
+  if (raw.length > 4) {
+    issues.push(fail(base, `thenFallbacks accepts 1..4 options (got ${raw.length}; recommended 1-3 — keep the chain short)`))
+  }
+  raw.forEach((item, i) => {
+    const itemPath = `${base}[${i}]`
+    if (!isPlainObject(item)) {
+      issues.push(fail(itemPath, `thenFallback option must be an object {then, sets?, setsTurn?, reason?} (got ${typeLabelOf(item)})`))
+      return
+    }
+    checkKeys(item, itemPath, ["then", "sets", "setsTurn", "reason"], issues)
+    if (item.reason !== undefined && (typeof item.reason !== "string" || item.reason.length === 0)) {
+      issues.push(fail(`${itemPath}.reason`, "reason must be a non-empty string when provided"))
+    }
+    validateThenSpec(item.then as DecisionRuleV1["then"] | undefined, `${itemPath}.then`, deckCards, issues, charCtx, warnings, rule.when)
+    validateFlagFields(item, itemPath, issues, sequenceFields, usage)
+  })
 }
 
 /**
@@ -1995,12 +2125,14 @@ function validateRule(
     issues.push(fail(path, `rule must be an object {priority, then, reason} (got ${typeLabelOf(rule)})`))
     return
   }
-  if (charCtx?.strictRaw) checkKeys(rule, path, ["priority", "when", "then", "reason", "sets", "setsTurn", "insertBefore"], issues)
+  if (charCtx?.strictRaw) checkKeys(rule, path, ["priority", "when", "then", "reason", "sets", "setsTurn", "insertBefore", "thenFallbacks"], issues)
   if (typeof rule.priority !== "number" || !Number.isFinite(rule.priority)) {
     issues.push(fail(`${path}.priority`, "priority must be a finite number", true))
   }
   if (rule.insertBefore !== undefined) {
-    if (path.startsWith("intents[")) {
+    if (path.startsWith("reflexRules[")) {
+      issues.push(fail(`${path}.insertBefore`, "insertBefore is not supported on reflexRules: Tier 0 rules always precede every script, intent-local, phase and global-default rule"))
+    } else if (path.startsWith("intents[")) {
       issues.push(fail(`${path}.insertBefore`, "insertBefore is only supported on floor rules (rules[] / phases[].rules[]), not on intents[].rules[] — intent local rules already run local-first while their intent is active"))
     } else if (typeof rule.insertBefore !== "string" || !INSERT_BEFORE_RE.test(rule.insertBefore)) {
       issues.push(fail(`${path}.insertBefore`, `insertBefore must be "global:<priority>", "phase:<phaseId>:<priority>", or "intent:<intentId>:<priority>" (got ${JSON.stringify(rule.insertBefore)})`))
@@ -2012,6 +2144,7 @@ function validateRule(
   validateFlagKeys(rule, path, issues, sequenceFields, usage)
   // then 子句（#16 的单一实现）：形态非法 ⇒ 与抽取前一样**提前返回**（跳过 reason 检查）
   if (!validateThenSpec(rule.then, `${path}.then`, deckCards, issues, charCtx, warnings, rule.when)) return
+  validateThenFallbacks(rule, path, deckCards, issues, charCtx, warnings, sequenceFields, usage)
   if (typeof rule.reason !== "string" || rule.reason.length === 0) {
     issues.push(fail(`${path}.reason`, "reason is required (enters trace & reflection attribution)"))
   }
@@ -2031,6 +2164,27 @@ function checkPriorityUniqueness(rules: readonly DecisionRuleV1[], path: string,
     }
     seen.set(r.priority, i)
   })
+}
+
+/** GamePlanV2 的 Tier 0 规则复用普通决策规则的完整结构与字段白名单。 */
+function validateReflexRules(
+  rawRules: unknown,
+  deckCards: Set<number>,
+  issues: PlanValidationIssue[],
+  charCtx: WhenCharContext,
+  warnings: PlanValidationIssue[],
+  sequenceFields: boolean,
+  usage: PlanFlagUsage,
+): number {
+  if (rawRules === undefined) return 0
+  if (!Array.isArray(rawRules)) {
+    issues.push(fail("reflexRules", "reflexRules must be an array (possibly empty)"))
+    return 0
+  }
+  const rules = rawRules as DecisionRuleV1[]
+  rules.forEach((rule, index) => validateRule(rule, `reflexRules[${index}]`, deckCards, issues, charCtx, warnings, sequenceFields, usage))
+  checkPriorityUniqueness(rules, "reflexRules", issues)
+  return rules.length
 }
 
 // ── 决策面单元（零规则闸 / 近退化判据 / 纯壳 warning 的单一来源）─────────────────
@@ -2110,6 +2264,7 @@ function decisionSurfaceUnitsOf(
     if (!Array.isArray(list)) return
     for (const rule of list) units.push(decisionUnitOfRule(rule))
   }
+  if (plan.version === "GamePlanV2") appendRules((plan as { reflexRules?: unknown }).reflexRules)
   appendRules((plan as { rules?: unknown }).rules)
   const phases = (plan as { phases?: unknown }).phases
   if (Array.isArray(phases)) {
@@ -2856,7 +3011,7 @@ export function validateGamePlan(
   }
   if (opts?.strictRaw) {
     const allowedTopKeys = (plan as { version?: unknown }).version === "GamePlanV2"
-      ? ["version", "planId", "parentPlanId", "derivedFromPlanId", "createdAt", "author", "context", "predictions", "opening", "selectCard", "onDefeatChooseActive", "handPolicy", "localSearch", "phases", "rules", "intents", "fallback", "sampling", "roles", "budget", "values", "chance"]
+      ? ["version", "planId", "parentPlanId", "derivedFromPlanId", "createdAt", "author", "context", "predictions", "opening", "selectCard", "onDefeatChooseActive", "handPolicy", "localSearch", "phases", "rules", "intents", "reflexRules", "fallback", "sampling", "roles", "budget", "values", "chance"]
       : ["version", "planId", "parentPlanId", "derivedFromPlanId", "createdAt", "author", "context", "predictions", "opening", "selectCard", "onDefeatChooseActive", "handPolicy", "localSearch", "phases", "rules", "fallback", "sampling", "roles", "budget", "values", "chance"]
     checkKeys(plan, "", allowedTopKeys, issues)
     checkKeys(plan.context, "context", ["deckCode", "opponent", "gameVersion"], issues)
@@ -3425,6 +3580,9 @@ export function validateGamePlan(
     plan.rules.forEach((rule, i) => validateRule(rule, `rules[${i}]`, deckCards, issues, charCtx, warnings, sequenceFields, usage))
     checkPriorityUniqueness(plan.rules, "rules", issues)
   }
+  const reflexRuleCount = isV2
+    ? validateReflexRules((plan as GamePlanV2).reflexRules, deckCards, issues, charCtx, warnings, sequenceFields, usage)
+    : 0
   // ── V2 intent 层（§3.4 #1–#11；仅 version === "GamePlanV2"）────────────
   // 放在全局规则之后：局部规则与全局规则共用同一 validateRule/usage 通道（flag 置位/引用
   // 账跨二处合并统计），#11 需要先拿到意图局部规则总数。
@@ -3457,10 +3615,10 @@ export function validateGamePlan(
     ? scriptStepUnitCountOf((plan as GamePlanV2).intents)
     : 0
   if (intentCount === 0) {
-    if (totalRules === 0) {
+    if (totalRules + reflexRuleCount === 0) {
       issues.push(fail("rules", "plan has zero rules (100% fallback is not a valid decision tree; output substantive rules)"))
     }
-  } else if (totalRules + intentRuleCount + intentScriptStepCount === 0) {
+  } else if (totalRules + reflexRuleCount + intentRuleCount + intentScriptStepCount === 0) {
     issues.push(fail("rules", "plan has zero rules across global + phases + intents and no usable script step (100% fallback is not a valid decision tree; output substantive rules, or intent-local rules / script steps when the intents carry the policy)"))
   }
 
@@ -3715,8 +3873,10 @@ function validateStrictV2IntentGuards(
  * 体在 V1 字段之外只对 `intents` 做增量处理——**V1 输入下逐字节不变**（`intents`
  * 缺省 ⇒ 该分支 no-op，不会凭空写入键，planId 不受影响）。
  */
-interface MutablePlanV1V2 extends GamePlanV1 {
+interface MutablePlanV1V2 extends Omit<GamePlanV1, "version"> {
+  version: "GamePlanV1" | "GamePlanV2"
   intents?: PlanIntentV2[]
+  reflexRules?: DecisionRuleV1[]
 }
 
 /**
@@ -3953,12 +4113,21 @@ export function normalizePlanNumericFields<T extends AnyGamePlanV1V2>(plan: T): 
       }
     }
   }
+  if (out.version === "GamePlanV2" && out.reflexRules !== undefined) {
+    out.reflexRules = arr(out.reflexRules) ?? []
+  }
+  const reflexRules = out.version === "GamePlanV2" ? out.reflexRules ?? [] : []
+  const reflexRuleSet = new Set<unknown>(reflexRules)
   const allRules = [
     ...(out.rules ?? []),
+    ...reflexRules,
     ...(out.phases ?? []).flatMap((p) => (isPlainObject(p) && Array.isArray(p.rules) ? p.rules : [])),
   ]
   for (const r of allRules) {
     if (!isPlainObject(r)) continue
+    if (reflexRuleSet.has(r) && typeof (r as { priority?: unknown }).priority === "string") {
+      r.priority = Number((r as { priority?: unknown }).priority)
+    }
     normalizeRuleNumericFields(r, toNum)
   }
   for (const p of out.phases ?? []) {
@@ -4010,12 +4179,21 @@ export function normalizePlanNumericFields<T extends AnyGamePlanV1V2>(plan: T): 
 /** 单条规则的数值字段规范化（全局 / phase / intent 局部共用同一实现；畸形成员由调用方守卫） */
 function normalizeRuleNumericFields(r: DecisionRuleV1, toNum: (v: unknown) => unknown): void {
   if (!isPlainObject(r)) return
-  if (typeof r.then?.card_def_id === "string") r.then.card_def_id = Number(r.then.card_def_id)
-  if (typeof r.then?.target === "string") {
-    // 数字 target（角色 defId，或支援牌的支援 defId）：字符串化 id 归一回数字（"1605" → 1605），
-    // 否则 matchTarget 的 typeof number 检查直接 return false → 运行时死规则。
-    // opponent.active / opponent.benched 等字符串哨兵保持原样（toNum 不转换）。
-    r.then.target = toNum(r.then.target) as number | "opponent.active" | "opponent.benched"
+  const normalizeThen = (then: DecisionRuleV1["then"] | undefined): void => {
+    if (!isPlainObject(then)) return
+    if (typeof then.card_def_id === "string") then.card_def_id = Number(then.card_def_id)
+    if (typeof then.target === "string") {
+      // 数字 target（角色 defId，或支援牌的支援 defId）：字符串化 id 归一回数字（"1605" → 1605），
+      // 否则 matchTarget 的 typeof number 检查直接 return false → 运行时死规则。
+      // opponent.active / opponent.benched 等字符串哨兵保持原样（toNum 不转换）。
+      then.target = toNum(then.target) as number | "opponent.active" | "opponent.benched"
+    }
+  }
+  normalizeThen(r.then)
+  if (Array.isArray(r.thenFallbacks)) {
+    for (const option of r.thenFallbacks) {
+      if (isPlainObject(option)) normalizeThen(option.then)
+    }
   }
   // F4：anyOf 成员与顶层原子同样规范化（组内成员逐条走同一通道）
   normalizeWhenValues(r.when, toNum)
@@ -4122,6 +4300,13 @@ export function autoRepairPlan<T extends AnyGamePlanV1V2>(
     out.rules = filterRules(out.rules, (i) => `rules[${i}]`, ruleAlive)
   } else if (out.rules !== undefined) {
     malformedNote("rules", out.rules)
+  }
+  if (out.version === "GamePlanV2") {
+    if (Array.isArray(out.reflexRules)) {
+      out.reflexRules = filterRules(out.reflexRules, (i) => `reflexRules[${i}]`, ruleAlive)
+    } else if (out.reflexRules !== undefined) {
+      malformedNote("reflexRules", out.reflexRules)
+    }
   }
   if (Array.isArray(out.phases)) {
     out.phases = out.phases.map((p, i) => {
@@ -4309,5 +4494,9 @@ export function computePlanId(plan: PlanIdInput): string {
     sampling: _sampling,
     ...rest
   } = plan
+  // Tier 0 的空数组与省略完全等价；只有实际规则进入内容寻址。
+  if ("reflexRules" in rest && Array.isArray(rest.reflexRules) && rest.reflexRules.length === 0) {
+    delete rest.reflexRules
+  }
   return createHash("sha256").update(stableStringify(rest)).digest("hex").slice(0, 12)
 }

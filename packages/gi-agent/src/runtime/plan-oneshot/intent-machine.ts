@@ -120,6 +120,24 @@ export interface IntentIndex {
   entryOrder: readonly PlanIntentV2[]
 }
 
+/**
+ * 意图执行策略（`PlanPlayerIOOptions.intentExecutionPolicy` 的同一字面集）。
+ *
+ * - `default`：现行原链（逐字节不变）；
+ * - `entry-reeval/1`：停留在当前意图时，进入规则链前按 `entryOrder` 重评入口；
+ * - `pre-fallback/1`：仅在即将回落到 phase / global / fallback 层时，在独立副本上
+ *   试选同层其他就绪意图的可执行局部动作（借用一拍）。
+ */
+export type IntentExecutionPolicy = "default" | "entry-reeval/1" | "pre-fallback/1"
+
+/** 按 `entryOrder` 列出全部 `entry_when` 成立的就绪意图（纯只读，无副作用） */
+export function readyEntryIntents(
+  index: IntentIndex,
+  evalAll: (when: readonly WhenConditionV1[] | undefined) => boolean,
+): PlanIntentV2[] {
+  return index.entryOrder.filter((intent) => evalAll(intent.entry_when))
+}
+
 /** 空/缺省 intents ⇒ null（退化情形：整条意图通路 no-op，行为与 V1 等价） */
 export function buildIntentIndex(intents: readonly PlanIntentV2[] | undefined): IntentIndex | null {
   if (!intents || intents.length === 0) return null
@@ -154,6 +172,8 @@ export interface IntentStepResult {
   verdict: { id: string; verdict: IntentVerdictV2 } | null
   /** 进入时点的 entry_priority（仅 transition === "entry" 时给出；溯源用） */
   entryPriority?: number
+  /** Arm 1：本决策点发生入口重评切换时的来源/目标（仅 `entry-reeval/1`） */
+  reeval?: { from: string; to: string; entryPriority: number }
 }
 
 export interface IntentStepOptions {
@@ -165,6 +185,8 @@ export interface IntentStepOptions {
   evalAll: (when: readonly WhenConditionV1[] | undefined) => boolean
   /** 析取求值器（success/fail/interrupt；省略/空 = false） */
   evalAny: (when: readonly WhenConditionV1[] | undefined) => boolean
+  /** 执行策略（缺省 `default`）；`entry-reeval/1` 时启用入口重评 */
+  executionPolicy?: IntentExecutionPolicy
 }
 
 /**
@@ -172,7 +194,7 @@ export interface IntentStepOptions {
  * 无意图层（index === null）时为恒等 no-op（V1 路径零行为 delta）。
  */
 export function stepIntent(opts: IntentStepOptions): IntentStepResult {
-  const { index, slot, evalAll, evalAny } = opts
+  const { index, slot, evalAll, evalAny, executionPolicy = "default" } = opts
   if (index === null) {
     return { activeIntentId: slot.currentIntentId, transition: null, from: null, verdict: null }
   }
@@ -181,6 +203,7 @@ export function stepIntent(opts: IntentStepOptions): IntentStepResult {
   let from: string | null = null
   let verdict: IntentStepResult["verdict"] = null
   let entryPriority: number | undefined
+  let reeval: IntentStepResult["reeval"]
 
   // 陈旧指针自愈（计划被替换 / id 不存在）：视为无意图，交给 C) 重新仲裁
   if (slot.currentIntentId !== null && !index.byId.has(slot.currentIntentId)) {
@@ -232,6 +255,25 @@ export function stepIntent(opts: IntentStepOptions): IntentStepResult {
       clearScriptProgress(slot)
     }
     // 无命中 ⇒ 停留原意图（不报 stuck、不退出，§4.2 B 的明确语义）
+    // Arm 1（entry-reeval/1）：仅在"仍停留在原意图（无判定/无显式边）"时重评入口。
+    // 目标意图若只是当前意图本身 ⇒ 保留原计数与脚本游标；切换新意图 ⇒ 重置二者。
+    // `horizon.min` 闸：min 缺省 = 不闸；max / interrupt 已在 A) 处理，不受影响。
+    if (executionPolicy === "entry-reeval/1" && transition === null) {
+      const min = current.horizon?.min
+      const minGateOpen = min === undefined || slot.actionsSinceEntry >= min
+      const topReady = minGateOpen
+        ? index.entryOrder.find((intent) => evalAll(intent.entry_when))
+        : undefined
+      if (topReady !== undefined && topReady.id !== current.id) {
+        slot.currentIntentId = topReady.id
+        slot.actionsSinceEntry = 0
+        clearScriptProgress(slot)
+        transition = "entry"
+        from = current.id
+        entryPriority = topReady.entry_priority
+        reeval = { from: current.id, to: topReady.id, entryPriority: topReady.entry_priority }
+      }
+    }
   }
 
   // ── C) 多入口恢复（A)/B) 之后仍无活跃意图时）────────────────────────
@@ -251,6 +293,7 @@ export function stepIntent(opts: IntentStepOptions): IntentStepResult {
 
   const result: IntentStepResult = { activeIntentId: slot.currentIntentId, transition, from, verdict }
   if (entryPriority !== undefined) result.entryPriority = entryPriority
+  if (reeval !== undefined) result.reeval = reeval
   return result
 }
 

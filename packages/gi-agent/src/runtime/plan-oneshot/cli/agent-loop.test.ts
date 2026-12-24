@@ -582,6 +582,110 @@ describe("runAgentLoop", () => {
     expect(outcome.stats.finalAttempts).toBe(3)
   })
 
+  it("finalGate：无 redirectMessage 时旧版打回文案逐字节不变", async () => {
+    const fixture: Fixture = { calls: [] }
+    const outcome = await runAgentLoop({
+      ...BASE,
+      maxTurns: 3,
+      resolveModules: makeResolver(),
+      finalGate: async () => ({ passed: false, report: "合并计划与原计划一致——无修订" }),
+      responder: makeResponder([
+        JSON.stringify({ action: "final", plan: { good: true } }),
+        JSON.stringify({ action: "final", plan: { good: true } }),
+        JSON.stringify({ action: "final", plan: { good: true } }),
+      ], fixture),
+    })
+    expect(outcome.status).toBe("final")
+    const feedback = fixture.calls[1]!.messages.at(-1)?.content ?? ""
+    expect(feedback).toContain(
+      "final passed validation but failed the closing check (attempt 1; the 3rd final is force-accepted):\n"
+      + "合并计划与原计划一致——无修订\n"
+      + "Confirm it is correct and final again (forced acceptance), or keep revising (2 turns left).",
+    )
+  })
+
+  it("finalGate redirectMessage：首次 final 退回、不套 forced-acceptance 文案；受理的 telemetry 查询买 +1 轮后二次 final 放行", async () => {
+    let gateCalls = 0
+    let redirects = 0
+    let telemetryAccepted = 0
+    const positions: Array<{ turn: number; remaining: number } | undefined> = []
+    const fixture: Fixture = { calls: [] }
+    const outcome = await runAgentLoop({
+      ...BASE,
+      label: "reflect",
+      maxTurns: 4,
+      resolveModules: makeResolver(),
+      applySandbox: async (payload: unknown) => {
+        const tool = (payload as { tool?: string }).tool
+        if (tool === "query_temporal_aliasing") {
+          telemetryAccepted += 1
+          return { ok: true, feedback: "telemetry reading", pool: "telemetry" as const }
+        }
+        return { ok: false, feedback: "not a rule tool", pool: "rule" as const }
+      },
+      sandboxCorrection: { max: 0, telemetryMax: 2 },
+      finalGate: async (_result, pos) => {
+        gateCalls++
+        positions.push(pos)
+        if (redirects === 0 && telemetryAccepted === 0 && (pos?.remaining ?? 0) >= 1) {
+          redirects += 1
+          return {
+            passed: false,
+            report: "telemetry query required once before finalizing (telemetryCallsUsed=0)",
+            redirectMessage: "REDIRECT: run a query first",
+          }
+        }
+        return { passed: true, report: "ok" }
+      },
+      responder: makeResponder([
+        JSON.stringify({ action: "final", plan: { good: true } }),
+        JSON.stringify({ action: "sandbox", tool: "query_temporal_aliasing" }),
+        JSON.stringify({ action: "final", plan: { good: true } }),
+      ], fixture),
+    })
+    expect(outcome.status).toBe("final")
+    expect(gateCalls).toBe(2)
+    expect(redirects).toBe(1)
+    expect(outcome.stats.turns).toBe(3)
+    expect(outcome.stats.finalAttempts).toBe(2)
+    expect(outcome.stats.gatedFinals).toBe(1)
+    expect(outcome.stats.sandbox?.telemetryCorGranted).toBe(1)
+    expect(positions[0]).toEqual({ turn: 1, remaining: 3 })
+    const redirectFeedback = fixture.calls[1]!.messages.at(-1)?.content ?? ""
+    expect(redirectFeedback).toContain("REDIRECT: run a query first")
+    expect(redirectFeedback).not.toContain("Confirm it is correct and final again (forced acceptance)")
+    expect(redirectFeedback).not.toContain("final passed validation but failed the closing check")
+    // 查询受理后的第二个 final 直接通过，不再退回
+    const secondFinalFeedback = fixture.calls[2]!.messages.at(-1)?.content ?? ""
+    expect(secondFinalFeedback).toContain("telemetry reading")
+    expect(secondFinalFeedback).not.toContain("REDIRECT: run a query first")
+  })
+
+  it("finalGate redirectMessage：remaining === 0 时回调拿到位置但仍不拦截（放行）", async () => {
+    let gateCalls = 0
+    const positions: Array<{ turn: number; remaining: number } | undefined> = []
+    const outcome = await runAgentLoop({
+      ...BASE,
+      label: "reflect",
+      maxTurns: 1,
+      resolveModules: makeResolver(),
+      finalGate: async (_result, pos) => {
+        gateCalls++
+        positions.push(pos)
+        // 模拟 reflect 的 require-query 条件：remaining >= 1 才退回
+        if ((pos?.remaining ?? 0) >= 1) {
+          return { passed: false, report: "would redirect", redirectMessage: "REDIRECT" }
+        }
+        return { passed: true, report: "ok" }
+      },
+      responder: makeResponder([JSON.stringify({ action: "final", plan: { good: true } })]),
+    })
+    expect(outcome.status).toBe("final")
+    expect(gateCalls).toBe(1)
+    expect(positions[0]).toEqual({ turn: 1, remaining: 0 })
+    expect(outcome.stats.gatedFinals).toBe(0)
+  })
+
   it("content 为空但思考链含完整命令 JSON：提取为输出并执行（salvaged 计数）", async () => {
     const fixture: Fixture = { calls: [] }
     const outcome = await runAgentLoop({
@@ -2260,6 +2364,59 @@ describe("runAgentLoop · sandbox correction rounds (WP4)", () => {
     } as never)
     // 第 2 次工具发生在 turn=2（生产轮最后一轮）⇒ remaining=0，而不是被追加轮抬高
     expect(positions).toEqual([{ turn: 1, remaining: 1 }, { turn: 2, remaining: 0 }])
+  })
+
+  it("⑦ 拆池 COR（rule<=2 + prob<=2）：两种工具各受理 2 次合计追加 4 轮，且第 3 次 prob 不再加轮", async () => {
+    const probCmd = JSON.stringify({
+      action: "sandbox",
+      tool: "calc_dice_feasibility",
+      requirements: [{ kind: "aligned", count: 3 }],
+    })
+    const fixture: Fixture = { calls: [] }
+    let acceptedProb = 0
+    const outcome = await runAgentLoop({
+      ...BASE,
+      maxTurns: 2,
+      applySandbox: async (payload: unknown) => {
+        const tool = (payload as { tool?: string }).tool
+        if (tool === "calc_dice_feasibility") {
+          if (acceptedProb >= 2) return { ok: false, pool: "prob", feedback: "prob budget exhausted" }
+          acceptedProb += 1
+          return { ok: true, pool: "prob", feedback: "prob ok" }
+        }
+        return { ok: true, pool: "rule", feedback: "rule ok" }
+      },
+      sandboxCorrection: { max: 2, probMax: 2 },
+      // 2 prob + 2 rule + 1 rejected prob + draft + final = 7 requests (base 2 + 4 granted COR = 6 max, turn7?! Wait: maxTurns=2 + 4 COR = 6! Wait: rejected prob doesn't grant turn so use 6 turns: prob, prob, rule, rule, draft, final = 6!)
+      responder: makeResponder([probCmd, probCmd, sandboxCmd, sandboxCmd, draftGood, finalGood], fixture),
+      resolveModules: makeResolver(),
+    } as never)
+    expect(outcome.status).toBe("final")
+    expect(fixture.calls).toHaveLength(6)
+    expect(outcome.stats.sandbox?.probCorMax).toBe(2)
+    expect(outcome.stats.sandbox?.probCorGranted).toBe(2)
+    expect(outcome.stats.sandbox?.ruleCorMax).toBe(2)
+    expect(outcome.stats.sandbox?.ruleCorGranted).toBe(2)
+    expect(outcome.stats.sandbox?.corMax).toBe(4)
+    expect(outcome.stats.sandbox?.corGranted).toBe(4)
+  })
+
+  it("⑧ matched 控制臂（allowExtendedRuleMax: true, max: 4）：rule COR 放宽到 4", async () => {
+    const fixture: Fixture = { calls: [] }
+    const outcome = await runAgentLoop({
+      ...BASE,
+      maxTurns: 1,
+      applySandbox: async () => ({ ok: true, pool: "rule", feedback: "rule ok" }),
+      sandboxCorrection: { max: 4, allowExtendedRuleMax: true },
+      responder: makeResponder([sandboxCmd, sandboxCmd, sandboxCmd, sandboxCmd, finalGood], fixture),
+      resolveModules: makeResolver(),
+    } as never)
+    expect(outcome.status).toBe("final")
+    expect(fixture.calls).toHaveLength(5)
+    expect(outcome.stats.sandbox?.corMax).toBe(4)
+    expect(outcome.stats.sandbox?.ruleCorMax).toBe(4)
+    expect(outcome.stats.sandbox?.ruleCorGranted).toBe(4)
+    expect(outcome.stats.sandbox?.corGranted).toBe(4)
   })
 })
 

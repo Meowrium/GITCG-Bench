@@ -6,9 +6,9 @@ import type { GamePlanV1 } from "../game-plan-v1.js"
 import type { GamePlanV2 } from "../game-plan-v2.js"
 import { computePlanId } from "../validate.js"
 import { TURN_SOLVER_DISABLED } from "./turn-solver-config.js"
-import { V4_PLAN_FEATURES, type V4RunConfigV1 } from "./v4-behavior-id.js"
+import { ROUTE_A_PLAN_FEATURES, type V4RunConfigV1 } from "./v4-behavior-id.js"
 
-export const V4_EXPRESSION_FIXTURE: V4RunConfigV1 = { schema: "v4-runtime-config/1", planFeatures: V4_PLAN_FEATURES, turnSolver: TURN_SOLVER_DISABLED }
+export const V4_EXPRESSION_FIXTURE: V4RunConfigV1 = { schema: "v4-runtime-config/1", planFeatures: ROUTE_A_PLAN_FEATURES, turnSolver: TURN_SOLVER_DISABLED }
 
 /** Real deck IDs but synthetic decisions. Requires no match, evidence data or network. */
 export function withExpressionFields(base: GamePlanV1, lastRound = 3): GamePlanV2 {

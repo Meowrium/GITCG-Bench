@@ -50,6 +50,8 @@
  *   伪码在游标算术（`scriptStepIndex = rule.scriptStep + 1`）与 exhausted 判据
  *   （`step = steps.length`）里逐处使用 0-based 游标值，1-based 会让两处都错位。
  * - ablate 的合成新增规则标记 `add:` 继续整体前置（如 `add:single:hongniu:global:3`）。
+ * - Tier 0 全局反射层：`reflex:<priority>`；层化形态为 `general:reflex:<priority>` /
+ *   `single:<label>:reflex:<priority>`。旧 RuleScope 保持不变，扩展只落在 RuleKeyScope。
  *
  * 全仓库拼键/解析一律收敛到本模块（trace finalize / plan-player-io thenMiss /
  * plan-replay / cli/modules / eval-game / plan-patch / run-plan-ablate /
@@ -64,9 +66,14 @@ import type { DecisionRuleV1, GamePlanV1 } from "./game-plan-v1.js"
  * 后者反向依赖本模块的 `formatRuleKey`，会成环）。GamePlanV1 / GamePlanV2 都可赋给
  * 本类型 ⇒ 调用方（trace finalize / agent-loop / reflect / plan-replay / 测试）无需转型。
  */
-export type RuleKeyPlanView = Omit<GamePlanV1, "version"> & { version: string }
+export type RuleKeyPlanView = Omit<GamePlanV1, "version"> & {
+  version: string
+  reflexRules?: DecisionRuleV1[]
+}
 
 export type RuleScope = "global" | "phase" | "opening" | "script"
+/** 归因键的扩展作用域；保留旧 RuleScope 联合，避免既有按旧闭集建表的消费者被迫改键面。 */
+export type RuleKeyScope = RuleScope | "reflex"
 /** 层维度：portfolio 的 general/single（层前缀）与 GamePlanV2 的 intent（意图局部，§4.4） */
 export type RuleLayer = "general" | "single" | "intent"
 
@@ -93,7 +100,7 @@ export interface ParsedRuleKey {
    * 消费侧一律走 {@link parsedIntentIdOf} 读意图维度，不要各自判两处。
    */
   intentId?: string
-  scope: RuleScope
+  scope: RuleKeyScope
   /** scope === "phase" 时必存在 */
   phaseId?: string
   priority: number
@@ -125,7 +132,7 @@ export function parsedLayerOf(parsed: ParsedRuleKey): { kind: "general" } | { ki
 
 /** formatRuleKey 的输入（拼键侧持有的扁平层标注，与 trace matchedRule 同形） */
 export interface RuleKeyParts {
-  scope: RuleScope
+  scope: RuleKeyScope
   /**
    * scope === "global"：链上 first-match 优先级；scope === "phase"：同上；
    * scope === "opening"：恒 0（无 priority 字段）；**scope === "script"：步序**
@@ -154,6 +161,7 @@ const PRIORITY_RE = "-?\\d+(?:\\.\\d+)?"
 const GLOBAL_KEY_RE = new RegExp(`^global:(${PRIORITY_RE})$`)
 const PHASE_KEY_RE = new RegExp(`^phase:([^:]+):(${PRIORITY_RE})$`)
 const OPENING_KEY_RE = new RegExp(`^opening:(${PRIORITY_RE})$`)
+const REFLEX_KEY_RE = new RegExp(`^reflex:(${PRIORITY_RE})$`)
 /** 脚本步键的 base 形态；步序恒为非负整数（§5.1：`script:<k>`，k = 数组下标） */
 const SCRIPT_KEY_RE = /^script:(\d+)$/
 
@@ -175,7 +183,9 @@ export function formatRuleKey(parts: RuleKeyParts): string {
       ? "opening:0"
       : parts.scope === "script"
         ? `script:${parts.priority}`
-        : `global:${parts.priority}`
+        : parts.scope === "reflex"
+          ? `reflex:${parts.priority}`
+          : `global:${parts.priority}`
   const layerPrefix = parts.layer === undefined
     ? ""
     : parts.layer === "general"
@@ -256,7 +266,7 @@ export function parseRuleKey(key: string, opts?: RuleKeyParseOptions): ParsedRul
     intentId = id
     rest = rest.slice(idx + 1)
   }
-  const base = (b: { scope: RuleScope; phaseId?: string; priority: number }): ParsedRuleKey => ({
+  const base = (b: { scope: RuleKeyScope; phaseId?: string; priority: number }): ParsedRuleKey => ({
     ...(layer !== undefined ? { layer } : {}),
     ...(intentId !== undefined ? { intentId } : {}),
     ...b,
@@ -268,6 +278,8 @@ export function parseRuleKey(key: string, opts?: RuleKeyParseOptions): ParsedRul
   if (m) return base({ scope: "phase", phaseId: m[1], priority: Number(m[2]) })
   m = OPENING_KEY_RE.exec(rest)
   if (m) return base({ scope: "opening", priority: Number(m[1]) })
+  m = REFLEX_KEY_RE.exec(rest)
+  if (m) return base({ scope: "reflex", priority: Number(m[1]) })
   // 脚本步键：只在意图前缀下合法（§5.1：裸 / general / single 形态一律 fail closed）
   m = SCRIPT_KEY_RE.exec(rest)
   if (m && (layer?.kind === "intent" || intentId !== undefined)) {
@@ -432,6 +444,9 @@ export function collectRuleKeys(
       ? { layer: "general" }
       : { layer: "single", layerLabel: layer.label }
   const refs = new Set<string>()
+  for (const r of plan.version === "GamePlanV2" ? plan.reflexRules ?? [] : []) {
+    refs.add(formatRuleKey({ scope: "reflex", priority: r.priority, ...layerParts }))
+  }
   for (const r of plan.rules ?? []) {
     refs.add(formatRuleKey({ scope: "global", priority: r.priority, ...layerParts }))
   }

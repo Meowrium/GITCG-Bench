@@ -50,12 +50,12 @@
  *   是否 hoist 由模型在 verdict 里决定（设计文档 §4.1 的顺序 caveat）。
  * - portfolio 模式逐层调用（layer 参数），ruleRefs 走 rule-key.ts 的层前缀口径
  *   （general:… / single:<label>:…）。
- * - **V3 回注分层**（`PatternStatsOptions`，2026-12-04）是两处**缺省关闭**的开关，专供
- *   `fields-lint` 的 `evolutionV3` 使用：`cloneKeyFlagWrites` 把 `sets`/`setsTurn` 纳入
- *   P2 克隆键（旗标写侧差异 = 实质差异，否则「爆发后置位一次」的规则会被读成
- *   「只差角色 id 的克隆」）；`issuePatterns` 给每条 issue 补机器可读的模式编号
- *   （`PatternIssue.pattern`），让 lint 侧能按编号而不是按文案判定回注级别。
- *   两者缺省 false ⇒ 本模块的输出（含 issues JSON）与改动前逐字节一致。
+ * - **旗标写侧纳入 P2 克隆键**：`sets`/`setsTurn` 的写侧差异 = 实质差异（否则「爆发后
+ *   置位一次」的规则会被读成「只差角色 id 的克隆」）。`cloneKeyOf` 缺省包含旗标写侧，
+ *   `collectPlanPatternStats` 的 P2 默认路径同样如此；`cloneKeyFlagWrites` / `flagWrites`
+ *   保留为兼容开关，显式 false 才退回旧键。`issuePatterns` 是缺省关闭的开关，给每条
+ *   issue 补机器可读的模式编号（`PatternIssue.pattern`），让 lint 侧能按编号而不是按
+ *   文案判定回注级别。
  */
 
 import { createHash } from "node:crypto"
@@ -69,19 +69,21 @@ export type PlanPatternLayer = { kind: "general" } | { kind: "single"; label: st
 /**
  * 模式编号（每条 `PatternIssue` 的机器可读来源，**仅** `PatternStatsOptions.issuePatterns`
  * 打开时写入）。回注分层据此判定级别：P1 / P1b / P4a / P5 恒为回注项；
- * P2 / P3 / P4b 在 `fields-lint` 的 `evolutionV3` 下降级为统计项
+ * P2 / P3 在 `fields-lint` 的 `evolutionV3` 下可降级为统计项；P4b 的合法联合预留
+ * 形态由 lint 直接豁免，其余仍回注
  * （见 fields-lint 的 `PlanLintAdvisoryReason`）。
  */
 export type PlanPatternCode = "P1" | "P1b" | "P2" | "P3" | "P4a" | "P4b" | "P5"
 
 /**
- * `collectPlanPatternStats` 的可选口径开关（缺省全关 ⇒ 输出与改动前逐字节一致）。
- * 仅供 `fields-lint` 的 `evolutionV3` 消费，不改变任何既有读数。
+ * `collectPlanPatternStats` 的可选口径开关。`cloneKeyFlagWrites` 缺省 true（P2 克隆键
+ * 纳入 `sets`/`setsTurn`）；显式 false 退回旧键，仅用于兼容旧消费方/离线复算旧读数。
  */
 export interface PatternStatsOptions {
   /**
-   * P2 克隆键纳入 `sets` / `setsTurn`（V3，2026-12-04）：两条规则只差「置位哪个旗标」
-   * 属于实质差异而非"只差角色/卡 id 的空壳克隆"，不该落进同一家族。
+   * P2 克隆键纳入 `sets` / `setsTurn`（**缺省 true**）：两条规则只差「置位哪个旗标」
+   * 属于实质差异而非"只差角色/卡 id 的空壳克隆"，不该落进同一家族。显式 false 退回
+   * 不含旗标写侧的旧键。
    */
   cloneKeyFlagWrites?: boolean
   /** 给每条 issue 补 `pattern`（模式编号，供 lint 侧判定回注级别）。 */
@@ -256,12 +258,12 @@ function whenSkeleton(when: readonly WhenConditionV1[] | undefined): string {
 }
 
 /**
- * `cloneKeyOf` 的可选扩键（缺省 = 旧键，逐字节不变）。
+ * `cloneKeyOf` 的可选扩键（缺省 = 含旗标写侧；显式 false 退回旧键）。
  */
 export interface CloneKeyOptions {
   /**
    * 把 `sets` / `setsTurn` 纳入克隆键（V3，2026-12-04）：旗标写侧差异 = 实质差异。
-   * 缺省 false ⇒ 家族划分与改动前完全一致。
+   * 缺省 true；显式 false 才退回不含旗标写侧的旧键（兼容旧消费方）。
    */
   flagWrites?: boolean
 }
@@ -277,12 +279,12 @@ function flagWritesKeyOf(rule: DecisionRuleV1): string {
  * 克隆家族键（P2）：when 挖空 id/数值槽位 + then 只留形状（数值 → "#"）。
  * 同键的规则只差"哪一个角色 / 哪一张卡 / 哪个档位数值"。
  *
- * `opts.flagWrites`（V3）追加 `sets`/`setsTurn` 片段：状态机的"置位某旗标"是行为差异，
- * 不进挖空集（否则 d7 的 p7/p8 与 p9 会被并成同一家族）。
+ * 缺省追加 `sets`/`setsTurn` 片段（`opts.flagWrites === false` 才退回旧键）：状态机的
+ * "置位某旗标"是行为差异，不进挖空集（否则 d7 的 p7/p8 与 p9 会被并成同一家族）。
  */
 export function cloneKeyOf(rule: DecisionRuleV1, opts?: CloneKeyOptions): string {
   const base = `${whenSkeleton(rule.when)}  ⇒  ${thenSkeleton(rule.then)}`
-  return opts?.flagWrites === true ? `${base}  ⇒  flags ${flagWritesKeyOf(rule)}` : base
+  return opts?.flagWrites === false ? base : `${base}  ⇒  flags ${flagWritesKeyOf(rule)}`
 }
 
 // ── 统计 ────────────────────────────────────────────────────────────────
@@ -300,6 +302,12 @@ interface PooledRule {
    * `sequenceRefsOf` 判据）承担，本探针不重复产出同一条 finding。
    */
   intentLocal?: boolean
+  /**
+   * 该规则是否位于开局门控之下：自身 when 或所在 phase 的 when 含顶层
+   * `round == 1` / `round <= 1` / `round < 2`。`probeFlagLatches` 用它放行
+   * 开局一次性路线分叉锁；anyOf 内的 round 闸不算（判据保持窄）。
+   */
+  openingGate?: boolean
 }
 
 /** 家族成员涉及的 id / 数值槽位标签（去重排序；cloneKey 中被挖空的位置） */
@@ -349,6 +357,20 @@ function layerKeyPartsOf(layer?: PlanPatternLayer): Pick<RuleKeyParts, "layer" |
       : { layer: "single", layerLabel: layer.label }
 }
 
+/** 开局 round 门控：顶层合取的 `round == 1` / `round <= 1` / `round < 2`（anyOf 内不算） */
+function hasOpeningRoundGate(when: readonly WhenConditionV1[] | undefined): boolean {
+  return (when ?? []).some((c) => {
+    if (isAnyOfWhenCondition(c)) return false
+    if (c.field !== "round") return false
+    const n = numericOf(c)
+    if (n === null) return false
+    if (c.op === "==") return n === 1
+    if (c.op === "<=") return n <= 1
+    if (c.op === "<") return n <= 2
+    return false
+  })
+}
+
 /**
  * 规则池（书写顺序）：global rules + 各 phase.rules + **各意图局部规则**；**opening 不计**。
  * collectPlanPatternStats 与 probeSequenceChains 共用，保证两处 ref/scope 同源。
@@ -373,19 +395,22 @@ function poolRulesOf(plan: GamePlanV1, layer?: PlanPatternLayer): PooledRule[] {
       rule: r,
       ref: formatRuleKey({ scope: "global", priority: r.priority, ...parts }),
       scope: "global",
+      openingGate: hasOpeningRoundGate(r.when),
     })
   }
   for (const p of plan.phases ?? []) {
+    const phaseOpeningGate = hasOpeningRoundGate(p.when)
     for (const r of p.rules ?? []) {
       pool.push({
         rule: r,
         ref: formatRuleKey({ scope: "phase", phaseId: p.phaseId, priority: r.priority, ...parts }),
         scope: `phase:${p.phaseId}`,
+        openingGate: phaseOpeningGate || hasOpeningRoundGate(r.when),
       })
     }
   }
   for (const { rule, ref } of intentLocalRulesOf(plan)) {
-    pool.push({ rule, ref, scope: "global", intentLocal: true })
+    pool.push({ rule, ref, scope: "global", intentLocal: true, openingGate: hasOpeningRoundGate(rule.when) })
   }
   return pool
 }
@@ -393,8 +418,8 @@ function poolRulesOf(plan: GamePlanV1, layer?: PlanPatternLayer): PooledRule[] {
 export function collectPlanPatternStats(plan: GamePlanV1, layer?: PlanPatternLayer, opts?: PatternStatsOptions): PlanPatternStats {
   const pool = poolRulesOf(plan, layer)
   const totalRules = pool.length
-  // V3 口径开关（缺省全关 ⇒ 下面的键与 issues 形状逐字节不变，见 PatternStatsOptions）
-  const cloneOpts: CloneKeyOptions | undefined = opts?.cloneKeyFlagWrites === true ? { flagWrites: true } : undefined
+  // P2 克隆键缺省纳入旗标写侧；cloneKeyFlagWrites 显式 false 才退回旧键（见 PatternStatsOptions）
+  const cloneOpts: CloneKeyOptions | undefined = opts?.cloneKeyFlagWrites === false ? { flagWrites: false } : undefined
   const patternTag = (pattern: PlanPatternCode): { pattern?: PlanPatternCode } =>
     opts?.issuePatterns === true ? { pattern } : {}
 
@@ -920,7 +945,7 @@ export function probeSequenceChains(plan: GamePlanV1, layer?: PlanPatternLayer):
 // probeSequenceChains 同源：规则池（poolRulesOf）与旗标键规范化（flagKeyOf）共用同一
 // 实现——本探针只多一条「写侧作用域」判据，不另写一套旗标解析。
 
-/** latch 明细：规范化旗标键 + 首个写侧 ruleRef */
+/** 需告警的 latch 明细：规范化旗标键 + 首个写侧 ruleRef */
 export interface FlagLatchProbe {
   /** `game:<name>`（`sets` 只写对局作用域；回合旗标不参与本判据） */
   flag: string
@@ -928,9 +953,82 @@ export interface FlagLatchProbe {
   ruleRef: string
 }
 
+/** 规则对某 game 旗标的一次读取位置（顶层合取 / anyOf 成员；是否 `== true`） */
+interface GameFlagRead {
+  topLevel: boolean
+  equalsTrue: boolean
+}
+
+/** 该规则 when 中对 game 旗标 `<name>` 的全部读取（anyOf 成员也计入；不含 turnFlag） */
+function gameFlagReadsOf(rule: DecisionRuleV1, name: string): GameFlagRead[] {
+  const out: GameFlagRead[] = []
+  const key = flagKeyOf("flag", name)
+  const visit = (c: SimpleWhenConditionV1, topLevel: boolean): void => {
+    if (planFlagKeyOf(c.field) !== key) return
+    out.push({ topLevel, equalsTrue: c.op === "==" && (c.value === true || c.value === "true") })
+  }
+  for (const c of rule.when ?? []) {
+    if (isAnyOfWhenCondition(c)) for (const m of c.anyOf) visit(m, false)
+    else visit(c, true)
+  }
+  return out
+}
+
+/** 该规则是否以任何位置读取 game 旗标 `<name>` */
+function readsGameFlag(rule: DecisionRuleV1, name: string): boolean {
+  return gameFlagReadsOf(rule, name).length > 0
+}
+
+/**
+ * 是否含「非顶层 `== true`」的读取：包括 `== false`、`!= true` 及 anyOf 内的读取。
+ * 这些形态在旗标置位后都可能永久为假（anyOf 内则属于不明形态），故按可能依赖 false 处理。
+ */
+function readsGameFlagAsNonTrue(rule: DecisionRuleV1, name: string): boolean {
+  return gameFlagReadsOf(rule, name).some((r) => !r.topLevel || !r.equalsTrue)
+}
+
+/** 是否至少读了一次且全部读取都是顶层 `== true`（进度标记的窄判据） */
+function readsGameFlagOnlyAsTopLevelTrue(rule: DecisionRuleV1, name: string): boolean {
+  const reads = gameFlagReadsOf(rule, name)
+  return reads.length > 0 && reads.every((r) => r.topLevel && r.equalsTrue)
+}
+
+/** 该规则是否写 game 旗标 `<name>`（`sets`） */
+function writesGameFlag(rule: DecisionRuleV1, name: string): boolean {
+  return (rule.sets ?? []).includes(name)
+}
+
+/**
+ * 自门控一次性 writer：规则写 `<name>`，且顶层合取里有同名 `plan.flag.<name> == false`
+ * （`anyOf` 内的 false 闸不算明确自门控）。置位后该 writer 自身永久不可达，属一次性
+ * 动作/路线锁的典型形态（r0 liusu 的 open/locked/switched/castE）。
+ */
+function isSelfGatedWriter(rule: DecisionRuleV1, name: string): boolean {
+  if (!writesGameFlag(rule, name)) return false
+  const key = flagKeyOf("flag", name)
+  return (rule.when ?? []).some((c) => !isAnyOfWhenCondition(c)
+    && planFlagKeyOf(c.field) === key
+    && c.op === "=="
+    && (c.value === false || c.value === "false"))
+}
+
 /**
  * 判据 B（latch 只写不复位）的**单一事实源**：`sets`（对局作用域）写过、且全树没有任何
  * 规则把同名旗标写回 false 的旗标键（按规范化键去重升序；`ruleRef` = 首个写侧规则）。
+ * **只返回仍需告警的 latch**：开局一次性路线分叉锁放行，循环中段无复位死锁保留。
+ *
+ * 纯结构、保守判据（任一成立即放行）：
+ * - (a) **开局门控**：全部 writer 自身或所在 phase 带顶层 `round == 1` / `round <= 1` /
+ *   `round < 2`（开局路线分叉锁）；
+ * - (b) **一次性路线锁**：全部 writer 都是同名 `== false` 自门控，且所有 `== false`
+ *   依赖者也都是这样的 writer（互斥路线；liusu 的 open/locked/switched/castE）。
+ *   仅有 `hand.hasCard` + `playCard` 不算证明：同名牌可能持有两张；
+ * - (c) **只读 true 的进度标记**：至少有读侧、所有对同名旗标的读取都是顶层 `== true`，
+ *   且读侧不写同名旗标（置位后没有永久不可达的 false 分支；liusu 的 liu/rai/burst）。
+ *
+ * 其余形态继续告警：例如循环中段的 writer（`round >= 2` 等）之后仍有规则依赖同名
+ * `== false` 而永久不可达，或任何判据不明的写侧。`anyOf` 内的 `round` / `== false`
+ * 不算明确门控；宁可对不明形态告警，也不全放行。
  *
  * 为什么「写 false 侧」结构上恒为空：v1 schema 的旗标写侧只有 `sets` / `setsTurn` 两个
  * 名字数组，语义恒为「置 true」——`plan-player-io.applyRuleFlags` 只做
@@ -944,19 +1042,35 @@ export interface FlagLatchProbe {
  */
 export function probeFlagLatches(plan: GamePlanV1, layer?: PlanPatternLayer): FlagLatchProbe[] {
   const pool = poolRulesOf(plan, layer)
-  const writers = new Map<string, string[]>()
+  const writers = new Map<string, PooledRule[]>()
   for (const x of pool) {
     for (const name of x.rule.sets ?? []) {
       const key = flagKeyOf("flag", name)
-      const refs = writers.get(key)
-      if (refs === undefined) writers.set(key, [x.ref])
-      else if (!refs.includes(x.ref)) refs.push(x.ref)
+      const xs = writers.get(key)
+      if (xs === undefined) writers.set(key, [x])
+      else if (!xs.some((y) => y.ref === x.ref)) xs.push(x)
     }
   }
   // v1 无「写 false」机制 ⇒ 恒空（见 JSDoc；形状保留 = 未来复位写侧的唯一接线点）
   const falseWriters = new Set<string>()
-  return [...writers.keys()]
-    .filter((key) => !falseWriters.has(key))
-    .sort()
-    .map((key) => ({ flag: key, ruleRef: writers.get(key)![0] }))
+  const latches: FlagLatchProbe[] = []
+  for (const key of [...writers.keys()].sort()) {
+    if (falseWriters.has(key)) continue
+    const writerPool = writers.get(key)!
+    const name = key.slice("game:".length)
+    // (a) 开局门控：规则自身或所在 phase 的 when 顶层带 round==1 / round<=1 / round<2
+    if (writerPool.every((x) => x.openingGate === true)) continue
+    const readers = pool.filter((x) => readsGameFlag(x.rule, name))
+    const nonTrueReaders = readers.filter((x) => readsGameFlagAsNonTrue(x.rule, name))
+    // (b) 一次性路线锁：writer 全部自门控，false 依赖者也只是这些 writer
+    const allWritersSelfGated = writerPool.every((x) => isSelfGatedWriter(x.rule, name))
+    if (allWritersSelfGated && nonTrueReaders.every((x) => isSelfGatedWriter(x.rule, name))) continue
+    // (c) 只读 true 的进度标记：有读侧、全部为顶层 ==true、且读侧不写同名旗标
+    const onlyTrueProgress = readers.length > 0
+      && readers.every((x) => !writesGameFlag(x.rule, name) && readsGameFlagOnlyAsTopLevelTrue(x.rule, name))
+    if (onlyTrueProgress) continue
+    // 其余形态（中段 writer 之后的 false 依赖 / 判据不明）继续告警
+    latches.push({ flag: key, ruleRef: writerPool[0].ref })
+  }
+  return latches
 }

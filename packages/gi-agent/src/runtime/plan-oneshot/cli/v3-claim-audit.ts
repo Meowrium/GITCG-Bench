@@ -121,6 +121,13 @@ import {
   type V3RuleSandboxStepResult,
   type V3RuleSandboxTool,
 } from "../v3-rule-sandbox.js"
+import {
+  V3_PROB_TOOLS,
+  calcDrawFeasibility,
+  calcOppHoldProb,
+  deckCountsFromCode,
+  type V3ProbResponseBucket,
+} from "../v3-prob-calc.js"
 
 // ── 契约标识 ──────────────────────────────────────────────────────────────
 
@@ -2563,4 +2570,341 @@ export function renderV3ClaimAuditMarkdown(report: V3ClaimAuditReport): string {
   lines.push("`unavailable` 是读数缺口，不是 0：它既不进 match，也不进 mismatch。逐条原因见上表末列；口径：")
   for (const note of report.feedback.notes) lines.push(`- ${note}`)
   return `${lines.join("\n").trim()}\n`
+}
+
+// ── 离线概率校准审计（v3-prob-tool 实验专用，零训练回灌、零卡组硬编码）──────────
+
+export const V3_PROB_CALIBRATION_SCHEMA = "v3-prob-calibration-audit/1"
+
+export type V3ProbGateClassification =
+  | "true_zero_target"
+  | "always_open"
+  | "always_closed"
+  | "selective"
+  | "unavailable"
+
+export interface V3ProbGateCalibration {
+  ref: string
+  field: string
+  targetKind: "card" | "bucket"
+  targetId: string
+  op: ">=" | ">" | "<=" | "<" | "==" | "!="
+  threshold: number
+  trueZero: boolean | null
+  scenarioValues: Array<{ label: string; value: number; passes: boolean }>
+  classification: V3ProbGateClassification
+}
+
+export interface V3ConditionalOpenerCalibration {
+  index: number
+  characterDefId: number | null
+  requiredDefIds: number[]
+  pBeforeMulligan: number | null
+  pAfterMulligan: number | null
+  isAutoOpeningRedundant: boolean
+  isRareJointGate: boolean
+}
+
+export interface V3ProbCalibrationInput {
+  plan: unknown
+  deckCode: string
+  opponentDeckCode?: string | null
+  gameVersion?: string
+  sandboxRecords?: readonly unknown[]
+}
+
+export interface V3ProbCalibrationReport {
+  schema: typeof V3_PROB_CALIBRATION_SCHEMA
+  channel: typeof V3_CLAIM_AUDIT_CHANNEL
+  feedsTraining: false
+  oppGates: V3ProbGateCalibration[]
+  conditionalOpeners: V3ConditionalOpenerCalibration[]
+  summary: {
+    oppGatesTotal: number
+    oppGatesTrueZero: number
+    oppGatesAlwaysOpen: number
+    oppGatesAlwaysClosed: number
+    oppGatesSelective: number
+    oppGatesUnavailable: number
+    oppGateSelectivityRate: number | null
+    conditionalOpenersTotal: number
+    rareConditionalOpeners: number
+    redundantLegendOpeners: number
+    calibrationIssuesTotal: number
+  }
+  probToolSummary: {
+    probAttempted: number
+    probAccepted: number
+    probRejected: number
+    byTool: Record<string, { attempted: number; accepted: number; rejected: number }>
+  } | null
+}
+
+const PROB_OP_SET = new Set([">=", ">", "<=", "<", "==", "!="])
+const PROB_BUCKET_SET = new Set(["heal", "diceFix", "swap", "burst"])
+
+function evalNumOp(actual: number, op: V3ProbGateCalibration["op"], target: number): boolean {
+  if (op === ">=") return actual >= target
+  if (op === ">") return actual > target
+  if (op === "<=") return actual <= target
+  if (op === "<") return actual < target
+  if (op === "==") return actual === target
+  return actual !== target
+}
+
+function collectLeafPredicates(node: unknown, out: Array<{ field: string; op: string; value: unknown }>): void {
+  if (Array.isArray(node)) {
+    for (const item of node) collectLeafPredicates(item, out)
+    return
+  }
+  if (!node || typeof node !== "object") return
+  const obj = node as Record<string, unknown>
+  if (Array.isArray(obj.anyOf)) collectLeafPredicates(obj.anyOf, out)
+  if (Array.isArray(obj.allOf)) collectLeafPredicates(obj.allOf, out)
+  if (typeof obj.field === "string" && typeof obj.op === "string") {
+    out.push({ field: obj.field, op: obj.op, value: obj.value })
+  }
+}
+
+export function auditV3ProbCalibration(input: V3ProbCalibrationInput): V3ProbCalibrationReport {
+  const planObj = input.plan && typeof input.plan === "object" ? (input.plan as Record<string, unknown>) : null
+  const oppGatesRaw: Array<{
+    ref: string
+    field: string
+    targetKind: "card" | "bucket"
+    targetId: string
+    op: V3ProbGateCalibration["op"]
+    threshold: number
+  }> = []
+
+  const scanWhen = (ref: string, when: unknown) => {
+    const leaves: Array<{ field: string; op: string; value: unknown }> = []
+    collectLeafPredicates(when, leaves)
+    for (const leaf of leaves) {
+      if (!PROB_OP_SET.has(leaf.op) || typeof leaf.value !== "number" || !Number.isFinite(leaf.value)) continue
+      const holdMatch = /^opp\.estimate\.holdP\.(\d+)$/.exec(leaf.field)
+      if (holdMatch) {
+        oppGatesRaw.push({
+          ref,
+          field: leaf.field,
+          targetKind: "card",
+          targetId: holdMatch[1]!,
+          op: leaf.op as V3ProbGateCalibration["op"],
+          threshold: leaf.value,
+        })
+        continue
+      }
+      const respMatch = /^opp\.estimate\.response\.([A-Za-z]+)$/.exec(leaf.field)
+      if (respMatch && PROB_BUCKET_SET.has(respMatch[1]!)) {
+        oppGatesRaw.push({
+          ref,
+          field: leaf.field,
+          targetKind: "bucket",
+          targetId: respMatch[1]!,
+          op: leaf.op as V3ProbGateCalibration["op"],
+          threshold: leaf.value,
+        })
+      }
+    }
+  }
+
+  if (planObj) {
+    if (Array.isArray(planObj.rules)) {
+      planObj.rules.forEach((r, i) => scanWhen(`global[${i}]`, (r as Record<string, unknown> | null)?.when))
+    }
+    if (Array.isArray(planObj.phases)) {
+      for (const ph of planObj.phases as Array<Record<string, unknown>>) {
+        if (Array.isArray(ph.rules)) {
+          ph.rules.forEach((r, i) => scanWhen(`phase:${String(ph.phaseId)}[${i}]`, (r as Record<string, unknown> | null)?.when))
+        }
+      }
+    }
+    if (Array.isArray(planObj.intents)) {
+      for (const intent of planObj.intents as Array<Record<string, unknown>>) {
+        const iid = String(intent.id ?? intent.intentId ?? "?")
+        if (intent.entry_when !== undefined) scanWhen(`intent:${iid}:entry`, intent.entry_when)
+        if (Array.isArray(intent.rules)) {
+          intent.rules.forEach((r, i) => scanWhen(`intent:${iid}[${i}]`, (r as Record<string, unknown> | null)?.when))
+        }
+      }
+    }
+    const opening = planObj.opening as Record<string, unknown> | undefined
+    if (Array.isArray(opening?.chooseActive)) {
+      opening!.chooseActive.forEach((entry, i) => {
+        scanWhen(`opening.chooseActive[${i}]`, (entry as Record<string, unknown> | null)?.when)
+      })
+    }
+  }
+
+  let oppDeckCards: ReadonlyMap<number, number> | null = null
+  if (typeof input.opponentDeckCode === "string" && input.opponentDeckCode.trim().length > 0) {
+    try {
+      oppDeckCards = deckCountsFromCode(input.opponentDeckCode)
+    } catch {
+      oppDeckCards = null
+    }
+  }
+
+  const oppTargetCache = new Map<string, { trueZero: boolean; scenarios: Array<{ label: string; runtimeFieldP: number }> }>()
+  const uniqueTargets: Array<{ key: string; spec: { kind: "card"; defId: number } | { kind: "bucket"; bucket: V3ProbResponseBucket } }> = []
+  const seenKeys = new Set<string>()
+  for (const g of oppGatesRaw) {
+    const key = `${g.targetKind}:${g.targetId}`
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    uniqueTargets.push({
+      key,
+      spec: g.targetKind === "card"
+        ? { kind: "card", defId: Number(g.targetId) }
+        : { kind: "bucket", bucket: g.targetId as V3ProbResponseBucket },
+    })
+  }
+  if (oppDeckCards !== null) {
+    for (let i = 0; i < uniqueTargets.length; i += 6) {
+      const batch = uniqueTargets.slice(i, i + 6)
+      const calc = calcOppHoldProb({ targets: batch.map((b) => b.spec) }, oppDeckCards)
+      if (!calc.ok) continue
+      for (const t of calc.targets) {
+        oppTargetCache.set(`${t.kind}:${t.id}`, {
+          trueZero: t.trueZero,
+          scenarios: t.scenarios.map((s) => ({ label: s.label, runtimeFieldP: s.runtimeFieldP })),
+        })
+      }
+    }
+  }
+
+  const oppGates: V3ProbGateCalibration[] = oppGatesRaw.map((g) => {
+    const info = oppTargetCache.get(`${g.targetKind}:${g.targetId}`)
+    if (!info) {
+      return { ...g, trueZero: null, scenarioValues: [], classification: "unavailable" }
+    }
+    const scenarioValues = info.scenarios.map((s) => ({
+      label: s.label,
+      value: s.runtimeFieldP,
+      passes: evalNumOp(s.runtimeFieldP, g.op, g.threshold),
+    }))
+    let classification: V3ProbGateClassification
+    if (info.trueZero) {
+      classification = "true_zero_target"
+    } else if (scenarioValues.every((s) => s.passes)) {
+      classification = "always_open"
+    } else if (scenarioValues.every((s) => !s.passes)) {
+      classification = "always_closed"
+    } else {
+      classification = "selective"
+    }
+    return { ...g, trueZero: info.trueZero, scenarioValues, classification }
+  })
+
+  let ownDeckCards: ReadonlyMap<number, number> | null = null
+  try {
+    ownDeckCards = deckCountsFromCode(input.deckCode)
+  } catch {
+    ownDeckCards = null
+  }
+  const conditionalOpeners: V3ConditionalOpenerCalibration[] = []
+  const openingObj = planObj?.opening as Record<string, unknown> | undefined
+  if (Array.isArray(openingObj?.chooseActive)) {
+    openingObj!.chooseActive.forEach((entry, index) => {
+      if (!entry || typeof entry !== "object") return
+      const e = entry as Record<string, unknown>
+      const leaves: Array<{ field: string; op: string; value: unknown }> = []
+      collectLeafPredicates(e.when, leaves)
+      const requiredDefIds: number[] = []
+      for (const leaf of leaves) {
+        const m = /^hand\.hasCard\.(\d+)$/.exec(leaf.field)
+        if (m && leaf.op === "==" && leaf.value === true) {
+          const id = Number(m[1]!)
+          if (!requiredDefIds.includes(id)) requiredDefIds.push(id)
+        }
+      }
+      if (requiredDefIds.length === 0) return
+      let pBeforeMulligan: number | null = null
+      let pAfterMulligan: number | null = null
+      let isAutoOpeningRedundant = false
+      let isRareJointGate = false
+      if (ownDeckCards !== null && requiredDefIds.length <= 3) {
+        const joint = calcDrawFeasibility(
+          {
+            groups: requiredDefIds.map((id) => ({ name: `c_${id}`, defIds: [id], need: 1 })),
+            combine: "allOf",
+            openingDraw: 5,
+            mulligan: true,
+          },
+          ownDeckCards,
+          { gameVersion: input.gameVersion },
+        )
+        if (joint.ok) {
+          pBeforeMulligan = joint.pBeforeMulligan
+          pAfterMulligan = joint.pAfterMulligan
+          isAutoOpeningRedundant = joint.marginals.every((m) => m.pBeforeMulligan === 1)
+          isRareJointGate = !isAutoOpeningRedundant && joint.pAfterMulligan < 0.2
+        }
+      }
+      conditionalOpeners.push({
+        index,
+        characterDefId: typeof e.characterDefId === "number" ? e.characterDefId : null,
+        requiredDefIds,
+        pBeforeMulligan,
+        pAfterMulligan,
+        isAutoOpeningRedundant,
+        isRareJointGate,
+      })
+    })
+  }
+
+  let probToolSummary: V3ProbCalibrationReport["probToolSummary"] = null
+  if (Array.isArray(input.sandboxRecords)) {
+    const probSet = new Set<string>(V3_PROB_TOOLS)
+    const byTool: Record<string, { attempted: number; accepted: number; rejected: number }> = {}
+    let probAttempted = 0
+    let probAccepted = 0
+    let probRejected = 0
+    for (const raw of input.sandboxRecords) {
+      if (!raw || typeof raw !== "object") continue
+      const r = raw as Record<string, unknown>
+      const tool = typeof r.tool === "string" ? r.tool : ""
+      if (!probSet.has(tool)) continue
+      const accepted = r.accepted === true
+      probAttempted += 1
+      if (accepted) probAccepted += 1
+      else probRejected += 1
+      const b = (byTool[tool] ??= { attempted: 0, accepted: 0, rejected: 0 })
+      b.attempted += 1
+      if (accepted) b.accepted += 1
+      else b.rejected += 1
+    }
+    probToolSummary = { probAttempted, probAccepted, probRejected, byTool }
+  }
+
+  const oppGatesTrueZero = oppGates.filter((g) => g.classification === "true_zero_target").length
+  const oppGatesAlwaysOpen = oppGates.filter((g) => g.classification === "always_open").length
+  const oppGatesAlwaysClosed = oppGates.filter((g) => g.classification === "always_closed").length
+  const oppGatesSelective = oppGates.filter((g) => g.classification === "selective").length
+  const oppGatesUnavailable = oppGates.filter((g) => g.classification === "unavailable").length
+  const evaluable = oppGates.length - oppGatesUnavailable
+  const rareConditionalOpeners = conditionalOpeners.filter((o) => o.isRareJointGate).length
+  const redundantLegendOpeners = conditionalOpeners.filter((o) => o.isAutoOpeningRedundant).length
+
+  return {
+    schema: V3_PROB_CALIBRATION_SCHEMA,
+    channel: V3_CLAIM_AUDIT_CHANNEL,
+    feedsTraining: false,
+    oppGates,
+    conditionalOpeners,
+    summary: {
+      oppGatesTotal: oppGates.length,
+      oppGatesTrueZero,
+      oppGatesAlwaysOpen,
+      oppGatesAlwaysClosed,
+      oppGatesSelective,
+      oppGatesUnavailable,
+      oppGateSelectivityRate: evaluable > 0 ? Math.round((oppGatesSelective / evaluable) * 10000) / 10000 : null,
+      conditionalOpenersTotal: conditionalOpeners.length,
+      rareConditionalOpeners,
+      redundantLegendOpeners,
+      calibrationIssuesTotal: oppGatesTrueZero + oppGatesAlwaysOpen + oppGatesAlwaysClosed + rareConditionalOpeners + redundantLegendOpeners,
+    },
+    probToolSummary,
+  }
 }

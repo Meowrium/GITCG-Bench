@@ -51,10 +51,15 @@
  *   （接线零改动，本文件只登记口径）。
  * - **整局计数（F6 / L1-10）与 F1/F2 同列，但**不是**同一类降级**：`self.cardPlayedThisGame.*` /
  *   `self.tuningsThisGame` 从逐点 `chosenAction`（trace 的 `chosen`）累计、
- *   `opp.cardPlayedThisGame.*` 从逐点 `oppRevealedCardDefIds`（trace 的 infoFlow 可见揭示）
- *   累计 ⇒ 与执行期 `PlanPlayerIO` 的同名计数**同一取数、同一判据**（对抗性读者注意：
+ *   `opp.cardPlayedThisGame.*` 从逐点 `oppRevealedCardDefIds`（trace 的 infoFlow 可见揭示，
+ *   含 remove 通道的事件牌 / 可见弃置与 move 通道（reason = equip / createSupport 且来源区
+ *   = hand）的装备 / 支援公开上场）累计 ⇒ 与执行期 `PlanPlayerIO` 的同名计数**同一取数、
+ *   同一判据**（对抗性读者注意：
  *   这不是"签名里能求的"而是"语料里能累计的"，两者的差别只在旧语料缺键时退化到 0）。
- *   已知边界 = infoFlow 的 12 项/段护栏（该段被丢弃的揭示在回放里读不到，方向 = 下界）。
+ *   新 trace 另带逐条目的精确增量 `oppCardPlayedDefIds`（执行期已按实体去重、不经
+ *   infoFlow 折叠 / 护栏）⇒ 回放计数与执行期完全一致；旧 trace 无该键才回退 infoFlow
+ *   派生，此时已知边界 = infoFlow 的 12 项/段护栏（该段被丢弃的揭示在回放里读不到，
+ *   方向 = 下界）。
  *   **另一条边界**：opening 三节的求值上下文不带累计快照（见 `openingFieldContextOf`）⇒
  *   引用整局计数的 mulligan 规则在回放里读 0（既有降级列的延伸，方向同向下界）。
  * - **回合作用域的 `self.diceSpentThisTurn`（L1-9 收尾批 / 2026-10-10，F7 族）**：
@@ -331,6 +336,8 @@ export interface ReplayPoint {
    * 执行期该路径**不**递增 per-entry 计数（§4.2 E），回放据此对齐（可选增量字段）。
    */
   noValidAction?: boolean
+  /** 本拍执行后实际置位；空数组表示确定无写入，缺键才按历史规则推断。 */
+  flagsSet?: readonly string[]
   /**
    * **L1-10（F6）增量可选键**：该决策点**实际选中的动作身份**（来源 = trace 条目的
    * `chosen`，即 `summarizeAction` 的产物——**结果**，不是候选面）。静态回放据此逐点
@@ -369,13 +376,22 @@ export interface ReplayPoint {
   }
   /**
    * **L1-10（F6）增量可选键**：本决策点之前（上一决策点之后）对手**可见**打出/弃置的卡
-   * defId 清单（**逐副本**；来源 = trace 条目 `infoFlow` 的 remove 项，判据 = trace.ts 的
-   * `isOppRevealedPlay`——与执行期计数**同一实现、同一可见性口径**）。静态回放据此累计
-   * `opp.cardPlayedThisGame.<defId>`。
+   * defId 清单（**逐副本**）。
+   *
+   * 来源优先级（任务 6）：
+   * ① trace 条目带 `oppCardPlayedDefIds`（新 trace：执行期计数的**精确增量**，已在执行期按
+   *    **实体实例**去重：同一张牌 move 上场计一次后，之后同实体被 remove 不再 +1；不受
+   *    infoFlow 折叠 / 12 项护栏影响）⇒ 直接消费该清单（空数组即本段无新计入，**不回退**
+   *    infoFlow，否则被去重掉的 remove 会被重新计上）；
+   * ② 旧 trace 无该键 ⇒ 从 `infoFlow` 的 remove 项与 move 项（装备 / 支援从手牌公开上场）
+   *    派生，判据 = trace.ts 的 `isOppRevealedPlay`——与执行期同一可见性口径，但无实体
+   *    身份可去重（旧口径；旧 trace 的 infoFlow 本来也没有 equip/createSupport move 项）。
+   * 静态回放据此累计 `opp.cardPlayedThisGame.<defId>`。
    *
    * 旧语料无 `infoFlow`（或无可见揭示）⇒ **不落键** ⇒ 按 0 求值（下界）。
-   * **已知边界（方向 = 下界）**：infoFlow 有 12 项/段的护栏 ⇒ 极端拥挤段里被折叠丢弃的
-   * 揭示在回放里读不到（执行期计数在护栏之前逐事件做，不受影响）。这与 `oppEstimateGatedRules`
+   * **已知边界（仅旧 trace 的 infoFlow 回退路径）**：infoFlow 有 12 项/段的护栏 ⇒ 极端
+   * 拥挤段里被折叠丢弃的揭示在回放里读不到（执行期计数在护栏之前逐事件做，不受影响；
+   * 新 trace 消费的 `oppCardPlayedDefIds` 精确增量不经该护栏）。这与 `oppEstimateGatedRules`
    * 是同一类"显式化读数边界"的处理：宁可少报，不臆造。
    */
   oppRevealedCardDefIds?: number[]
@@ -503,12 +519,21 @@ function traceViewKeysOf(trace: PlanTraceFile): Pick<ReplayPoint, "side" | "game
  * 与 `point.side` 的回落纪律同源）。两者都缺失（旧语料）⇒ 返回 `{}`（键省略 ⇒ 下界求值，
  * 旧语料形状与读数逐字节不变）。
  */
-function gameCounterKeysOf(e: PlanTraceEntry, oppSide: 0 | 1): {
+function gameCounterKeysOf(
+  e: PlanTraceEntry,
+  oppSide: 0 | 1,
+  oppCardPlayedExact = false,
+): {
   chosenAction?: ReplayPoint["chosenAction"]
   oppRevealedCardDefIds?: number[]
 } {
   const chosen = e.chosen
-  const revealed = e.infoFlow === undefined ? [] : revealedOppCardDefIdsOf(e.infoFlow, oppSide)
+  // 任务 6：新 trace（顶层 `oppCardPlayedExact: true`，或任一条目显式带 `oppCardPlayedDefIds`）
+  // 走执行期已去重的精确增量（缺键 = 本段无新计入，不得回退 infoFlow）；旧 trace 才回退
+  // infoFlow 派生（旧口径，无实体去重）。
+  const revealed = oppCardPlayedExact || e.oppCardPlayedDefIds !== undefined
+    ? [...(e.oppCardPlayedDefIds ?? [])]
+    : (e.infoFlow === undefined ? [] : revealedOppCardDefIdsOf(e.infoFlow, oppSide))
   return {
     ...(chosen !== null && chosen !== undefined
       ? {
@@ -616,6 +641,17 @@ export async function loadReplayCorpus(
     // L1-10（F6）：该局的执舵侧 → 对手侧（缺 side 时与 point.side 同一条回落纪律）
     const pilotSide: 0 | 1 = trace.side === 0 || trace.side === 1 ? trace.side : side
     const oppSide: 0 | 1 = pilotSide === 0 ? 1 : 0
+    // 任务 6：新 trace（顶层 `oppCardPlayedExact === true`，或兼容旧夹具中条目显式带
+    // `oppCardPlayedDefIds`）走执行期已去重的精确增量通道；条目空数组省略不落键。
+    // 非 action 条目（rerollDice / chooseActive / switchHands / selectCard，以及被剔除条目）
+    // 上的增量必须顺延并入**下一条 action 点**。旧 trace 保持 `pendingOppCardDefIds = null`
+    // ⇒ 仍走 infoFlow 派生旧口径。
+    const useExactOppCardPlayed = trace.oppCardPlayedExact === true
+      || trace.entries.some((entry) => entry.oppCardPlayedDefIds !== undefined)
+    let pendingOppCardDefIds: number[] | null = useExactOppCardPlayed ? [] : null
+    // 旧 trace 的 infoFlow 回退路径同一问题：非 action 条目（rerollDice 等）上的可见揭示
+    // 也要顺延并入下一条 action 点，否则轮末对手出牌会在仅处理 action 条目的回放里漏计。
+    let pendingLegacyOppDefIds: number[] = []
     const evalBySeq = new Map<number, { isBlunder?: boolean; visitGap?: number | null; oracleBest?: string; matchedRule?: string | null }>()
     if (!engineOnly) {
       try {
@@ -629,6 +665,13 @@ export async function loadReplayCorpus(
       }
     }
     for (const e of trace.entries) {
+      if (pendingOppCardDefIds !== null) {
+        if (e.oppCardPlayedDefIds !== undefined && e.oppCardPlayedDefIds.length > 0) {
+          pendingOppCardDefIds.push(...e.oppCardPlayedDefIds)
+        }
+      } else if (e.infoFlow !== undefined) {
+        pendingLegacyOppDefIds.push(...revealedOppCardDefIdsOf(e.infoFlow, oppSide))
+      }
       // ── 波 2：opening 决策点（`ReplayCorpus.openingPoints`）──
       // 与 action 同一条剔除链（签名 / 解析 / traceRule / noValidAction 全同口径），
       // 只多落 method / side / candidateCount 三个增量键供 opening 求值取数与自检。
@@ -664,7 +707,7 @@ export async function loadReplayCorpus(
           traceRule: entryRuleKeyOf(e) ?? ev?.matchedRule ?? (e.fallbackUsed ? "<fallback>" : null),
           ...(e.fallbackPolicy === "no_valid_action" ? { noValidAction: true } : {}),
           // L1-10（F6）：整局计数的两个输入（opening 点与 action 点同口径；旧语料 ⇒ 键省略）
-          ...gameCounterKeysOf(e, oppSide),
+          ...gameCounterKeysOf(e, oppSide, useExactOppCardPlayed),
         })
         continue
       }
@@ -686,6 +729,16 @@ export async function loadReplayCorpus(
         continue
       }
       const ev = evalBySeq.get(e.seq)
+      // 任务 6：新 trace 用**顺延合并后的精确增量**覆盖条目自身增量（opening 点不消费
+      // 计数快照，这里只处理 action 点；opening 条目的增量已在顶部并入 pending）。
+      const counterKeys = gameCounterKeysOf(e, oppSide, useExactOppCardPlayed)
+      if (pendingOppCardDefIds !== null) {
+        if (pendingOppCardDefIds.length > 0) counterKeys.oppRevealedCardDefIds = [...pendingOppCardDefIds]
+        else delete counterKeys.oppRevealedCardDefIds
+      } else if (pendingLegacyOppDefIds.length > 0) {
+        // 旧 trace 回退：非 action 条目上的可见揭示已结转进 pendingLegacyOppDefIds
+        counterKeys.oppRevealedCardDefIds = [...pendingLegacyOppDefIds]
+      }
       points.push({
         game,
         seq: e.seq,
@@ -702,11 +755,14 @@ export async function loadReplayCorpus(
         traceRule: entryRuleKeyOf(e) ?? ev?.matchedRule ?? (e.fallbackUsed ? "<fallback>" : null),
         // GamePlanV2：no_valid_action 判据（与执行期 E 步不计数同源）
         ...(e.fallbackPolicy === "no_valid_action" ? { noValidAction: true } : {}),
+        ...(e.flagsSet !== undefined ? { flagsSet: e.flagsSet } : {}),
         // L1-10（F6）：整局计数的两个输入（action 点与 opening 点同口径；旧语料 ⇒ 键省略）
-        ...gameCounterKeysOf(e, oppSide),
+        ...counterKeys,
         // V4：结束阶段投影快照（增量可选键；旧语料 / 未引用 endPhase.* ⇒ 键省略 ⇒ 字段 unknown）
         ...(e.endPhaseSnapshot !== undefined ? { endPhaseSnapshot: e.endPhaseSnapshot } : {}),
       })
+      if (pendingOppCardDefIds !== null) pendingOppCardDefIds = []
+      pendingLegacyOppDefIds = []
     }
   }
   return {
@@ -750,7 +806,7 @@ export interface ReplayIntentView {
 }
 
 /** 单个回放点的链视图（intent 层需要逐点装配；V1 输入下与旧实现逐字节一致） */
-interface PointChainView {
+export interface PointChainView {
   /** 本点求值顺序上的完整链（local-first 已装配） */
   ordered: ChainOrderedRule[]
   /** 逐层求值上下文（下标 = layerIndex） */
@@ -818,7 +874,8 @@ const REPLAY_NO_CARDS: ReadonlySet<number> = new Set<number>()
 // - `self.cardPlayedThisGame.<defId>` / `self.tuningsThisGame`：从**本侧**逐点 `chosenAction`
 //   累计（trace 的 `chosen` = summarizeAction 产物，与执行期 recordChosenAction 同一取数）；
 // - `opp.cardPlayedThisGame.<defId>`：从逐点 `oppRevealedCardDefIds` 累计（trace 的 infoFlow
-//   可见揭示，判据 = trace.ts 的 isOppRevealedPlay，与执行期同一实现）；
+//   可见揭示：remove 通道的事件牌 / 可见弃置 + move 通道（reason equip / createSupport 且
+//   来源区 hand）的装备 / 支援公开上场；判据 = trace.ts 的 isOppRevealedPlay，与执行期同一实现）；
 // - **`self.diceSpentThisTurn`（L1-9 收尾批）**：同样从逐点 `chosenAction.diceSpent` 累计，
 //   但作用域 = **游戏内回合**（`round:turn` 键变化归零，与执行期 `notify()` 的复位点同址；
 //   上两个字段是整局作用域 ⇒ 回合切换不清零）。**它不是 budget 专属读数**：未声明 `budget`
@@ -926,6 +983,7 @@ function buildLayerContexts(
   gameData: GameData,
   opponentDeckCards?: ReadonlyMap<number, number>,
   counters?: ReplayCounters,
+  flags?: { readonly gameFlags: ReadonlySet<string>; readonly turnFlags: ReadonlySet<string> },
 ): PlanFieldContext[] {
   return specs.map((spec) => {
     const base: PlanFieldContext = {
@@ -942,10 +1000,9 @@ function buildLayerContexts(
       // `projectedHpIsExact` 区分精度；绝不把上界当精确值。
       ...(point.endPhaseSnapshot !== undefined ? { endPhaseSnapshot: point.endPhaseSnapshot } : {}),
       opponentDeckCards,
-      // F1/F2：静态回放恒"从未置位 / 回合首动"（下界口径，见文件头注记）；
-      // F3 实体字段不需额外状态（直接读 state），故此处无降级。
-      gameFlags: REPLAY_NO_FLAGS,
-      turnFlags: REPLAY_NO_FLAGS,
+      // F1: stateful sets/setsTurn tracking mirrored from PlanPlayerIO within walkChain.
+      gameFlags: flags?.gameFlags ?? REPLAY_NO_FLAGS,
+      turnFlags: flags?.turnFlags ?? REPLAY_NO_FLAGS,
       lastActionCase: "none",
       skillUsedThisTurn: REPLAY_NO_SKILLS,
       cardPlayedThisTurn: REPLAY_NO_CARDS,
@@ -1093,22 +1150,63 @@ export function oppEstimateGatedRuleKeysOf(input: ReplayChainInput): string[] {
  * intent-machine.ts）。V1 / 无意图输入下规则链与旧实现只差审计 F2 的相位过滤
  * （同一"各层命中 phaseId 组合"的点共用同一条链，点序无关）。
  */
-function walkChain(input: ReplayChainInput, corpus: ReplayCorpus, gameData: GameData): PointChainView[] {
+export function walkChain(
+  input: ReplayChainInput, corpus: ReplayCorpus, gameData: GameData,
+  opponentDeckCards = opponentDeckCardsOf(input),
+): PointChainView[] {
   const specs = chainSpecsOf(input)
-  const opponentDeckCards = opponentDeckCardsOf(input)
   const layerIntents = specs.map((s) => intentsOfPlan(s.plan))
   const anyIntents = layerIntents.some((list) => (list?.length ?? 0) > 0)
   // L1-10（F6）：整局计数的逐点快照（两条路径共用；旧语料缺键 ⇒ 快照恒空 ⇒ 0 下界）
   const counters = counterSnapshotsOf(corpus)
+  // Mirror PlanPlayerIO sets / setsTurn tracking: gameFlags persist across rounds within a game;
+  // turnFlags reset whenever round advances; both reset on game boundary.
+  const applyWinningFlags = (
+    point: ReplayPoint,
+    ordered: readonly ChainOrderedRule[],
+    ctxs: readonly PlanFieldContext[],
+    gameFlags: Set<string>,
+    turnFlags: Set<string>,
+  ) => {
+    if (point.noValidAction === true) return
+    if (point.flagsSet !== undefined) {
+      for (const flag of point.flagsSet) {
+        if (flag.startsWith("game:")) gameFlags.add(flag.slice(5))
+        else if (flag.startsWith("turn:")) turnFlags.add(flag.slice(5))
+      }
+      return
+    }
+    for (const item of ordered) {
+      if (!evaluateWhenAll(item.rule.when, ctxs[item.layerIndex])) continue
+      for (const name of item.rule.sets ?? []) gameFlags.add(name)
+      for (const name of item.rule.setsTurn ?? []) turnFlags.add(name)
+      return
+    }
+  }
+
   // V1 路径：层 ctx 逐点重算；链体按逐点相位组合缓存（审计 F2——phase 规则只在该点
   // 选中的 phase 里进链）
   if (!anyIntents) {
     const chainCache = new Map<string, ChainOrderedRule[]>()
+    const gameFlags = new Set<string>()
+    const turnFlags = new Set<string>()
+    let currentGame: string | null = null
+    let currentRound: number | null = null
     return corpus.points.map((point, i) => {
+      if (point.game !== currentGame) {
+        currentGame = point.game
+        currentRound = point.round
+        gameFlags.clear()
+        turnFlags.clear()
+      } else if (point.round !== currentRound) {
+        currentRound = point.round
+        turnFlags.clear()
+      }
       // 视角：该点**实际执舵侧**（`point.side` = 该局 trace.side），缺省回落 corpus.side。
       // 用 corpus.side（请求的角色侧）会在 alternateFirstPlayer 的交替局上把 self/opponent
       // 反转（字段求值面错配）——修复批 2026-09-21，口径见文件头。
-      const ctxs = buildLayerContexts(point, point.side ?? corpus.side, specs, gameData, opponentDeckCards, counters[i])
+      const flagSnap = { gameFlags: new Set(gameFlags), turnFlags: new Set(turnFlags) }
+      const ctxs = buildLayerContexts(point, point.side ?? corpus.side, specs, gameData, opponentDeckCards, counters[i], flagSnap)
       const pointSpecs = specsWithActivePhase(specs, ctxs)
       const cacheKey = JSON.stringify(pointSpecs.map((s) => s.activePhase ?? null))
       let ordered = chainCache.get(cacheKey)
@@ -1116,20 +1214,31 @@ function walkChain(input: ReplayChainInput, corpus: ReplayCorpus, gameData: Game
         ordered = combinedChain(pointSpecs, { evolutionV3: input.evolutionV3 === true })
         chainCache.set(cacheKey, ordered)
       }
+      applyWinningFlags(point, ordered, ctxs, gameFlags, turnFlags)
       return { ordered, ctxs, intents: [] }
     })
   }
   const indexes = layerIntents.map((list) => buildIntentIndex(list))
   const slots: IntentSlotState[] = specs.map(() => emptyIntentSlot())
+  const gameFlags = new Set<string>()
+  const turnFlags = new Set<string>()
   let currentGame: string | null = null
+  let currentRound: number | null = null
   const out: PointChainView[] = []
   for (const [i, point] of corpus.points.entries()) {
     // 每局一份意图状态（回放语料按 game 分组、组内按 seq 升序 ⇒ 换 game 即重置）
     if (point.game !== currentGame) {
       currentGame = point.game
+      currentRound = point.round
+      gameFlags.clear()
+      turnFlags.clear()
       for (const slot of slots) resetIntentSlot(slot)
+    } else if (point.round !== currentRound) {
+      currentRound = point.round
+      turnFlags.clear()
     }
-    const ctxs = buildLayerContexts(point, point.side ?? corpus.side, specs, gameData, opponentDeckCards, counters[i])
+    const flagSnap = { gameFlags: new Set(gameFlags), turnFlags: new Set(turnFlags) }
+    const ctxs = buildLayerContexts(point, point.side ?? corpus.side, specs, gameData, opponentDeckCards, counters[i], flagSnap)
     // A) 判定 → B) 边 → C) 多入口恢复（逐层；与执行期同一 stepIntent）
     const localRules: Array<{ rules: readonly DecisionRuleV1[]; intentId: string } | null> = []
     const intents: ReplayIntentView[] = []
@@ -1169,7 +1278,9 @@ function walkChain(input: ReplayChainInput, corpus: ReplayCorpus, gameData: Game
       const local = localRules[i]
       return local === null ? spec : { ...spec, localRules: local.rules, intentId: local.intentId }
     })
-    out.push({ ordered: combinedChain(pointSpecs, { evolutionV3: input.evolutionV3 === true }), ctxs, intents })
+    const ordered = combinedChain(pointSpecs, { evolutionV3: input.evolutionV3 === true })
+    applyWinningFlags(point, ordered, ctxs, gameFlags, turnFlags)
+    out.push({ ordered, ctxs, intents })
   }
   return out
 }
@@ -1186,6 +1297,31 @@ export function replayChainPointKeys(input: ReplayChainInput, corpus: ReplayCorp
 /** 逐层意图视图（与 corpus.points 对齐；无意图层时每点为 []）——回放侧 intent 读数的单一出口 */
 export function replayChainIntentViews(input: ReplayChainInput, corpus: ReplayCorpus, gameData: GameData): ReplayIntentView[][] {
   return walkChain(input, corpus, gameData).map((view) => view.intents)
+}
+
+export interface ReplayMatchedBranch {
+  readonly branchId: string
+  readonly shadowedBy?: string
+}
+
+/**
+ * Per-point static when-cover with the actual first-hit branch retained.
+ * This is a read-only view over the same walk used by replayChainPointKeys;
+ * it adds no engine execution and does not alter replay results.
+ */
+export function replayChainMatchedBranches(input: ReplayChainInput, corpus: ReplayCorpus, gameData: GameData): ReplayMatchedBranch[][] {
+  return walkChain(input, corpus, gameData).map((view) => {
+    const first = firstHitKey(view)
+    return view.ordered
+      .filter(({ rule, layerIndex }) => evaluateWhenAll(rule.when, view.ctxs[layerIndex]))
+      .map((item) => {
+        const branchId = ruleKeyOf(item.rule, attributionOfOrdered(item))
+        return {
+          branchId,
+          ...(first !== null && branchId !== first ? { shadowedBy: first } : {}),
+        }
+      })
+  })
 }
 
 /** 本点首条 when 全真的规则键（层 ctx 由 layerIndex 绑定） */
@@ -1407,6 +1543,11 @@ export interface PlanReplayResult {
    * 不得读成「规则无效」**。增量可选键：无引用 ⇒ 不落键（旧产物形状逐字节不变）。
    */
   seatFieldsNotEvaluable?: string[]
+  /**
+   * 方向五：本链里引用 `cand.exists.*` 的规则键。静态回放不注入 `publicCandidates`
+   * ⇒ 这些字段恒 undefined（not-evaluable），其零匹配**不得**读成负样本/死规则。
+   */
+  candExistsFieldsNotEvaluable?: string[]
 }
 
 /**
@@ -1436,12 +1577,16 @@ export function seatFieldRuleKeysOfPlan(plan: unknown): string[] {
     return false
   }
   const root = plan as {
+    reflexRules?: Array<{ priority?: number; when?: unknown }>
     rules?: Array<{ priority?: number; when?: unknown }>
     phases?: Array<{ phaseId?: string; rules?: Array<{ priority?: number; when?: unknown }> }>
     intents?: Array<{ id?: string; rules?: Array<{ priority?: number; when?: unknown }> }>
     opening?: unknown
   } | null | undefined
   if (root === null || root === undefined || typeof root !== "object") return keys
+  for (const rule of root.reflexRules ?? []) {
+    if (whenHasField(rule.when)) keys.push("reflex:" + String(rule.priority))
+  }
   for (const rule of root.rules ?? []) {
     if (whenHasField(rule.when)) keys.push("global:" + String(rule.priority))
   }
@@ -1451,6 +1596,60 @@ export function seatFieldRuleKeysOfPlan(plan: unknown): string[] {
     }
   }
   for (const intent of root.intents ?? []) {
+    for (const rule of intent.rules ?? []) {
+      if (whenHasField(rule.when)) keys.push("intent:" + String(intent.id) + ":global:" + String(rule.priority))
+    }
+  }
+  return keys
+}
+
+/**
+ * 方向五：静态回放**不注入** `publicCandidates`（归档不含引擎候选面），
+ * 因此 `cand.exists.*` 恒为 undefined（不可评估），引用它的规则零命中**不得**读成
+ * 规则无效/死规则。返回受影响的规则键（组合模式带层前缀由调用方补）。
+ *
+ * 判据与 `seatFieldRuleKeysOfPlan` 同形（含 anyOf 成员、reflexRules/global/phase/intent），
+ * 只把字段谓词换成 `cand.exists.` 前缀。
+ */
+export function candExistsFieldRuleKeysOfPlan(plan: unknown): string[] {
+  const keys: string[] = []
+  const whenHasField = (when: unknown): boolean => {
+    if (!Array.isArray(when)) return false
+    for (const condition of when) {
+      if (typeof condition !== "object" || condition === null) continue
+      const record = condition as { field?: unknown; anyOf?: unknown }
+      if (typeof record.field === "string" && record.field.startsWith("cand.exists.")) return true
+      if (Array.isArray(record.anyOf)) {
+        for (const member of record.anyOf) {
+          if (typeof member === "object" && member !== null
+            && typeof (member as { field?: unknown }).field === "string"
+            && ((member as { field: string }).field).startsWith("cand.exists.")) return true
+        }
+      }
+    }
+    return false
+  }
+  const root = plan as {
+    reflexRules?: Array<{ priority?: number; when?: unknown }>
+    rules?: Array<{ priority?: number; when?: unknown }>
+    phases?: Array<{ phaseId?: string; rules?: Array<{ priority?: number; when?: unknown }> }>
+    intents?: Array<{ id?: string; rules?: Array<{ priority?: number; when?: unknown }>; entry_when?: unknown }>
+    opening?: unknown
+  } | null | undefined
+  if (root === null || root === undefined || typeof root !== "object") return keys
+  for (const rule of root.reflexRules ?? []) {
+    if (whenHasField(rule.when)) keys.push("reflex:" + String(rule.priority))
+  }
+  for (const rule of root.rules ?? []) {
+    if (whenHasField(rule.when)) keys.push("global:" + String(rule.priority))
+  }
+  for (const phase of root.phases ?? []) {
+    for (const rule of phase.rules ?? []) {
+      if (whenHasField(rule.when)) keys.push("phase:" + String(phase.phaseId) + ":" + String(rule.priority))
+    }
+  }
+  for (const intent of root.intents ?? []) {
+    if (whenHasField(intent.entry_when)) keys.push("intent:" + String(intent.id) + ":entry_when")
     for (const rule of intent.rules ?? []) {
       if (whenHasField(rule.when)) keys.push("intent:" + String(intent.id) + ":global:" + String(rule.priority))
     }
@@ -1493,6 +1692,7 @@ function replayChainImpl(input: ReplayChainInput, corpus: ReplayCorpus, gameData
   // 后再并键，绝不改动语料对象自身（否则一次回放会污染其它回放的诊断）。
   // B8：座位字段在静态回放上不可求值——列出受影响的规则键（组合模式带层前缀）
   const seatNotEvaluable: string[] = []
+  const candNotEvaluable: string[] = []
   for (const spec of chainSpecsOf(input)) {
     const prefix = spec.layer === "single"
       ? `single:${spec.layerLabel ?? "?"}:`
@@ -1500,6 +1700,7 @@ function replayChainImpl(input: ReplayChainInput, corpus: ReplayCorpus, gameData
         ? "general:"
         : ""
     for (const key of seatFieldRuleKeysOfPlan(spec.plan)) seatNotEvaluable.push(prefix + key)
+    for (const key of candExistsFieldRuleKeysOfPlan(spec.plan)) candNotEvaluable.push(prefix + key)
   }
   const estimateGated = oppEstimateGatedRuleKeysOf(input)
   const corpusDiagnostics = corpus.diagnostics === undefined
@@ -1515,6 +1716,7 @@ function replayChainImpl(input: ReplayChainInput, corpus: ReplayCorpus, gameData
     pointKeys,
     // B8：引用回合首位行动者字段的规则键（回放上恒 not-evaluable；无引用则不落键）
     ...(seatNotEvaluable.length > 0 ? { seatFieldsNotEvaluable: seatNotEvaluable } : {}),
+    ...(candNotEvaluable.length > 0 ? { candExistsFieldsNotEvaluable: candNotEvaluable } : {}),
     // M10：语料读取层诊断透传（corpus 未带诊断——手工构造的语料/旧调用方——时不落键）
     ...(corpusDiagnostics !== undefined ? { corpusDiagnostics } : {}),
     // 方案 B P1：无脚本 ⇒ 键省略（旧产物形状逐字节不变）
@@ -2511,6 +2713,12 @@ export function formatMatrixSummary(replay: PlanReplayResult, corpus: ReplayCorp
     lines.push("seat fields: " + String(seatKeys.length)
       + " rule(s) reference self.firstMoverThisRound — static replay injects no round-start snapshot, so their atomic conditions read false (not-evaluable, NOT zero-match evidence): "
       + seatKeys.join(", "))
+  }
+  const candKeys = replay.candExistsFieldsNotEvaluable ?? []
+  if (candKeys.length > 0) {
+    lines.push("cand.exists fields: " + String(candKeys.length)
+      + " rule(s) reference cand.exists.* — static replay injects no publicCandidates (not-evaluable, NOT zero-match evidence): "
+      + candKeys.join(", "))
   }
   if (replay.scriptNotEvaluated === true) {
     lines.push("script: this tree declares intent script steps — static replay does NOT evaluate scripts (the cursor needs then-candidate matching, which is engine-side); script step keys (intent:<id>:script:<k>) are excluded from the declared rule-key set, so they never appear in this matrix")

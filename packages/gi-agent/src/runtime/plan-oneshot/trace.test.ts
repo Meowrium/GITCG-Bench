@@ -21,8 +21,8 @@
  */
 
 import { describe, expect, it } from "vitest"
-import { isEngineDelegatedPick, PlanTraceCollector } from "./trace.js"
-import type { PlanTraceEntry, PlanTraceSummary } from "./trace.js"
+import { isEngineDelegatedPick, isOppRevealedPlay, PlanTraceCollector, revealedOppCardDefIdsOf } from "./trace.js"
+import type { InfoFlowItem, PlanTraceEntry, PlanTraceSummary } from "./trace.js"
 
 type EntryInput = Parameters<PlanTraceCollector["add"]>[0]
 
@@ -426,6 +426,61 @@ describe("P2-7 增量键 infoFlow：供给器唯一装配点（trace.ts）", () 
   })
 })
 
+// ── L1-10（F6）：opp.cardPlayedThisGame 的可见性口径（remove + move 两条通道）──────────
+describe("isOppRevealedPlay / revealedOppCardDefIdsOf：对手可见打出 / 弃置的唯一判据", () => {
+  const removeOf = (reason: string, over: Partial<InfoFlowItem> = {}): InfoFlowItem => ({
+    kind: "remove", who: 1, defId: 311502, area: "hand", reason, ...over,
+  })
+  const moveOf = (reason: string, over: Partial<InfoFlowItem> = {}): InfoFlowItem => ({
+    kind: "move", who: 1, defId: 312027, area: "hand", reason, toArea: "character", toWho: 1, ...over,
+  })
+
+  it("remove 通道：事件牌打出 / 可见弃置 / 顶替计入；抽牌、调和、溢出、不可见 defId 不计", () => {
+    for (const reason of ["played", "played-no-effect", "disposed", "support-overridden", "equip-overridden", "target-of-support"]) {
+      expect(isOppRevealedPlay(removeOf(reason), 1)).toBe(true)
+    }
+    for (const reason of ["drawn", "tuning", "overflow"]) {
+      expect(isOppRevealedPlay(removeOf(reason), 1)).toBe(false)
+    }
+    expect(isOppRevealedPlay(removeOf("played", { defId: 0 }), 1)).toBe(false)
+    expect(isOppRevealedPlay(removeOf("played", { who: 0 }), 1)).toBe(false)
+    expect(isOppRevealedPlay(removeOf("played"), 0)).toBe(false)
+    expect(isOppRevealedPlay({ kind: "remove", who: 1, defId: 311502 }, 1)).toBe(false)
+  })
+
+  it("move 通道：对手从手牌 equip / createSupport 公开上场计入；其余 reason、非手牌来源、不可见 defId 不计", () => {
+    expect(isOppRevealedPlay(moveOf("equip"), 1)).toBe(true)
+    expect(isOppRevealedPlay(moveOf("createSupport", { toArea: "support" }), 1)).toBe(true)
+    // 非手牌来源：牌库 / 牌堆 / 场上的流转与衍生附着不是"从手牌打出"
+    expect(isOppRevealedPlay(moveOf("equip", { area: "pile" }), 1)).toBe(false)
+    expect(isOppRevealedPlay(moveOf("equip", { area: "support" }), 1)).toBe(false)
+    expect(isOppRevealedPlay(moveOf("createSupport", { area: "pile", toArea: "support" }), 1)).toBe(false)
+    // 其余 move reason（流转 / 卸下）不计
+    for (const reason of ["draw", "steal", "swap", "undraw", "switch", "unequip", "unsupport"]) {
+      expect(isOppRevealedPlay(moveOf(reason), 1)).toBe(false)
+    }
+    // 隐藏手牌（引擎置 defId 0）/ 己方 / oppSide 错配 不计
+    expect(isOppRevealedPlay(moveOf("equip", { defId: 0 }), 1)).toBe(false)
+    expect(isOppRevealedPlay(moveOf("equip", { who: 0 }), 1)).toBe(false)
+    expect(isOppRevealedPlay(moveOf("equip"), 0)).toBe(false)
+    // 其它 kind 不计
+    expect(isOppRevealedPlay({ kind: "create", who: 1, defId: 312027, area: "character" }, 1)).toBe(false)
+  })
+
+  it("revealedOppCardDefIdsOf：remove 与 move 两条通道都按逐副本展开（count 缺省 = 1）", () => {
+    const items: InfoFlowItem[] = [
+      removeOf("played", { defId: 311502 }),
+      moveOf("equip", { defId: 312027 }),
+      moveOf("createSupport", { defId: 323001, toArea: "support", count: 2 }),
+      moveOf("equip", { defId: 312027, area: "pile" }), // 非手牌来源 ⇒ 不计
+      removeOf("overflow", { defId: 311502 }), // 溢出 ⇒ 不计
+      removeOf("played", { defId: 0 }), // 隐藏 ⇒ 不计
+      moveOf("equip", { defId: 311502, who: 0 }), // 己方 ⇒ 不计
+    ]
+    expect(revealedOppCardDefIdsOf(items, 1)).toEqual([311502, 312027, 323001, 323001])
+  })
+})
+
 // ── 方案 B P1：条目级 `script` 键与 `matchedRule.scope="script"`（§5.1/§5.2/§5.4）──
 describe("方案 B P1 脚本键：落盘形状 / finalize 归因 / 不进 planStateSignature", () => {
   const scriptStepEntry = (over: Partial<EntryInput> = {}): EntryInput => actionEntry({
@@ -654,5 +709,31 @@ describe("2026-11-18：chosen.actionIdentity 采集面对象", () => {
     const chosen = c.finalize("win", 1).entries[0].chosen
     expect(chosen).toEqual({ actionCase: "declareEnd" })
     expect("actionIdentity" in (chosen ?? {})).toBe(false)
+  })
+})
+
+describe("任务 6：oppCardPlayedExact 顶层标记与条目空数组省略", () => {
+  it("提供供给器时顶层写 oppCardPlayedExact: true，空增量省略条目键，非空增量落键", () => {
+    const queue: number[][] = [[], [312027]]
+    const c = new PlanTraceCollector(
+      { planId: "aaaaaaaaaaaa", parentPlanId: null, seed: 42, deckCodes: ["A", "B"], side: 0, opponentPolicy: "baseline" },
+      undefined,
+      () => queue.shift() ?? [],
+    )
+    const e0 = c.add(actionEntry())
+    const e1 = c.add(actionEntry())
+    expect("oppCardPlayedDefIds" in e0).toBe(false)
+    expect(e1.oppCardPlayedDefIds).toEqual([312027])
+    const file = c.finalize("win", 1)
+    expect(file.oppCardPlayedExact).toBe(true)
+    expect("oppCardPlayedDefIds" in file.entries[0]).toBe(false)
+    expect(file.entries[1].oppCardPlayedDefIds).toEqual([312027])
+  })
+
+  it("未提供供给器时省略 oppCardPlayedExact（旧产物形状不变）", () => {
+    const c = collector()
+    c.add(actionEntry())
+    const file = c.finalize("win", 1)
+    expect("oppCardPlayedExact" in file).toBe(false)
   })
 })

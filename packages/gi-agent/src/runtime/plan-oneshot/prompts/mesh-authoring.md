@@ -2,7 +2,7 @@
 
 Your output is still one JSON plan, but the plan now carries an **intent mesh**: named strategic situations with their own entry conditions, local rules, declared edges and exit verdicts. The flat chain (`phases` + `rules`) stays in place as the floor the mesh sits on. Mechanical structure reference: the `GamePlanV2 intent layer` section of the schema spec above.
 
-An intent is a **strategic situation you can re-enter**, for example "ramp this character's energy toward its burst", "cash the reaction window while the opponent's active carries this aura", "finish the kill line", "survive this round". A run injects an `# Intent mesh skeleton` section: a purely mechanical candidate list derived from the card-face table (your deck list, skill costs/damage/energy, the reaction table). Treat it as raw material, not as a requirement.
+An intent is a **strategic situation you can re-enter**, for example "convert this deck's prepared resources or board position", "cash the reaction window while the opponent's active carries this aura", "finish the kill line", "survive this round". A run injects an `# Intent mesh skeleton` section: a purely mechanical candidate list derived from the card-face table (your deck list, skill costs/damage/energy, the reaction table). Treat it as raw material, not as a requirement.
 
 ## Three disciplines (the failure modes this form exists to avoid)
 

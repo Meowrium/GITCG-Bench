@@ -168,6 +168,17 @@ interface PlanBatchCliConfig {
   captureBoundarySnapshots?: boolean
 }
 
+/** Maps per-side evolutionV3 flags independently so opponentEvolutionV3 never bleeds into side 0. */
+export function buildPlanBatchEvolutionFlags(config: {
+  evolutionV3?: boolean
+  opponentEvolutionV3?: boolean
+}): { evolutionV3?: true; opponentEvolutionV3?: true } {
+  return {
+    ...(config.evolutionV3 ? { evolutionV3: true } : {}),
+    ...(config.opponentEvolutionV3 ? { opponentEvolutionV3: true } : {}),
+  }
+}
+
 /** 装载阶段的产物（无对局、无 NN 服务启动）：CLI main 与窄测试共用同一条路径。 */
 export interface PlanBatchRunInputs {
   args: PlanBatchCliArgs
@@ -386,8 +397,7 @@ async function main() {
       ...(planFilePath !== undefined ? { planFilePath } : {}),
       opponent,
       opponentDeckCode: oppDeckCode,
-      ...(config.evolutionV3 ? { evolutionV3: true } : {}),
-      ...(config.opponentEvolutionV3 ? { evolutionV3: true } : {}),
+      ...buildPlanBatchEvolutionFlags(config),
       games: config.games,
       seedBase: config.seedBase,
       ...(config.seeds !== undefined ? { seeds: config.seeds } : {}),

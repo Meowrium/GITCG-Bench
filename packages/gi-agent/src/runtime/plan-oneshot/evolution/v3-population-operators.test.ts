@@ -229,6 +229,65 @@ describe("crossover（2 父 + provenance + 至少一处改进）", () => {
     })
   }
 
+  it("probTools NE：系统提示词与首轮反馈都带通用概率检查点，不含卡组/卡号提示", async () => {
+    const llm = scriptedLlm(["{}", payloadFor(mixedChild())])
+    const operators = createV3PopulationOperators({
+      config: makeConfig({ arm: "v3-me-tool-prob" }),
+      llm,
+      toolArm: true,
+      sandbox: {
+        tools: ["dry_run_opening", "calc_dice_feasibility", "calc_draw_feasibility", "calc_opp_hold_prob"],
+        pools: [
+          { pool: "rule", tools: ["dry_run_opening"], maxCalls: 2 },
+          { pool: "prob", tools: ["calc_dice_feasibility", "calc_draw_feasibility", "calc_opp_hold_prob"], maxCalls: 2, allowPreDraft: true },
+        ],
+        run: async () => { throw new Error("本用例不应执行工具") },
+      },
+    })
+    await operators.crossoverRaw({ parentA, parentB })
+    for (const text of [llm.seen[0]!.system, llm.seen[1]!.user]) {
+      expect(text).toContain("## Probability checkpoint (prob-tool arm only)")
+      expect(text).toContain("probCalls <= 2")
+      expect(text).toContain("calc_opp_hold_prob")
+      expect(text).toContain("注意，每一个事件的概率都可能会被庞大的状态空间稀释")
+      expect(text).not.toMatch(/333002|211041|331401|331402/)
+      expect(text).not.toContain("route_compare")
+    }
+  })
+
+  it("telemetry NE：独立配额与审计计数，不消耗 ruleCOR 修错预算", async () => {
+    const llm = scriptedLlm([
+      JSON.stringify({ action: "sandbox", tool: "query_temporal_aliasing", branchId: "general:global:45" }),
+      payloadFor(mixedChild()),
+    ])
+    const operators = createV3PopulationOperators({
+      config: makeConfig({ arm: "v3-me-tool", telemetryTool: true }),
+      llm,
+      toolArm: true,
+      sandbox: {
+        tools: ["dry_run_opening", "query_temporal_aliasing"],
+        pools: [
+          { pool: "rule", tools: ["dry_run_opening"], maxCalls: 2 },
+          { pool: "telemetry", tools: ["query_temporal_aliasing"], maxCalls: 2, allowPreDraft: true },
+        ],
+        run: async (input) => ({
+          text: "delta_p=0.2; sample_games=8/8",
+          audit: {
+            seq: 1, turn: input.turn ?? 0, tool: "query_temporal_aliasing", pool: "telemetry", scenario: "alias",
+            steps: [], accepted: true, code: null, requestedSteps: 0, reportedSteps: 0,
+            firstFailureIndex: null, detailRedacted: null, draftDigest: null, wallMs: 1,
+          },
+        }),
+      },
+    })
+    const result = await operators.crossoverRaw({ parentA, parentB })
+    expect(result.counts).toMatchObject({ attempts: 2, repairs: 0, sandboxCalls: 1, telemetryCalls: 1 })
+    expect(result.audits[0]).toMatchObject({ pool: "telemetry", tool: "query_temporal_aliasing" })
+    expect(llm.seen[0]!.system).toContain("## E_r telemetry")
+    expect(llm.seen[0]!.system).toContain("Tier 0")
+    expect(llm.seen[1]!.user).toContain("delta_p=0.2")
+  })
+
   it("两父真贡献 + novel 改进 ⇒ 落盘 artifact 且被生产 loader 接受", async () => {
     const outDir = await makeOutDir()
     // 让 child 同时含 A 的 opening 与 B 的 intent:pressure 单元（其余 novel）
@@ -866,6 +925,109 @@ describe("提示词字节（Mental 不被改动；Tool 只做追加）", () => {
       expect(text).toContain("ownHand")
       expect(text).toContain("ownDice")
       expect(text).toMatch(/rounds/)
+    }
+  })
+
+  it("Mental 与原 Tool 不含 prob 专用检查点（旧提示词逐字节兼容）", () => {
+    for (const prompts of [defaultV3OperatorPrompts(), defaultV3OperatorPrompts({ toolArm: true })]) {
+      expect(prompts.crossover).not.toContain("## Probability checkpoint (prob-tool arm only)")
+      expect(prompts.insightMapping).not.toContain("## Probability checkpoint (prob-tool arm only)")
+    }
+  })
+
+  it("telemetryTool 开启时 crossover 与 insightMapping 注入 reflexRules 说明；关闭时不含", async () => {
+    const capturedOn: Array<{ system: string }> = []
+    const onOps = createV3PopulationOperators({
+      config: makeConfig({ arm: "v3-me-tool-prob", telemetryTool: true }),
+      toolArm: true,
+      ownCardFaces: "卡面",
+      llm: async (req) => {
+        capturedOn.push({ system: req.system })
+        return { content: "{}" }
+      },
+    })
+    await onOps.crossoverRaw({
+      parentA: { planId: "a1", plan: makeGeneral({ intentId: "setup" }) },
+      parentB: { planId: "b1", plan: makeGeneral({ intentId: "burst" }) },
+    }).catch(() => null)
+    await onOps.insightMappingRaw({
+      count: 1,
+      insight: { summary: "s", directions: ["d"], blindSpots: ["b"] } as unknown as V3MetaInsight,
+      ownCardFaces: "卡面",
+      hStar: null,
+    }).catch(() => null)
+    expect(capturedOn.length).toBeGreaterThanOrEqual(2)
+    expect(capturedOn[0]!.system).toContain("reflexRules")
+    expect(capturedOn.at(-1)!.system).toContain("reflexRules")
+
+    const capturedOff: Array<{ system: string }> = []
+    const offOps = createV3PopulationOperators({
+      config: makeConfig({ arm: "v3-me-tool-prob" }),
+      toolArm: true,
+      ownCardFaces: "卡面",
+      llm: async (req) => {
+        capturedOff.push({ system: req.system })
+        return { content: "{}" }
+      },
+    })
+    await offOps.crossoverRaw({
+      parentA: { planId: "a1", plan: makeGeneral({ intentId: "setup" }) },
+      parentB: { planId: "b1", plan: makeGeneral({ intentId: "burst" }) },
+    }).catch(() => null)
+    await offOps.insightMappingRaw({
+      count: 1,
+      insight: { summary: "s", directions: ["d"], blindSpots: ["b"] } as unknown as V3MetaInsight,
+      ownCardFaces: "卡面",
+      hStar: null,
+    }).catch(() => null)
+    expect(capturedOff.length).toBeGreaterThanOrEqual(2)
+    for (const c of capturedOff) {
+      expect(c.system).not.toContain("reflexRules")
+    }
+  })
+
+  it("telemetry 池存在时 crossover 注入 Tier 1 遥测检查点；无 telemetry 池时不含", async () => {
+    const capturedTel: string[] = []
+    const telOps = createV3PopulationOperators({
+      config: makeConfig({ arm: "v3-me-tool-prob", telemetryTool: true }),
+      toolArm: true,
+      ownCardFaces: "卡面",
+      sandbox: {
+        tools: ["dry_run_opening", "simulate_line", "query_temporal_aliasing"],
+        pools: [
+          { pool: "rule", tools: ["dry_run_opening", "simulate_line"], maxCalls: 2 },
+          { pool: "telemetry", tools: ["query_temporal_aliasing"], maxCalls: 2, allowPreDraft: true },
+        ],
+        run: async () => ({ text: "ok" }),
+      },
+      llm: async (req) => {
+        capturedTel.push(req.system)
+        return { content: "{}" }
+      },
+    })
+    await telOps.crossoverRaw({
+      parentA: { planId: "a1", plan: makeGeneral({ intentId: "setup" }) },
+      parentB: { planId: "b1", plan: makeGeneral({ intentId: "burst" }) },
+    }).catch(() => null)
+    expect(capturedTel[0]).toContain("## Telemetry & branch-decoupling checkpoint (telemetry-tool arm only)")
+    expect(capturedTel[0]).toContain("telemetryCalls <= 2")
+
+    const capturedNoTel: string[] = []
+    const noTelOps = createV3PopulationOperators({
+      config: makeConfig({ arm: "v3-me-tool-prob" }),
+      toolArm: true,
+      ownCardFaces: "卡面",
+      llm: async (req) => {
+        capturedNoTel.push(req.system)
+        return { content: "{}" }
+      },
+    })
+    await noTelOps.crossoverRaw({
+      parentA: { planId: "a1", plan: makeGeneral({ intentId: "setup" }) },
+      parentB: { planId: "b1", plan: makeGeneral({ intentId: "burst" }) },
+    }).catch(() => null)
+    for (const s of capturedNoTel) {
+      expect(s).not.toContain("## Telemetry & branch-decoupling checkpoint (telemetry-tool arm only)")
     }
   })
 })

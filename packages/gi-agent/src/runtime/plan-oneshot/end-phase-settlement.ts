@@ -107,7 +107,7 @@
  * 拿它们当证据就是把默认值当真相。抽牌只在结构上被排除（见上"只有确定 gameEnd 才 settled"）。
  */
 
-import { Game, type GameData, type GameState, type Version } from "@gi-tcg/core"
+import { Game, GiTcgError, type GameData, type GameState, type Version } from "@gi-tcg/core"
 import {
   entityExposureProfileOf,
   resolveTacticalVersion,
@@ -134,6 +134,20 @@ export interface SettleCertifiedCloneEndPhaseInput {
  * 不参与任何"跑够久就当成功"的推断。
  */
 const SETTLEMENT_TIMEOUT_MS = 1_000
+
+export interface SettleCertifiedCloneEndPhaseOptions {
+  /** 墙钟兜底（毫秒，缺省 1000）；超时默认返回 `unknown: timeout` */
+  readonly timeoutMs?: number
+  /** 超时时显式抛错（缺省 false，保留既有调用方行为） */
+  readonly failOnTimeout?: boolean
+}
+
+/** 结束阶段结算超过墙钟兜底且调用方要求失败时抛出的显式超时错误 */
+export class EndPhaseSettlementTimeoutError extends GiTcgError {
+  constructor(readonly timeoutMs: number) {
+    super(`End-phase settlement timed out after ${timeoutMs} ms`, { omitLogs: true })
+  }
+}
 
 /**
  * 结束阶段里**允许自行触发**的场上实体事件。
@@ -209,10 +223,11 @@ type EntryPrecheck = { readonly ok: true } | { readonly ok: false; readonly reas
 export async function settleCertifiedCloneEndPhase(
   input: SettleCertifiedCloneEndPhaseInput,
   gameVersion?: Version,
+  options: SettleCertifiedCloneEndPhaseOptions = {},
 ): Promise<EndPhaseSettlement> {
   const precheck = precheckEndPhaseEntry(input, gameVersion)
   if (!precheck.ok) return { status: "unknown", reason: precheck.reason }
-  return runEndPhaseOnce(input)
+  return runEndPhaseOnce(input, options)
 }
 
 // ── 解算前在当下分支上复验 ────────────────────────────────────────────────
@@ -356,13 +371,15 @@ function idList(ids: readonly number[]): string {
 
 async function runEndPhaseOnce(
   input: SettleCertifiedCloneEndPhaseInput,
+  options: SettleCertifiedCloneEndPhaseOptions,
 ): Promise<EndPhaseSettlement> {
   const ready = Promise.withResolvers<EndPhaseSettlement>()
+  const timeoutMs = options.timeoutMs ?? SETTLEMENT_TIMEOUT_MS
   let concluded = false
   let game: Game | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
 
-  const finish = (result: EndPhaseSettlement): void => {
+  const conclude = (settle: () => void): void => {
     if (concluded) return
     concluded = true
     if (timer !== undefined) clearTimeout(timer)
@@ -371,10 +388,18 @@ async function runEndPhaseOnce(
     } catch {
       /* 已终止 */
     }
-    ready.resolve(result)
+    settle()
   }
+  const finish = (result: EndPhaseSettlement): void => conclude(() => ready.resolve(result))
+  const fail = (error: EndPhaseSettlementTimeoutError): void => conclude(() => ready.reject(error))
 
-  timer = setTimeout(() => finish({ status: "unknown", reason: "timeout" }), SETTLEMENT_TIMEOUT_MS)
+  timer = setTimeout(() => {
+    if (options.failOnTimeout === true) {
+      fail(new EndPhaseSettlementTimeoutError(timeoutMs))
+      return
+    }
+    finish({ status: "unknown", reason: "timeout" })
+  }, timeoutMs)
   const unrefable = timer as unknown as { unref?: () => void }
   unrefable.unref?.()
 
@@ -391,6 +416,7 @@ async function runEndPhaseOnce(
     )
     return await ready.promise
   } catch (error) {
+    if (error instanceof EndPhaseSettlementTimeoutError) throw error
     if (error instanceof SettlementAbstain) {
       return { status: "unknown", reason: error.reasonCode }
     }

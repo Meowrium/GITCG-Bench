@@ -239,6 +239,8 @@ export interface PatchApplyResult {
 export interface FinalGateResult {
   passed: boolean
   report: string
+  /** Opt-in rejection feedback override (e.g. a one-time telemetry redirect); when absent the legacy wording is kept byte-for-byte. */
+  redirectMessage?: string
 }
 
 /**
@@ -252,6 +254,7 @@ export interface SandboxApplyResult {
   ok: boolean
   feedback: string
   record?: unknown
+  pool?: "rule" | "prob" | "telemetry"
 }
 
 /**
@@ -260,6 +263,9 @@ export interface SandboxApplyResult {
  * 变成「多问几轮」臂。
  */
 export const SANDBOX_COR_HARD_MAX = 2
+export const SANDBOX_PROB_COR_HARD_MAX = 2
+export const SANDBOX_TELEMETRY_COR_HARD_MAX = 2
+export const SANDBOX_EXTENDED_RULE_COR_HARD_MAX = 4
 
 export interface AgentLoopLlmOptions {
   singleRequest?: boolean
@@ -380,12 +386,12 @@ export interface AgentLoopOptions<D> {
    * `max` = 整 run 最多追加几轮（= 最多几次被受理的沙盒调用），**硬夹紧到
    * `SANDBOX_COR_HARD_MAX`（2）**。每次受理追加 `min(max, granted + 1)`。
    */
-  sandboxCorrection?: { max: number }
+  sandboxCorrection?: { max: number; probMax?: number; telemetryMax?: number; allowExtendedRuleMax?: boolean }
   /**
    * final 收尾核验（patch 模式建议提供：静态回放 diff + 断言报告）。
    * 前 2 次 final 未通过核验则打回继续，第 3 次起放行（防死循环）。
    */
-  finalGate?: (result: D) => Promise<FinalGateResult>
+  finalGate?: (result: D, pos?: AgentLoopTurnPosition) => Promise<FinalGateResult>
   /** Closed P1 protocol. Owns every command before legacy parsing, retries and salvage. */
   stagedCommand?: (raw: unknown, pos: AgentLoopTurnPosition) => Promise<{
     command: "diagnose" | "patch" | "final" | "search_traces" | "read_trace_window" | null; feedback: string; historyCommand?: string; failed?: boolean; acceptedPatch?: boolean; result?: D
@@ -580,7 +586,23 @@ export interface HarnessStats {
     callsAccepted: number
     callsRejected: number
     corGranted: number
+    ruleCorMax?: number
+    ruleCorGranted?: number
+    probCorMax?: number
+    probCorGranted?: number
+    telemetryCorMax?: number
+    telemetryCorGranted?: number
     records: unknown[]
+  }
+  /** Opt-in E_r telemetry and composite patch-operator audit. */
+  telemetry?: {
+    calls: number
+    splitRuleCalls: number
+    splitRuleValidated: number
+    demoteToIntentCalls: number
+    demoteToIntentValidated: number
+    /** Opt-in `--v3-telemetry-require-query`: number of one-time final redirects issued. */
+    finalRedirects?: number
   }
   /** 被 finalGate 打回的 final 次数 */
   gatedFinals: number
@@ -1378,9 +1400,23 @@ export async function runAgentLoop<D>(opts: AgentLoopOptions<D>): Promise<AgentL
    * 生产轮次一个不少（`修错后仍能 final`）。无 `applySandbox` ⇒ `corMax = 0`，
    * 下面所有派生读数与改动前逐字节相同。
    */
-  const corMax = opts.applySandbox === undefined
+  const ruleHardCap = opts.sandboxCorrection?.allowExtendedRuleMax === true
+    ? SANDBOX_EXTENDED_RULE_COR_HARD_MAX
+    : SANDBOX_COR_HARD_MAX
+  const ruleCorMax = opts.applySandbox === undefined
     ? 0
-    : Math.max(0, Math.min(Math.trunc(opts.sandboxCorrection?.max ?? SANDBOX_COR_HARD_MAX), SANDBOX_COR_HARD_MAX))
+    : Math.max(0, Math.min(Math.trunc(opts.sandboxCorrection?.max ?? SANDBOX_COR_HARD_MAX), ruleHardCap))
+  const probCorMax = opts.applySandbox === undefined || opts.sandboxCorrection?.probMax === undefined
+    ? 0
+    : Math.max(0, Math.min(Math.trunc(opts.sandboxCorrection.probMax), SANDBOX_PROB_COR_HARD_MAX))
+  const telemetryCorMax = opts.applySandbox === undefined || opts.sandboxCorrection?.telemetryMax === undefined
+    ? 0
+    : Math.max(0, Math.min(Math.trunc(opts.sandboxCorrection.telemetryMax), SANDBOX_TELEMETRY_COR_HARD_MAX))
+  const splitPoolsActive = probCorMax > 0 || telemetryCorMax > 0 || opts.sandboxCorrection?.allowExtendedRuleMax === true
+  const corMax = ruleCorMax + probCorMax + telemetryCorMax
+  let ruleCorGranted = 0
+  let probCorGranted = 0
+  let telemetryCorGranted = 0
   let corGranted = 0
   const effectiveTurnCap = (): number => opts.maxTurns + corGranted
   const turnBudgetNote = (turn: number, remaining: number): string => {
@@ -1608,6 +1644,16 @@ export async function runAgentLoop<D>(opts: AgentLoopOptions<D>): Promise<AgentL
       stats.sandbox ??= { corMax, callsAccepted: 0, callsRejected: 0, corGranted: 0, records: [] }
       stats.sandbox.corMax = corMax
       stats.sandbox.corGranted = corGranted
+      if (splitPoolsActive) {
+        stats.sandbox.ruleCorMax = ruleCorMax
+        stats.sandbox.ruleCorGranted = ruleCorGranted
+        stats.sandbox.probCorMax = probCorMax
+        stats.sandbox.probCorGranted = probCorGranted
+        if (telemetryCorMax > 0) {
+          stats.sandbox.telemetryCorMax = telemetryCorMax
+          stats.sandbox.telemetryCorGranted = telemetryCorGranted
+        }
+      }
     }
     stats.wallMs = Date.now() - startedAt
     return { status, result, stats, turns: turnRecords }
@@ -1807,15 +1853,36 @@ export async function runAgentLoop<D>(opts: AgentLoopOptions<D>): Promise<AgentL
         stats.sandbox ??= { corMax, callsAccepted: 0, callsRejected: 0, corGranted: 0, records: [] }
         if (applied.ok) {
           stats.sandbox.callsAccepted += 1
-          if (corGranted < corMax) corGranted += 1
+          if (applied.pool === "prob") {
+            if (probCorGranted < probCorMax) probCorGranted += 1
+          } else if (applied.pool === "telemetry") {
+            if (telemetryCorGranted < telemetryCorMax) telemetryCorGranted += 1
+          } else {
+            if (ruleCorGranted < ruleCorMax) ruleCorGranted += 1
+          }
+          corGranted = ruleCorGranted + probCorGranted + telemetryCorGranted
           stats.sandbox.corGranted = corGranted
+          if (splitPoolsActive) {
+            stats.sandbox.ruleCorMax = ruleCorMax
+            stats.sandbox.ruleCorGranted = ruleCorGranted
+            stats.sandbox.probCorMax = probCorMax
+            stats.sandbox.probCorGranted = probCorGranted
+            if (telemetryCorMax > 0) {
+              stats.sandbox.telemetryCorMax = telemetryCorMax
+              stats.sandbox.telemetryCorGranted = telemetryCorGranted
+            }
+          }
         } else {
           stats.sandbox.callsRejected += 1
         }
         if (applied.record !== undefined) stats.sandbox.records.push(applied.record)
-        const budgetNote = corGranted < corMax
-          ? `this call bought one more request; ${corMax - corGranted} correction request(s) left in this run`
-          : "no further correction requests are available in this run"
+        const budgetNote = probCorMax > 0
+          ? (corGranted < corMax
+              ? `this call bought one more request (${Math.max(0, probCorMax - probCorGranted)} prob call(s) and ${Math.max(0, ruleCorMax - ruleCorGranted)} rule dry-run call(s) left)`
+              : "no further correction requests are available in this run")
+          : (corGranted < corMax
+              ? `this call bought one more request; ${corMax - corGranted} correction request(s) left in this run`
+              : "no further correction requests are available in this run")
         feedback = applied.ok
           ? `${applied.feedback}\n\n${budgetNote}. Submit draft / final (or another sandbox call within budget) next.`
           : `${applied.feedback}\n\nno extra request was granted for this call. Continue with draft / final / request_modules.`
@@ -2037,10 +2104,12 @@ export async function runAgentLoop<D>(opts: AgentLoopOptions<D>): Promise<AgentL
           lastValidDraft = { result: check.result as D, turn }
           if (cmd.action === "final") {
             if (opts.finalGate && gatedFinals < 2) {
-              const gate = await opts.finalGate(check.result as D)
+              const gate = await opts.finalGate(check.result as D, { turn, remaining })
               if (!gate.passed) {
                 gatedFinals++
-                feedback = withTurnBudget(`final passed validation but failed the closing check (attempt ${gatedFinals}; the 3rd final is force-accepted):\n${gate.report}\nConfirm it is correct and final again (forced acceptance), or keep revising (${remaining} turns left).`, turn, remaining)
+                feedback = gate.redirectMessage !== undefined
+                  ? withTurnBudget(gate.redirectMessage, turn, remaining)
+                  : withTurnBudget(`final passed validation but failed the closing check (attempt ${gatedFinals}; the 3rd final is force-accepted):\n${gate.report}\nConfirm it is correct and final again (forced acceptance), or keep revising (${remaining} turns left).`, turn, remaining)
                 turnRecords.push({ turn, raw, command: commandName, feedback, usage: resp.usage, latencyMs, ...finishReasonField, ...responseEventsField(), ...reasoningField })
                 if (repairAction) { stats.error = `strict repair failed closing check: ${gate.report}`; return finish("failed") }
                 messages.push({ role: "user", content: feedback })

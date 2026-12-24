@@ -39,6 +39,8 @@ import {
   resolveV3Config,
   validateV3Config,
   v3ArmPartsOf,
+  v3ArmRuleCorMax,
+  v3ArmUsesProbTool,
   v3ComparisonErrors,
   v3ConfigCanonicalOf,
   v3ConfigIdOf,
@@ -58,6 +60,7 @@ import {
   V3_COLD_START_EVALUATIONS,
   V3_PER_ROUND_EVALUATIONS,
   V3_ARMS,
+  V3_EXTRA_ARMS,
   V3_CONFIG_SCHEMA,
   V3_CONFIRM_GAMES_DEFAULT,
   V3_ME_MAX_CHILDREN,
@@ -251,7 +254,7 @@ describe("v3-config 正例：完整清单通过并解出轮次计划", () => {
     expect(cost!.kind).toBe("population")
     expect(cost!.precision).toBe("exact")
     expect(cost!.bound).toBe("conservative-upper")
-    expect(cost!.total).toBe(600)
+    expect(cost!.total).toBe(632)
     expect(cost!.population).toMatchObject({
       quickGames: 16,
       confirmGames: 32,
@@ -263,8 +266,9 @@ describe("v3-config 正例：完整清单通过并解出轮次计划", () => {
       meGenerations: 0,
       coldStartGames: 4 * 16 + 3 * (32 - 16) + 3 * 2 * 4, // 136
       evolutionGames: 2 * (4 * 16 + 3 * 16 + 4 * (32 - 16) + 4 * 2 * 4), // 416
+      singlesValidationGames: 32, // rounds=2 / period=2 ⇒ 仅 g2 一次完整 C 配对验证
       ratingGames: (2 + 1) * 4 * (2 + 2), // 48
-      total: 600,
+      total: 632,
     })
     // Me 的 evaluations 只描述 V 评级流：每代全 roster 一次
     expect(cost!.evaluations).toBe(3)
@@ -677,7 +681,8 @@ describe("v3-config CRN 与预算门", () => {
     expect(schedule.evolutionGames).toBe(2 * perGeneration(3) + perGeneration(2))
     // 多跑一代的增量 = 该代演化上界 + 一次全 roster 评级
     expect(withMe.total - twoNe.total).toBe(perGeneration(2) + 4 * (2 + 2))
-    expect(schedule.total).toBe(schedule.coldStartGames + schedule.evolutionGames + schedule.ratingGames)
+    expect(schedule.singlesValidationGames).toBe(32)
+    expect(schedule.total).toBe(schedule.coldStartGames + schedule.evolutionGames + schedule.singlesValidationGames + schedule.ratingGames)
     // 单线臂没有种群日程：显式抛错，不给伪口径
     expect(() => v3PopulationCostScheduleOf(parseRaw({ ...rawWithout("population"), arm: "v3-tool" })))
       .toThrow(/config\.population 缺失/)
@@ -829,6 +834,17 @@ describe("v3-config 语义 fail closed", () => {
     expect(errors).toMatch(/caps\.tokens=1000 小于单次输出上限 65536/)
     // 恰好等于单次上限是合法的下界（是否够覆盖输入另行由台账在派发时判）
     expect(errorsOf({ caps: { games: 100000, calls: 1000, tokens: 65536 } }).join("\n")).not.toMatch(/小于单次输出上限/)
+  })
+
+  it("telemetry 配置缺省关闭、进入 configId，且 Pull 只允许 Tool 臂", () => {
+    const legacy = parsed()
+    expect(legacy).not.toHaveProperty("telemetryTool")
+    expect(legacy).not.toHaveProperty("telemetryPush")
+    const enabled = parsed({ arm: "v3-me-mental", telemetryTool: true, telemetryPush: true })
+    expect(v3ConfigIdOf(enabled)).not.toBe(v3ConfigIdOf(legacy))
+    expect(validateV3Config(enabled, { seedPools: validPools(), decodeDeck: stubDecode }).errors.join("\n")).toMatch(/telemetryTool 只能在 \*-tool 臂/)
+    const tool = parsed({ arm: "v3-me-tool", telemetryTool: true, telemetryPush: true })
+    expect(validateV3Config(tool, { seedPools: validPools(), decodeDeck: stubDecode }).errors).not.toContainEqual(expect.stringMatching(/telemetryTool 只能在/))
   })
 
   it("v3EffectiveModelBudgetsOf / v3EffectiveAuthorTurnsOf：缺省落定成可读数字", () => {
@@ -1365,5 +1381,32 @@ describe("v3 config：traceSignatures（轻量输出模式）", () => {
       strategyConfig: { profile: "v3_default_opener", quickGamesPerOpponent: 2, clusterBySeed: true, recordGeneralControl: true, promotionStartRound: 3 },
     })
     expect(validateV3Config(wrongProfileStart, { seedPools: pools, decodeDeck: stubDecode }).ok).toBe(false)
+  })
+})
+
+describe("prob-tool 与 matched-COR 臂（V3_EXTRA_ARMS）", () => {
+  it("v3ArmPartsOf / v3ArmUsesProbTool / v3ArmRuleCorMax 与 comparison 兼容", () => {
+    expect(V3_EXTRA_ARMS).toContain("v3-me-tool-prob")
+    expect(V3_EXTRA_ARMS).toContain("v3-me-tool-matched")
+
+    expect(v3ArmPartsOf("v3-me-tool-prob")).toEqual({ arm: "v3-me-tool-prob", line: "me", tool: "tool", population: true })
+    expect(v3ArmPartsOf("v3-me-tool-matched")).toEqual({ arm: "v3-me-tool-matched", line: "me", tool: "tool", population: true })
+    expect(v3ArmPartsOf("v3-tool-prob")).toEqual({ arm: "v3-tool-prob", line: "single", tool: "tool", population: false })
+    expect(v3ArmPartsOf("v3-tool-matched")).toEqual({ arm: "v3-tool-matched", line: "single", tool: "tool", population: false })
+
+    expect(v3ArmUsesProbTool("v3-me-tool")).toBe(false)
+    expect(v3ArmUsesProbTool("v3-me-tool-prob")).toBe(true)
+    expect(v3ArmUsesProbTool("v3-me-tool-matched")).toBe(false)
+
+    expect(v3ArmRuleCorMax("v3-me-tool")).toBe(2)
+    expect(v3ArmRuleCorMax("v3-me-tool-prob")).toBe(2)
+    expect(v3ArmRuleCorMax("v3-me-tool-matched")).toBe(4)
+
+    const meTool = parsed({ arm: "v3-me-tool", runId: "me-tool", outDir: "output/v3/me-tool" })
+    const meToolProb = parsed({ arm: "v3-me-tool-prob", runId: "me-tool-prob", outDir: "output/v3/me-tool-prob" })
+    const meToolMatched = parsed({ arm: "v3-me-tool-matched", runId: "me-tool-matched", outDir: "output/v3/me-tool-matched" })
+    expect(meToolProb.arm).toBe("v3-me-tool-prob")
+    expect(meToolMatched.arm).toBe("v3-me-tool-matched")
+    expect(v3ComparisonErrors([meTool, meToolProb, meToolMatched])).toEqual([])
   })
 })

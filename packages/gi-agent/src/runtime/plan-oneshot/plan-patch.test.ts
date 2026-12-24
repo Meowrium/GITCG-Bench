@@ -22,7 +22,7 @@ import { describe, expect, it } from "vitest"
 import { existsSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { join } from "node:path"
-import { parsePlanPatchCommand, parsePlanPatchAtomicSet, applyPlanPatch, atomicSetCommitOf, atomicPatchSetIdOf, patchOpsSha256Of, isSyntheticPatchRef, patchAnchorIndexOf, MAX_ATOMIC_SET_OPS } from "./plan-patch.js"
+import { parsePlanPatchCommand, parsePlanPatchAtomicSet, applyPlanPatch, atomicSetCommitOf, atomicPatchSetIdOf, patchOpsSha256Of, isSyntheticPatchRef, patchAnchorIndexOf, MAX_ATOMIC_SET_OPS, type PatchRuleChild } from "./plan-patch.js"
 import { computePlanId, normalizePlanNumericFields, validateGamePlan } from "./validate.js"
 import { evaluateMeshClaims, resultReadingOfPaired } from "./mesh-claims.js"
 import { createReplayReport, recordPatchReplay, recordResultClaims } from "./cli/replay-report.js"
@@ -1963,5 +1963,362 @@ describe("WP1 分层意图键：patch 解析应用 + 锚点索引（evolutionV3 
     expect(v3.layers.get("general:intent:setup")?.anchors.map((a) => a.ref)).toEqual(["general:intent:setup:global:3"])
     expect(v3.layers.get("single:hongniu:intent:setup")?.anchors.map((a) => a.ref)).toEqual(["single:hongniu:intent:setup:global:7"])
     expect(v3.layers.has("intent:setup")).toBe(false)
+  })
+})
+
+/**
+ * Phase 2 复合编辑 op：split_rule（原子规则分裂）。
+ * 钉住：① children ≥2 与 DecisionRule 字段闭集；② global / phase 原位替换（可复用旧 priority）；
+ * ③ 1 个 op 计入配额（不展开）；④ 非法输入整批拒绝；⑤ verdict 审计字段 + appliedOps 原样；
+ * ⑥ 同输入确定性、portfolio 只触及目标层并重算 planId；reflexRules 原样保留。
+ */
+describe("split_rule（Phase 2：原子规则分裂）", () => {
+  const child = (priority: number, extra: Partial<PatchRuleChild> = {}): PatchRuleChild => ({
+    priority,
+    when: [{ field: "round", op: "==", value: 1 }],
+    then: { action_case: "elementalTuning" },
+    ...extra,
+  })
+
+  it("parse：children ≥2 且沿用 DecisionRule 字段闭集；不足 2 条 / 形状非法 / 重复 priority / 未知键被拒", () => {
+    const ok = parsePlanPatchCommand({
+      ops: [{
+        op: "split_rule",
+        ruleRef: "global:5",
+        children: [child(4), child(6, { reason: "自写理由", sets: ["seen_x"], setsTurn: ["turn_y"], insertBefore: "global:20" })],
+        reason: "按回合拆调岩",
+      }],
+    })
+    expect(ok.ok).toBe(true)
+    if (ok.ok) {
+      expect(ok.cmd.ops[0]).toMatchObject({ op: "split_rule", ruleRef: "global:5", children: [{ priority: 4 }, { priority: 6, reason: "自写理由" }] })
+    }
+    const bad: Array<[unknown, string]> = [
+      [{ op: "split_rule", ruleRef: "global:5", children: [child(4)], reason: "r" }, "at least 2 replacement rules"],
+      [{ op: "split_rule", ruleRef: "global:5", reason: "r" }, "children is required"],
+      [{ op: "split_rule", ruleRef: "global:5", children: "no", reason: "r" }, "children is required"],
+      [{ op: "split_rule", ruleRef: "global:5", children: [child(4), null], reason: "r" }, "children[1] must be an object"],
+      [{ op: "split_rule", ruleRef: "global:5", children: [child(4), child(5, { priority: "6" as never })], reason: "r" }, "children[1].priority is required"],
+      [{ op: "split_rule", ruleRef: "global:5", children: [child(4), { priority: 6 }], reason: "r" }, "children[1].then is required"],
+      [{ op: "split_rule", ruleRef: "global:5", children: [child(4), child(6, { when: "x" as never })], reason: "r" }, "children[1].when must be an array"],
+      [{ op: "split_rule", ruleRef: "global:5", children: [child(4), child(6, { reason: "" })], reason: "r" }, "children[1].reason must be a non-empty string"],
+      [{ op: "split_rule", ruleRef: "global:5", children: [child(4), child(6, { sets: "x" as never })], reason: "r" }, "children[1].sets must be an array"],
+      [{ op: "split_rule", ruleRef: "global:5", children: [child(4), child(6, { setsTurn: [1 as never] })], reason: "r" }, "children[1].setsTurn[0] must be a non-empty flag-name string"],
+      [{ op: "split_rule", ruleRef: "global:5", children: [child(4), child(6, { insertBefore: "bogus" })], reason: "r" }, "children[1].insertBefore is invalid"],
+      [{ op: "split_rule", ruleRef: "global:5", children: [child(4), child(6, { bin: 1 } as unknown as Partial<PatchRuleChild>)], reason: "r" }, "children[1] has unknown keys: bin"],
+      [{ op: "split_rule", ruleRef: "global:5", children: [child(4), child(4)], reason: "r" }, "duplicates ops[0].children[0].priority"],
+      [{ op: "split_rule", ruleRef: "global:5", children: [child(4), child(6)], reason: "r", layer: "general" }, "has unknown keys: layer"],
+      [{ op: "split_rule", ruleRef: "opening:0", children: [child(4), child(6)], reason: "r" }, "addresses the opening section as a whole"],
+      [{ op: "split_rule", ruleRef: "bogus", children: [child(4), child(6)], reason: "r" }, "ruleRef is invalid"],
+      [{ op: "split_rule", ruleRef: "global:5", children: [child(4), child(6)], reason: "r", when: [] }, "has unknown keys: when"],
+    ]
+    for (const [op, needle] of bad) {
+      const r = parsePlanPatchCommand({ ops: [op] })
+      expect(r.ok, JSON.stringify(op)).toBe(false)
+      if (!r.ok) expect(r.errors.join("\n"), JSON.stringify(op)).toContain(needle)
+    }
+  })
+
+  it("apply 单树 global：原位替换（旧 priority 可复用）、子字段保留、reason 缺省继承、原树不可变、审计字段齐全", () => {
+    const plan = basePlan()
+    const parsed = parsePlanPatchCommand({
+      ops: [{
+        op: "split_rule",
+        ruleRef: "global:5",
+        children: [
+          { priority: 4, when: [{ field: "round", op: "==", value: 1 }], then: { action_case: "elementalTuning" }, reason: "R1 调岩" },
+          { priority: 5, when: [{ field: "round", op: ">=", value: 2 }], then: { action_case: "elementalTuning" }, sets: ["tuned_geo"], setsTurn: ["round_tuned"], insertBefore: "global:20" },
+        ],
+        reason: "按回合拆调岩",
+      }],
+    })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    const r = applyPlanPatch(plan, parsed.cmd)
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    const rules = [...r.plan.rules].sort((a, b) => a.priority - b.priority)
+    expect(rules.map((x) => x.priority)).toEqual([4, 5, 20])
+    expect(rules[0].reason).toBe("R1 调岩")
+    expect(rules[0].when).toEqual([{ field: "round", op: "==", value: 1 }])
+    const reused = rules.find((x) => x.priority === 5)!
+    expect(reused.reason).toBe("按回合拆调岩")
+    expect(reused.sets).toEqual(["tuned_geo"])
+    expect(reused.setsTurn).toEqual(["round_tuned"])
+    expect(reused.insertBefore).toBe("global:20")
+    // 原树不被修改
+    expect(plan.rules.map((x) => x.priority)).toEqual([5, 20])
+    expect(plan.rules.find((x) => x.priority === 5)!.when).toEqual([{ field: "self.active.element", op: "==", value: "geo" }])
+    // 审计：1 条 verdict 携带 op / 目标 / 产出键；appliedOps 原样 = parse 后的 op（不展开子规则）
+    expect(r.verdicts).toHaveLength(1)
+    expect(r.verdicts[0]).toMatchObject({
+      ruleRef: "global:5",
+      verdict: "revise",
+      source: "patch",
+      op: "split_rule",
+      targetRef: "global:5",
+      producedRefs: ["global:4", "global:5"],
+    })
+    expect(r.verdicts[0].justification).toContain("patch:split_rule")
+    expect(r.verdicts[0].justification).toContain("global:4")
+    expect(r.verdicts[0].justification).toContain("按回合拆调岩")
+    expect(r.appliedOps).toHaveLength(1)
+    expect(r.appliedOps).toEqual(parsed.cmd.ops)
+    expect(r.appliedOps[0].op).toBe("split_rule")
+  })
+
+  it("apply 单树 phase：原位替换、其它链不动、reflexRules 保留", () => {
+    const plan = basePlan()
+    const withReflex = plan as unknown as { reflexRules?: unknown[] }
+    withReflex.reflexRules = [{ priority: 99, when: [], then: { action_case: "declareEnd" }, reason: "Tier 0" }]
+    const reflexBefore = structuredClone(withReflex.reflexRules)
+    const r = applyPlanPatch(plan, {
+      ops: [{ op: "split_rule", ruleRef: "phase:burst:10", children: [child(9, { reason: "早" }), child(11)], reason: "按回合拆爆发" }],
+    })
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.plan.phases[0].rules.map((x) => x.priority).sort((a, b) => a - b)).toEqual([9, 11])
+    expect(r.plan.rules.map((x) => x.priority)).toEqual([5, 20])
+    expect(r.verdicts[0]).toMatchObject({ ruleRef: "phase:burst:10", op: "split_rule", producedRefs: ["phase:burst:9", "phase:burst:11"] })
+    expect((r.plan as unknown as { reflexRules?: unknown[] }).reflexRules).toEqual(reflexBefore)
+  })
+
+  it("apply 拒收：目标不存在 / 子 priority 撞同链既有规则 / 重复子 priority → 整批拒绝、原树不动", () => {
+    const plan = basePlan()
+    const missing = applyPlanPatch(plan, {
+      ops: [{ op: "split_rule", ruleRef: "global:77", children: [child(4), child(6)], reason: "r" }],
+    })
+    expect(missing.ok).toBe(false)
+    if (!missing.ok) expect(missing.errors.join("\n")).toContain("global:77")
+
+    const collision = applyPlanPatch(plan, {
+      ops: [
+        { op: "remove", ruleRef: "global:20", reason: "先删" },
+        { op: "split_rule", ruleRef: "global:5", children: [child(20), child(6)], reason: "子规则撞 20" },
+      ],
+    })
+    expect(collision.ok).toBe(false)
+    if (!collision.ok) expect(collision.errors.join("\n")).toContain("collides with an existing rule")
+    // 全或无：同命令第一条 remove 也未应用
+    expect(plan.rules.map((x) => x.priority)).toEqual([5, 20])
+
+    // 同命令先 split 后 remove 新键（闭集按命令前的树求）→ 拒收
+    const chained = applyPlanPatch(plan, {
+      ops: [
+        { op: "split_rule", ruleRef: "global:5", children: [child(4), child(6)], reason: "拆" },
+        { op: "remove", ruleRef: "global:4", reason: "再删新键" },
+      ],
+    })
+    expect(chained.ok).toBe(false)
+
+    // 重复子 priority（手写命令绕过 parse）→ 预检拒收
+    const duplicate = applyPlanPatch(plan, {
+      ops: [{ op: "split_rule", ruleRef: "global:5", children: [child(4), child(4)], reason: "r" }],
+    })
+    expect(duplicate.ok).toBe(false)
+    if (!duplicate.ok) expect(duplicate.errors.join("\n")).toContain("duplicates ops[0].children[0].priority")
+  })
+
+  it("配额：split_rule 按 1 个 op 计（子规则不展开）；maxOps 上限自然生效", () => {
+    const op = (ref: string, pri: number) => ({ op: "split_rule", ruleRef: ref, children: [child(pri), child(pri + 1)], reason: "r" })
+    expect(parsePlanPatchCommand({ ops: [op("global:5", 100)] }, { maxOps: 1 }).ok).toBe(true)
+    const two = parsePlanPatchCommand({ ops: [op("global:5", 100), op("global:20", 200)] }, { maxOps: 1 })
+    expect(two.ok).toBe(false)
+    if (!two.ok) expect(two.errors.join("\n")).toContain("at most 1")
+    expect(parsePlanPatchCommand({ ops: Array.from({ length: 8 }, (_, i) => op(`global:${i + 1}`, 1000 + i * 2)) }).ok).toBe(true)
+    const nine = parsePlanPatchCommand({ ops: Array.from({ length: 9 }, (_, i) => op(`global:${i + 1}`, 1000 + i * 2)) })
+    expect(nine.ok).toBe(false)
+    if (!nine.ok) expect(nine.errors.join("\n")).toContain("at most 8")
+  })
+
+  it("确定性：同输入两次合并结果一致、computePlanId 变化可复现；portfolio 只触及目标层并重算 planId", () => {
+    const plan = basePlan()
+    const parsed = parsePlanPatchCommand({
+      ops: [{ op: "split_rule", ruleRef: "global:5", children: [child(4), child(6)], reason: "r" }],
+    })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    const a = applyPlanPatch(plan, parsed.cmd)
+    const b = applyPlanPatch(plan, parsed.cmd)
+    expect(a.ok && b.ok).toBe(true)
+    if (!a.ok || !b.ok) return
+    expect(a.plan).toEqual(b.plan)
+    expect(computePlanId(a.plan)).toBe(computePlanId(b.plan))
+    expect(computePlanId(a.plan)).not.toBe(computePlanId(plan))
+
+    const general = basePlan()
+    general.planId = "ge0000000001"
+    general.context = { deckCode: "ABC", opponent: { kind: "unknown_deck" } }
+    const single = basePlan()
+    single.planId = "si0000000001"
+    single.context = { deckCode: "ABC", opponent: { kind: "known_deck", deckCode: "DEF" } }
+    const withReflex = general as unknown as { reflexRules?: unknown[] }
+    withReflex.reflexRules = [{ priority: 99, when: [], then: { action_case: "declareEnd" }, reason: "Tier 0" }]
+    const target = { general, singles: [{ label: "hongniu", plan: single }] }
+    const pcmd = parsePlanPatchCommand({
+      ops: [{ op: "split_rule", ruleRef: "general:global:5", children: [child(4), child(6)], reason: "r" }],
+    })
+    expect(pcmd.ok).toBe(true)
+    if (!pcmd.ok) return
+    const p1 = applyPlanPatch(target, pcmd.cmd)
+    const p2 = applyPlanPatch(target, pcmd.cmd)
+    expect(p1.ok && p2.ok).toBe(true)
+    if (!p1.ok || !p2.ok) return
+    expect(p1.touchedLayers).toEqual(["general"])
+    expect(p1.portfolio.general.planId).not.toBe("ge0000000001")
+    expect(p1.portfolio.general.planId).toBe(p2.portfolio.general.planId)
+    expect(p1.portfolio.singles[0].plan.planId).toBe("si0000000001")
+    expect(p1.verdicts[0]).toMatchObject({ ruleRef: "general:global:5", producedRefs: ["general:global:4", "general:global:6"] })
+    expect((p1.portfolio.general as unknown as { reflexRules?: unknown[] }).reflexRules).toEqual(withReflex.reflexRules)
+    expect(general.rules.map((x) => x.priority)).toEqual([5, 20])
+
+    // 层纪律：裸 ruleRef 拒收；单树带层前缀拒收
+    const bare = applyPlanPatch(target, {
+      ops: [{ op: "split_rule", ruleRef: "global:5", children: [child(4), child(6)], reason: "r" }],
+    })
+    expect(bare.ok).toBe(false)
+    if (!bare.ok) expect(bare.errors.join("\n")).toContain("must carry a layer prefix")
+    const prefixed = applyPlanPatch(basePlan(), {
+      ops: [{ op: "split_rule", ruleRef: "general:global:5", children: [child(4), child(6)], reason: "r" }],
+    })
+    expect(prefixed.ok).toBe(false)
+    if (!prefixed.ok) expect(prefixed.errors.join("\n")).toContain("does not accept a layer-prefixed ruleRef")
+  })
+})
+
+describe("thenFallbacks patch 支持（方向一）", () => {
+  const fallbacks = [
+    { then: { action_case: "elementalTuning" }, setsTurn: ["tuned"], reason: "先调和" },
+    { then: { action_case: "declareEnd" } },
+  ]
+  const parseOps = (ops: unknown[]) => {
+    const parsed = parsePlanPatchCommand({ ops })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) throw new Error(parsed.errors.join("; "))
+    return parsed.cmd
+  }
+
+  it("parse：revise / add / split_rule 子规则 / add_intent 规则接受合法 thenFallbacks", () => {
+    const revise = parseOps([{ op: "revise", ruleRef: "global:5", thenFallbacks: fallbacks, reason: "加备选链" }])
+    expect((revise.ops[0] as { thenFallbacks?: unknown }).thenFallbacks).toEqual(fallbacks)
+    const add = parseOps([{ op: "add", then: { action_case: "declareEnd" }, thenFallbacks: fallbacks, reason: "新增带链规则" }])
+    expect((add.ops[0] as { thenFallbacks?: unknown }).thenFallbacks).toEqual(fallbacks)
+    const split = parseOps([{
+      op: "split_rule",
+      ruleRef: "global:5",
+      children: [
+        { priority: 4, then: { action_case: "elementalTuning" }, thenFallbacks: fallbacks },
+        { priority: 6, then: { action_case: "declareEnd" } },
+      ],
+      reason: "拆分带链",
+    }])
+    expect((split.ops[0] as { children: Array<{ thenFallbacks?: unknown }> }).children[0]!.thenFallbacks).toEqual(fallbacks)
+    const addIntent = parseOps([{
+      op: "add_intent",
+      intent: {
+        id: "chain_intent",
+        entry_priority: 10,
+        entry_when: [],
+        rules: [{ priority: 1, then: { action_case: "declareEnd" }, thenFallbacks: fallbacks, reason: "意图内链" }],
+      },
+      reason: "新增意图",
+    }])
+    expect(addIntent.ops[0]!.op).toBe("add_intent")
+  })
+
+  it("parse：畸形 thenFallbacks（空 / 超长 / 非对象 then / 未知键 / 坏旗标）一律拒绝", () => {
+    const badList: unknown[] = [
+      [],
+      Array.from({ length: 5 }, () => ({ then: { action_case: "declareEnd" } })),
+      [{ then: "bad" }],
+      [{ then: { action_case: "declareEnd" }, bogus: true }],
+      [{ then: { action_case: "declareEnd" }, sets: ["1bad"] }],
+      "not-array",
+    ]
+    for (const bad of badList) {
+      expect(parsePlanPatchCommand({ ops: [{ op: "revise", ruleRef: "global:5", thenFallbacks: bad, reason: "bad" }] }).ok).toBe(false)
+      expect(parsePlanPatchCommand({ ops: [{ op: "add", then: { action_case: "declareEnd" }, thenFallbacks: bad, reason: "bad" }] }).ok).toBe(false)
+      expect(parsePlanPatchCommand({
+        ops: [{
+          op: "split_rule",
+          ruleRef: "global:5",
+          children: [
+            { priority: 4, then: { action_case: "elementalTuning" }, thenFallbacks: bad },
+            { priority: 6, then: { action_case: "declareEnd" } },
+          ],
+          reason: "bad",
+        }],
+      }).ok).toBe(false)
+    }
+  })
+
+  it("apply：revise 合并链、null 清空；add 携带链；split_rule 子规则保留链；ops 摘要随 thenFallbacks 变化", () => {
+    const set = applyPlanPatch(basePlan(), parseOps([{
+      op: "revise",
+      ruleRef: "global:5",
+      thenFallbacks: fallbacks,
+      reason: "加备选链",
+    }]))
+    expect(set.ok).toBe(true)
+    if (!set.ok) return
+    expect(set.plan.rules.find((r) => r.priority === 5)!.thenFallbacks).toEqual(fallbacks)
+
+    const cleared = applyPlanPatch(set.plan, parseOps([{
+      op: "revise",
+      ruleRef: "global:5",
+      thenFallbacks: null,
+      reason: "清掉备选链",
+    }]))
+    expect(cleared.ok).toBe(true)
+    if (!cleared.ok) return
+    expect(cleared.plan.rules.find((r) => r.priority === 5)).not.toHaveProperty("thenFallbacks")
+
+    const added = applyPlanPatch(basePlan(), parseOps([{
+      op: "add",
+      scope: "global",
+      position: "end",
+      then: { action_case: "declareEnd" },
+      thenFallbacks: fallbacks,
+      reason: "新增带链规则",
+    }]))
+    expect(added.ok).toBe(true)
+    if (!added.ok) return
+    expect(added.plan.rules.find((r) => r.priority === 21)!.thenFallbacks).toEqual(fallbacks)
+
+    const split = applyPlanPatch(basePlan(), parseOps([{
+      op: "split_rule",
+      ruleRef: "global:5",
+      children: [
+        { priority: 4, then: { action_case: "elementalTuning" }, thenFallbacks: fallbacks },
+        { priority: 6, then: { action_case: "declareEnd" } },
+      ],
+      reason: "拆分带链",
+    }]))
+    expect(split.ok).toBe(true)
+    if (!split.ok) return
+    expect(split.plan.rules.find((r) => r.priority === 4)!.thenFallbacks).toEqual(fallbacks)
+
+    const withChain = parseOps([{ op: "revise", ruleRef: "global:5", thenFallbacks: fallbacks, reason: "r" }])
+    const withoutChain = parseOps([{ op: "revise", ruleRef: "global:5", when: [], reason: "r" }])
+    expect(patchOpsSha256Of(withChain.ops)).not.toBe(patchOpsSha256Of(withoutChain.ops))
+  })
+
+  it("apply：add_intent 的意图局部规则保留 thenFallbacks", () => {
+    const v2 = { ...basePlan(), version: "GamePlanV2", intents: [] } as unknown as GamePlanV1
+    const cmd = parseOps([{
+      op: "add_intent",
+      intent: {
+        id: "chain_intent",
+        entry_priority: 10,
+        entry_when: [],
+        rules: [{ priority: 1, then: { action_case: "declareEnd" }, thenFallbacks: fallbacks, reason: "意图内链" }],
+      },
+      reason: "新增意图",
+    }])
+    const r = applyPlanPatch(v2, cmd)
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    const intents = (r.plan as unknown as { intents: Array<{ rules: Array<{ thenFallbacks?: unknown }> }> }).intents
+    expect(intents[0]!.rules[0]!.thenFallbacks).toEqual(fallbacks)
   })
 })

@@ -91,9 +91,11 @@ import {
 } from "./v3-population-history.js"
 import { v3ConfigRunIdentityOf, type V3ConfigV1 } from "./v3-config.js"
 import { behaviorIdOf, type V4RunConfigV1 } from "./v4-behavior-id.js"
-import { auditV3SandboxRepairs } from "../cli/v3-sandbox-correction.js"
+import { auditV3SandboxRepairs, parseV3ProbCommand } from "../cli/v3-sandbox-correction.js"
 import type { V3SandboxCallRecord } from "../cli/v3-sandbox-correction.js"
 import { v3RuleSandboxRequestIssues } from "../v3-rule-sandbox.js"
+import { V3_PROB_TOOLS } from "../v3-prob-calc.js"
+import { parseV3TelemetryCommand, V3_TELEMETRY_MAX_CALLS, V3_TELEMETRY_TOOLS } from "../v3-telemetry.js"
 
 // ── 常量 ──────────────────────────────────────────────────────────────────
 
@@ -290,6 +292,96 @@ export function createChatCompletionPort(base?: Partial<V3OperatorLlmRequest>): 
 export const V3_OPERATOR_SANDBOX_TOOLS = ["dry_run_opening", "simulate_line"] as const
 export type V3OperatorSandboxTool = (typeof V3_OPERATOR_SANDBOX_TOOLS)[number]
 
+/** 概率计算工具池（与 CLI `--v3-prob-tool` 同源，拆池独立记账） */
+export const V3_OPERATOR_PROB_TOOLS = V3_PROB_TOOLS
+export const V3_OPERATOR_PROB_CALLS = 2
+export const V3_OPERATOR_TELEMETRY_TOOLS = V3_TELEMETRY_TOOLS
+export const V3_OPERATOR_TELEMETRY_CALLS = V3_TELEMETRY_MAX_CALLS
+
+export const V3_OPERATOR_TELEMETRY_TOOL_SECTION = [
+  "",
+  "## E_r telemetry (split pool: telemetryCalls <= 2)",
+  "Three read-only CPU-only tools query only the audited training replay corpus E_r, never E_test and never a search estimate. They use a separate `telemetryCalls <= 2` budget (not `ruleCOR`, not `probCalls`) and may be called before a draft.",
+  "- `query_temporal_aliasing`: cross-round delta_p, per-bucket sample_games and Top-K branches; optional `branchId` / `opponent` filters.",
+  "- `query_shadowing_and_oscillation`: real priority shadowing with topShadowers, separate thenMiss-dominated candidates, opening:0-free cycles and intent timing.",
+  "- `query_subtree_conflicts`: cross-opponent conflict table and win/loss fork rounds (JS divergence).",
+  'Envelope: {"action":"sandbox","tool":"<telemetry tool>","topK":5,"maxChars":6000}. `split_rule` is one logical op for temporal/state branch splitting; `demote_to_intent` is one logical op for moving or copying a global rule into intent-local state. Tier 0 `reflexRules` run before scripts / active-intent rules, phase and global defaults, then fallback.',
+].join("\n")
+
+export const V3_OPERATOR_TELEMETRY_CHECKPOINT = [
+  "## Telemetry & branch-decoupling checkpoint (telemetry-tool arm only)",
+  "Before final, complete at least one accepted E_r telemetry query (`query_temporal_aliasing`, `query_shadowing_and_oscillation`, or `query_subtree_conflicts`) using the independent `telemetryCalls <= 2` pool; each accepted call grants one extra turn without consuming `ruleCOR` or `probCalls`.",
+  "When the returned telemetry shows cross-round win-rate divergence (temporal aliasing) or priority shadowing on an existing rule, decouple it cleanly (round/phase/state-gated replacement or intent-local scoping) instead of deleting or micro-patching the aliased rule.",
+].join("\n")
+
+/**
+ * NE/ME 共用的通用概率检查点。只讲工具与判据，不注入任何卡组、角色或卡牌编号。
+ * 仅 probTools 臂追加；Mental / 原 Tool 的提示词与反馈保持逐字节不变。
+ */
+export const V3_OPERATOR_PROB_CHECKPOINT = [
+  "## Probability checkpoint (prob-tool arm only)",
+  "Before changing opening, mulligan, tuning, or opponent-threshold gates, use the independent `probCalls <= 2` pool to check the relevant exact probability with `calc_dice_feasibility`, `calc_draw_feasibility`, or `calc_opp_hold_prob`; do not set loose thresholds by intuition.",
+  "Before final, complete at least one accepted probability calculation; each accepted call grants one extra turn without consuming `ruleCOR`.",
+  "注意，每一个事件的概率都可能会被庞大的状态空间稀释 — verify the joint event instead of assuming that individually plausible components compose.",
+  "When the opponent context is `known_deck` and you write or revise an `opp.estimate.*` gate, call `calc_opp_hold_prob` as needed and use the returned probabilities to choose a selective threshold; never infer hidden cards.",
+].join("\n")
+
+/** 算子专用工具说明：保留输入契约，但示例只用占位符，不注入具体卡组或卡号。 */
+export const V3_OPERATOR_PROB_TOOL_SECTION = [
+  "",
+  "## Exact probability calculators (split pool: probCalls <= 2)",
+  "",
+  "Three read-only, exact combinatorial calculators share the `{\"action\":\"sandbox\",\"tool\":...}` envelope under a separate `probCalls <= 2` budget that does not consume `ruleCOR`. They may be called before a draft; each accepted call grants one extra turn.",
+  "1. `calc_dice_feasibility`: exact 8-sided dice DP. Input keys: `diceCount`, `rerolls`, `requirements` (`specific` + `element`, `aligned`, or `unaligned`), optional `maxTunings` and `fixedOmni`.",
+  '   {"action":"sandbox","tool":"calc_dice_feasibility","diceCount":8,"rerolls":1,"requirements":[{"kind":"aligned","count":3}],"maxTunings":3}',
+  "2. `calc_draw_feasibility`: exact opening/mulligan arrival over your own deck. `groups[].defIds` must contain cards from your deck and be disjoint; `combine` is `allOf` or `anyOf`.",
+  '   {"action":"sandbox","tool":"calc_draw_feasibility","groups":[{"name":"key","defIds":[<own card defId>],"need":1}],"combine":"allOf","openingDraw":5,"mulligan":true,"extraDraws":0}',
+  "3. `calc_opp_hold_prob`: exact hypergeometric hold probability for a `known_deck` opponent. Choose targets from the known deck context and declare `unseen`, `oppHand`, and `revealedCopies` for each scenario.",
+  '   {"action":"sandbox","tool":"calc_opp_hold_prob","targets":[{"kind":"card","defId":<opponent card defId>}],"scenarios":[{"label":"opening","unseen":30,"oppHand":5,"revealedCopies":0}]}',
+  "Use the returned probabilities to calibrate selective thresholds instead of gates that stay open every turn; `trueZero: true` means the requested target is absent from the known deck.",
+].join("\n")
+
+/** Opt-in Tier 0 `reflexRules` and 2B field surface notes (enabled only when telemetryTool or telemetryPush is true). */
+export const V3_OPERATOR_REFLEX_SECTION = [
+  "",
+  "## Tier 0 global reflex rules (`reflexRules`) and extended fields (opt-in)",
+  "",
+  "`GamePlanV2` may declare a sparse top-level `reflexRules` array for global emergency invariants. Execution order is **Tier 0 `reflexRules` → intent script / active-intent local rules → phase / global default rules → fallback**. Within one layer, rules still follow declared priority order. Keep `reflexRules` sparse (unique `priority`, ordinary `when` / `then` / `reason`, no `insertBefore`) for conditions that must preempt every mode, such as immediate lethal answers or mandatory survival actions.",
+  "Extended public fields available when expressing conditions:",
+  "- `(self|opponent).active.status.<defId>.var.<name>` (number): exposed variable of a status attached to the active character (absent/unexposed ⇒ unknown ⇒ false).",
+  "- `(self|opponent).characters.<charId>.status.<defId>.var.<name>` (number): exposed variable of a status attached to a specific character.",
+  "- `(self|opponent).combatStatus.<defId>.var.<name>` (number): exposed variable of a team-wide combat status (e.g. `usage`, `duration`).",
+  "- `hand.countCard.<defId>` (number): exact count of copies of that card in your current hand (0 / 1 / 2+).",
+].join("\n")
+
+/** 可扩展算子工具池分类（便于后续接入只读 telemetry 池） */
+export type V3OperatorToolPool = "rule" | "prob" | "telemetry"
+
+export interface V3OperatorToolPoolSpec {
+  readonly pool: V3OperatorToolPool
+  readonly tools: readonly string[]
+  readonly maxCalls: number
+  readonly allowPreDraft?: boolean
+}
+
+function resolveOperatorPools(port?: V3OperatorRuleSandboxPort): readonly V3OperatorToolPoolSpec[] {
+  if (!port) return []
+  if (port.pools !== undefined) return port.pools
+  return [{
+    pool: "rule",
+    tools: port.tools,
+    maxCalls: port.ruleMaxCalls ?? V3_OPERATOR_SANDBOX_CALLS,
+    allowPreDraft: false,
+  }]
+}
+
+function findPoolSpecForTool(pools: readonly V3OperatorToolPoolSpec[], tool: string): V3OperatorToolPoolSpec | null {
+  for (const spec of pools) {
+    if (spec.tools.includes(tool)) return spec
+  }
+  return null
+}
+
 /**
  * 一条沙盒命令（模型发出的原文；只做**最小**结构读取，语义校验在引擎侧）。
  *
@@ -306,8 +398,9 @@ export type V3OperatorSandboxTool = (typeof V3_OPERATOR_SANDBOX_TOOLS)[number]
 export type V3OperatorSandboxAudit = V3SandboxCallRecord
 
 export interface V3OperatorSandboxCommand {
-  readonly tool: V3OperatorSandboxTool
+  readonly tool: string
   readonly request: Readonly<Record<string, unknown>>
+  readonly pool?: V3OperatorToolPool
 }
 
 /**
@@ -336,7 +429,9 @@ export interface V3OperatorSandboxReply {
  * `capability-refused`（不静默执行任意 payload）。
  */
 export interface V3OperatorRuleSandboxPort {
-  readonly tools: readonly V3OperatorSandboxTool[]
+  readonly tools: readonly string[]
+  readonly ruleMaxCalls?: number
+  readonly pools?: readonly V3OperatorToolPoolSpec[]
   run(input: {
     readonly command: V3OperatorSandboxCommand
     /** 当前工作稿（沙盒的影子跑对象；由算子按调用点提供） */
@@ -978,6 +1073,8 @@ export interface V3OperatorCorrectionCounts {
   readonly sandboxCalls: number
   /** 被拒的沙盒请求数（越权载荷 / 非法轮数 / 预算耗尽 / 本臂无模拟） */
   readonly sandboxRefused: number
+  /** Accepted read-only E_r queries (present when the telemetry pool is enabled). */
+  readonly telemetryCalls?: number
 }
 
 /** 校验结果：payload 级 + 每候选级（下标 = 候选序号；单候选算子恒长度 1） */
@@ -1037,7 +1134,16 @@ async function runCorrectionLoop(input: {
   const repairsByCandidate = input.budgets.map(() => 0)
   const budgetSum = input.budgets.reduce((sum, value) => sum + value, 0)
   // 额外机会总数 = Σ每子代 COR；沙盒回合在下面从同一份预算里扣，不另开额度
-  const maxAttempts = budgetSum + 1
+  const pools = resolveOperatorPools(input.sandbox?.port)
+  const probPool = pools.find((p) => p.pool === "prob")
+  const telemetryPool = pools.find((p) => p.pool === "telemetry")
+  const rulePool = pools.find((p) => p.pool === "rule")
+  const poolUsed = new Map<V3OperatorToolPool, number>()
+  const extraProbBudget = probPool?.maxCalls ?? 0
+  const extraTelemetryBudget = telemetryPool?.maxCalls ?? 0
+  const baseRuleMax = input.budgets[0] ?? 0
+  const extraRuleBonus = baseRuleMax > 0 && rulePool && rulePool.maxCalls > baseRuleMax ? rulePool.maxCalls - baseRuleMax : 0
+  const maxAttempts = budgetSum + 1 + extraProbBudget + extraTelemetryBudget + extraRuleBonus
   let sandboxCalls = 0
   let sandboxRefused = 0
   /**
@@ -1048,6 +1154,11 @@ async function runCorrectionLoop(input: {
    * 候选**上；静态修错仍然记到"真正失败的那一棵"（那是语义上确定的归属）。
    */
   let sandboxCursor = 0
+  const firstFeedbackCheckpoint = (attempt: number): readonly string[] =>
+    attempt === 1 ? [
+      ...(probPool !== undefined ? ["", V3_OPERATOR_PROB_CHECKPOINT] : []),
+      ...(telemetryPool !== undefined ? ["", V3_OPERATOR_TELEMETRY_TOOL_SECTION] : []),
+    ] : []
   const chargeSandbox = (): number => {
     for (let step = 0; step < repairsByCandidate.length; step++) {
       const index = (sandboxCursor + step) % repairsByCandidate.length
@@ -1098,12 +1209,19 @@ async function runCorrectionLoop(input: {
     // ① 沙盒命令：本臂有端口的才执行；否则作为一条静态错误回注（不静默丢弃）
     const action = sandboxActionOf(payload)
     if (action !== null) {
+      const requestedTool = typeof payload.tool === "string" ? payload.tool : ""
+      const matchedPool = findPoolSpecForTool(pools, requestedTool)
+      const isSplitProbOrExtended = matchedPool !== null && (matchedPool.pool === "prob" || matchedPool.pool === "telemetry" || (baseRuleMax > 0 && matchedPool.pool === "rule" && matchedPool.maxCalls > baseRuleMax))
+      const usedInPool = matchedPool ? (poolUsed.get(matchedPool.pool) ?? 0) : 0
+      const budgetExhausted = isSplitProbOrExtended
+        ? usedInPool >= matchedPool!.maxCalls
+        : repairsByCandidate.every((used, index) => used >= input.budgets[index]!)
       const refusal = await sandboxRefusalOf({
         operator: input.operator,
         action,
         payload,
         sandbox: input.sandbox,
-        budgetExhausted: repairsByCandidate.every((used, index) => used >= input.budgets[index]!),
+        budgetExhausted,
       })
       if (refusal !== null) {
         sandboxRefused += 1
@@ -1114,27 +1232,29 @@ async function runCorrectionLoop(input: {
           "",
           `## 沙盒请求被拒（第 ${attempt} 次）`,
           `- ${refusal}`,
+          ...firstFeedbackCheckpoint(attempt),
           "",
           "不要请求模拟，直接给出符合契约的 JSON。",
         ].join("\n")
         continue
       }
       let sandboxText: string
-      // 该子代此刻的**真值**预算（`used` 含本次）：回注里显示真实余量，不编 1/2
       const chargeTarget = repairsByCandidate.findIndex((used, index) => used < input.budgets[index]!)
-      const budgetForFeedback = chargeTarget < 0
-        ? { used: 1, max: 1 }
-        : { used: repairsByCandidate[chargeTarget]! + 1, max: input.budgets[chargeTarget]! }
+      const budgetForFeedback = isSplitProbOrExtended && matchedPool
+        ? { used: usedInPool + 1, max: matchedPool.maxCalls }
+        : chargeTarget < 0
+          ? { used: 1, max: 1 }
+          : { used: repairsByCandidate[chargeTarget]! + 1, max: input.budgets[chargeTarget]! }
       try {
         const executed = await input.sandbox!.port.run({
-          command: sandboxCommandOf(payload),
-          draft: input.sandbox!.draft,
+          command: { ...sandboxCommandOf(payload), ...(matchedPool ? { pool: matchedPool.pool } : {}) },
+          draft: matchedPool?.allowPreDraft ? (input.sandbox!.draft ?? null) : input.sandbox!.draft,
           turn: attempt,
           budget: budgetForFeedback,
         })
-        // 真的执行了才扣预算（协议/引擎拒绝不消耗额外机会，与 CLI 侧同口径）
         sandboxCalls += 1
-        chargeSandbox()
+        if (matchedPool) poolUsed.set(matchedPool.pool, usedInPool + 1)
+        if (!isSplitProbOrExtended) chargeSandbox()
         if (executed.audit !== undefined) input.audits?.push(executed.audit)
         sandboxText = executed.text
       } catch (error) {
@@ -1148,6 +1268,7 @@ async function runCorrectionLoop(input: {
           "",
           `## 沙盒请求被拒（第 ${attempt} 次）`,
           `- ${message}`,
+          ...firstFeedbackCheckpoint(attempt),
           "",
           "不要请求越权内容，直接给出符合契约的 JSON。",
         ].join("\n")
@@ -1162,6 +1283,7 @@ async function runCorrectionLoop(input: {
         "",
         "## 沙盒结果（受控；只作静态事实，不是对手隐私）",
         sandboxText,
+        ...firstFeedbackCheckpoint(attempt),
         "",
         "据此修正后给出符合契约的 JSON。",
       ].join("\n")
@@ -1180,6 +1302,7 @@ async function runCorrectionLoop(input: {
           repairsByCandidate: [...repairsByCandidate],
           sandboxCalls,
           sandboxRefused,
+          ...(telemetryPool !== undefined ? { telemetryCalls: poolUsed.get("telemetry") ?? 0 } : {}),
         },
       }
     }
@@ -1199,6 +1322,7 @@ async function runCorrectionLoop(input: {
       "",
       `## 静态判据未通过（第 ${attempt} 次，共 ${maxAttempts} 次机会）`,
       ...allIssues.map((issue) => `- ${issue}`),
+      ...firstFeedbackCheckpoint(attempt),
       "",
       "只修这些点，保持既有正确部分；仍然只输出 JSON。",
     ].join("\n")
@@ -1237,15 +1361,31 @@ async function sandboxRefusalOf(input: {
   if (input.sandbox === undefined) {
     return `${input.action}: 本臂（Mental）没有沙盒模拟：不要请求执行模拟，用静态读数和卡面推理代替`
   }
+  const activePools = resolveOperatorPools(input.sandbox.port)
+  const registeredTools = activePools.flatMap((p) => p.tools)
   if (input.action !== SANDBOX_ACTION) {
-    return `${input.action}: 沙盒协议只接受 action="sandbox"（工具名放 tool 字段：${V3_OPERATOR_SANDBOX_TOOLS.join(" / ")}）`
+    return `${input.action}: 沙盒协议只接受 action="sandbox"（工具名放 tool 字段：${registeredTools.join(" / ")}）`
   }
   const tool = input.payload.tool
-  if (typeof tool !== "string" || !(V3_OPERATOR_SANDBOX_TOOLS as readonly string[]).includes(tool)) {
-    return `沙盒工具 ${JSON.stringify(tool ?? null)} 不是官方工具（只接受 ${V3_OPERATOR_SANDBOX_TOOLS.join(" / ")}）`
+  if (typeof tool !== "string" || !registeredTools.includes(tool)) {
+    return `沙盒工具 ${JSON.stringify(tool ?? null)} 不是官方工具或未被本端口注册（可用：${registeredTools.join(" / ") || "（空）"}）`
   }
-  if (!input.sandbox.port.tools.includes(tool as V3OperatorSandboxTool)) {
-    return `沙盒工具 ${JSON.stringify(tool)} 未被本端口注册（可用：${input.sandbox.port.tools.join(", ") || "（空）"}）`
+  const matchedPool = findPoolSpecForTool(activePools, tool)
+  if (matchedPool?.pool === "prob") {
+    const probParsed = parseV3ProbCommand(input.payload)
+    if (!probParsed.ok) {
+      return `概率工具请求不合法：${probParsed.issues.join("；")}`
+    }
+    if (input.budgetExhausted) {
+      return `概率工具预算已用尽（probCalls=${matchedPool.maxCalls}）：下一步请使用规则干跑或直接产出最终 JSON`
+    }
+    return null
+  }
+  if (matchedPool?.pool === "telemetry") {
+    const parsed = parseV3TelemetryCommand(input.payload)
+    if (!parsed.ok) return `遥测工具请求不合法：${parsed.issues.join("；")}`
+    if (input.budgetExhausted) return `遥测工具预算已用尽（telemetryCalls=${matchedPool.maxCalls}）：下一步请使用规则干跑或直接产出最终 JSON`
+    return null
   }
   // 形状闸：**先**用引擎的请求校验点名越权载荷（读文件 / 读状态 / 非法轮数），
   // 再查预算——否则一个恶意载荷会拿到"预算已用尽"这种掩盖真因的答复。
@@ -1254,7 +1394,8 @@ async function sandboxRefusalOf(input: {
     return `沙盒请求不合法：${shapeIssues.map((issue) => ` ${issue}`).join("；")}`
   }
   if (input.budgetExhausted) {
-    return `修错预算已用尽（COR=${V3_OPERATOR_SANDBOX_CALLS}，试跑与静态修错共用同一份）：`
+    const limit = matchedPool?.maxCalls ?? V3_OPERATOR_SANDBOX_CALLS
+    return `修错预算已用尽（COR=${limit}）：`
       + "下一步必须直接产出最终 JSON"
   }
   return null
@@ -1656,7 +1797,30 @@ export function createV3PopulationOperators(options: CreateV3PopulationOperators
   if ((evolutionV4 || options.strictV3Control) && options.toolArm === true) {
     throw new V3OperatorError("capability-refused", "the expression comparison has two Mental arms; tool access is disabled")
   }
-  const prompts = options.prompts ?? defaultV3OperatorPrompts({ toolArm: options.toolArm === true, evolutionV4 })
+  const toolArm = options.toolArm === true
+  const sandboxPort = toolArm ? options.sandbox : undefined
+  const hasProbPool = resolveOperatorPools(sandboxPort).some((p) => p.pool === "prob")
+  const hasTelemetryPool = resolveOperatorPools(sandboxPort).some((p) => p.pool === "telemetry")
+  const basePrompts = options.prompts ?? defaultV3OperatorPrompts({ toolArm: options.toolArm === true, evolutionV4 })
+  const probSection = hasProbPool ? V3_OPERATOR_PROB_TOOL_SECTION : ""
+  const promptsWithProb: V3OperatorPrompts = probSection
+    ? {
+        crossover: `${basePrompts.crossover}${probSection}\n\n${V3_OPERATOR_PROB_CHECKPOINT}`,
+        metaInsight: basePrompts.metaInsight,
+        insightMapping: `${basePrompts.insightMapping}${probSection}\n\n${V3_OPERATOR_PROB_CHECKPOINT}`,
+      }
+    : basePrompts
+  const telemetrySurface = hasTelemetryPool || config.telemetryTool === true || config.telemetryPush === true
+  const promptsWithTelemetry: V3OperatorPrompts = hasTelemetryPool
+    ? { ...promptsWithProb, crossover: `${promptsWithProb.crossover}${V3_OPERATOR_TELEMETRY_TOOL_SECTION}\n\n${V3_OPERATOR_TELEMETRY_CHECKPOINT}` }
+    : promptsWithProb
+  const prompts: V3OperatorPrompts = telemetrySurface
+    ? {
+        crossover: `${promptsWithTelemetry.crossover}${V3_OPERATOR_REFLEX_SECTION}`,
+        metaInsight: promptsWithTelemetry.metaInsight,
+        insightMapping: `${promptsWithTelemetry.insightMapping}${V3_OPERATOR_REFLEX_SECTION}`,
+      }
+    : promptsWithTelemetry
   const expressionIssues = (raw: unknown): string[] => {
     if (!evolutionV4 && !options.strictV3Control) return []
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return ["plan: expected an object"]
@@ -1667,14 +1831,19 @@ export function createV3PopulationOperators(options: CreateV3PopulationOperators
     return populationExpressionIssues(plan, config, options.strictV3Control)
   }
   const llm = options.llm ?? createChatCompletionPort()
-  const toolArm = options.toolArm === true
-  const sandboxPort = toolArm ? options.sandbox : undefined
   /** 为三个调度面创建独立的逐次调用记录；内容校验和预算计数保持不变。 */
   const newTranscript = (): V3OperatorTranscriptRecord[] => []
 
   /** 沙盒上下文：只有 Tool 臂 + 端口在场才存在（Mental 恒 `undefined` ⇒ 一律拒） */
-  const sandboxOf = (draft: unknown): V3OperatorSandboxContext | undefined =>
-    sandboxPort === undefined ? undefined : { port: sandboxPort, draft }
+  const sandboxOf = (draft: unknown, includeTelemetry = false): V3OperatorSandboxContext | undefined => {
+    if (sandboxPort === undefined) return undefined
+    if (includeTelemetry || !hasTelemetryPool) return { port: sandboxPort, draft }
+    const pools = resolveOperatorPools(sandboxPort).filter((pool) => pool.pool !== "telemetry")
+    return {
+      port: { ...sandboxPort, tools: pools.flatMap((pool) => pool.tools), pools },
+      draft,
+    }
+  }
 
   // 先建对象再返回：调度面的三个方法要**复用自己的裸算子**（不复制判据、不重复拼提示词）
   const api: V3PopulationOperators = {
@@ -1683,7 +1852,7 @@ export function createV3PopulationOperators(options: CreateV3PopulationOperators
         throw new V3OperatorError("invalid-input", "crossover 需要 { parentA, parentB } 两个父代", { operator: "crossover" })
       }
       const model = v3ActorModelOf(config, "crossover")
-      const sandbox = sandboxOf(input.parentA.plan)
+      const sandbox = sandboxOf(input.parentA.plan, true)
       const audits: V3OperatorSandboxAudit[] = []
       const transcript = newTranscript()
       const result = await runCorrectionLoop({

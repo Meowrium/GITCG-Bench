@@ -524,3 +524,41 @@ describe("WP1 分层意图键：format / parse / collect（evolutionV3 opt-in）
       .toEqual(["intent:setup:global:3"])
   })
 })
+
+describe("Tier 0 reflex 归因键", () => {
+  it("format / parse 支持单树与 general/single 层前缀", () => {
+    expect(formatRuleKey({ scope: "reflex", priority: 5 })).toBe("reflex:5")
+    expect(parseRuleKey("reflex:5")).toEqual({ scope: "reflex", priority: 5 })
+    expect(formatRuleKey({ scope: "reflex", priority: 7.5, layer: "general" })).toBe("general:reflex:7.5")
+    expect(parseRuleKey("general:reflex:7.5")).toEqual({ layer: { kind: "general" }, scope: "reflex", priority: 7.5 })
+    const key = formatRuleKey({ scope: "reflex", priority: -1, layer: "single", layerLabel: "a", added: true })
+    expect(key).toBe("add:single:a:reflex:-1")
+    expect(parseRuleKey(key)).toEqual({ layer: { kind: "single", label: "a" }, scope: "reflex", priority: -1, added: true })
+    expect(parseRuleKey("reflex:x")).toBeNull()
+    expect(parseRuleKey("general:reflex:")).toBeNull()
+  })
+
+  it("collectRuleKeys 与回放声明键集包含 reflex，空数组与省略都不新增键", () => {
+    const base = {
+      version: "GamePlanV2",
+      planId: "reflex000001",
+      parentPlanId: null,
+      createdAt: "2026-12-20T00:00:00.000Z",
+      author: "test",
+      context: { deckCode: "D", opponent: { kind: "unknown_deck" } },
+      predictions: { winRateEstimate: 0.5, expectedRounds: 7, confidence: 0.5, keyThreats: [] },
+      opening: { chooseActive: [], mulligan: [], reroll: [] },
+      phases: [],
+      rules: [{ priority: 10, then: { action_case: "declareEnd" }, reason: "floor" }],
+      intents: [],
+      fallback: { policy: "conservative" },
+    } as unknown as GamePlanV1
+    const withReflex = {
+      ...base,
+      reflexRules: [{ priority: 1, then: { action_case: "useSkill", kills: true }, reason: "kill" }],
+    } as unknown as GamePlanV1
+    expect([...collectRuleKeys(withReflex, { kind: "general" })].sort()).toEqual(["general:global:10", "general:reflex:1"])
+    expect([...collectReplayDeclaredRuleKeys(withReflex, { kind: "general" })].sort()).toEqual(["general:global:10", "general:reflex:1"])
+    expect([...collectRuleKeys({ ...base, reflexRules: [] } as unknown as GamePlanV1)].sort()).toEqual([...collectRuleKeys(base)].sort())
+  })
+})

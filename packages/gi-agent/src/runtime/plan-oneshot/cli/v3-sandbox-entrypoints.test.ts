@@ -133,7 +133,7 @@ describe("--v3-sandbox 旗标面：rewrite（接线断言）", () => {
   it("V2 原生慢环（runPortfolioRewriteV3）的 general / single 两个 loop 都接上了", () => {
     // 两层各一个 handler（COR 逐层独立，不共用预算）
     expect(source.match(/const (general|single)Sandbox = sandboxFor\(/g)?.length).toBe(2)
-    expect(source.match(/system: systemWithSandbox\((general|single)Sandbox\)/g)?.length).toBe(2)
+    expect(source.match(/system: systemWithSandbox\((general|single)Sandbox(?:,|\))/g)?.length).toBe(2)
     expect(source.match(/\.\.\.sandboxOptions\((general|single)Sandbox\)/g)?.length).toBe(2)
   })
 
@@ -142,6 +142,100 @@ describe("--v3-sandbox 旗标面：rewrite（接线断言）", () => {
     // 缺省路径返回空对象（不注册 applySandbox）
     expect(source).toMatch(/handler === null\s*\n?\s*\?\s*\{\}/)
     // 缺省路径原样返回系统提示词（不做字符串拼接）
-    expect(source).toMatch(/handler === null \? systemPrompt :/)
+    expect(source).toMatch(/handler === null \? (?:systemPrompt|promptText) :/)
+  })
+})
+
+describe("--v3-prob-tool 与 --v3-sandbox-max-calls 旗标面：author / reflect / rewrite", () => {
+  it("三入口均接上 --v3-prob-tool、--v3-sandbox-max-calls、assertV3ProbToolGate 与 v3ProbToolSystemSection", () => {
+    for (const file of ["./run-plan-author.ts", "./run-plan-reflect.ts", "./run-plan-rewrite.ts"] as const) {
+      const src = readFileSync(new URL(file, import.meta.url), "utf-8")
+      expect(src).toContain('"--v3-prob-tool"')
+      expect(src).toContain('"--v3-sandbox-max-calls"')
+      expect(src).toContain("assertV3ProbToolGate")
+      expect(src).toContain("v3ProbToolSystemSection")
+    }
+  })
+})
+
+describe("--v3-telemetry-tool / --v3-telemetry-push 的隔离接线", () => {
+  it("reflect 接受两个独立开关且旧入口不需要认识它们；v3-actors 只在 reflect 阶段下发", () => {
+    const reflect = readFileSync(new URL("./run-plan-reflect.ts", import.meta.url), "utf-8")
+    expect(reflect).toContain('"--v3-telemetry-tool", "--v3-telemetry-push"')
+    expect(reflect).toContain("assertV3TelemetryGate")
+    expect(reflect).toContain("v3TelemetryToolSystemSection")
+    expect(reflect).toContain("telemetryGames")
+    const actors = readFileSync(new URL("../evolution/v3-actors.ts", import.meta.url), "utf-8")
+    expect(actors).toContain('input.stage === "reflect" ? v3TelemetryFlagsForConfig(ctx.config) : []')
+    const evolve = readFileSync(new URL("./run-plan-evolve-v3.ts", import.meta.url), "utf-8")
+    expect(evolve).toContain('"--v3-telemetry-tool", "--v3-telemetry-push"')
+  })
+})
+
+describe("--v3-telemetry-require-query 的 opt-in 隔离接线", () => {
+  it("reflect 认识新旗标并把它传给旗标闸 / checkpoint / finalGate；author 与 rewrite 不需要认识它", () => {
+    const reflect = readFileSync(new URL("./run-plan-reflect.ts", import.meta.url), "utf-8")
+    // 原有子串保持逐字节不动（v3-sandbox-entrypoints 兼容断言仍成立）
+    expect(reflect).toContain('"--v3-telemetry-tool", "--v3-telemetry-push"')
+    expect(reflect).toContain('"--v3-telemetry-require-query"')
+    expect(reflect).toContain("assertV3TelemetryGate({ v3TelemetryTool, v3TelemetryPush, v3TelemetryRequireQuery, v3Sandbox, evolutionV3 })")
+    expect(reflect).toContain("v3TelemetryCheckpointSection(args.v3TelemetryTool === true, args.v3TelemetryRequireQuery === true)")
+    expect(reflect).toContain("let telemetryFinalRedirects = 0")
+    expect(reflect).toContain("finalRedirects: telemetryFinalRedirects")
+    for (const file of ["./run-plan-author.ts", "./run-plan-rewrite.ts", "../evolution/v3-actors.ts"] as const) {
+      const src = readFileSync(new URL(file, import.meta.url), "utf-8")
+      expect(src, `${file} 不应擅自接受 --v3-telemetry-require-query`).not.toContain("--v3-telemetry-require-query")
+    }
+  })
+})
+
+describe("--v3-cand-predicates opt-in 接线", () => {
+  it("reflect 旗标进入已知集合、需要 --evolution-v3、并入 args 且透传提示词", () => {
+    const reflect = readFileSync(new URL("./run-plan-reflect.ts", import.meta.url), "utf-8")
+    expect(reflect).toContain('"--v3-cand-predicates"')
+    expect(reflect).toContain('const v3CandPredicates = args.includes("--v3-cand-predicates")')
+    expect(reflect).toContain("--v3-cand-predicates requires --evolution-v3")
+    expect(reflect).toContain("...(v3CandPredicates ? { v3CandPredicates } : {})")
+    expect(reflect).toContain("args.v3CandPredicates === true")
+    // 未开启（false）时两条提示词路径都传 false ⇒ 与旧字节一致
+    expect(reflect).toContain("args.v3TelemetryTool === true || args.v3TelemetryPush === true, args.v3CandPredicates === true, args.v3ThenFallbacks === true)")
+    // rewrite 仍不擅自接受该旗标（author 已按 opt-in 接线，见下方 describe）
+    const rewrite = readFileSync(new URL("./run-plan-rewrite.ts", import.meta.url), "utf-8")
+    expect(rewrite).not.toContain("--v3-cand-predicates")
+  })
+
+  it("author 旗标进入已知集合、需要 --evolution-v3、并入 args 且透传提示词", () => {
+    const author = readFileSync(new URL("./run-plan-author.ts", import.meta.url), "utf-8")
+    expect(author).toContain('"--v3-cand-predicates"')
+    expect(author).toContain('const v3CandPredicates = args.includes("--v3-cand-predicates")')
+    expect(author).toContain("--v3-cand-predicates requires --evolution-v3")
+    expect(author).toContain("...(v3CandPredicates ? { v3CandPredicates } : {})")
+    expect(author).toContain("args.v3CandPredicates === true ? { candPredicates: true }")
+    expect(author).toContain("args.v3TelemetryPrompt === true, args.v3CandPredicates === true)")
+  })
+
+  it("author parseArgs：缺省 undefined；只给旗标拒；--evolution-v3 + 旗标接受", () => {
+    const argv = (...extra: readonly string[]): string[] => [
+      "--deck", "ArcPyroFvFvJgQNBQEUBRAAYX0eAQAA8QAA", "--mirror", "--out", "output/x/plan.json", ...extra,
+    ]
+    expect(parseAuthorArgs(argv()).v3CandPredicates).toBeUndefined()
+    expect(() => parseAuthorArgs(argv("--v3-cand-predicates"))).toThrow(/requires --evolution-v3/)
+    const parsed = parseAuthorArgs(argv("--evolution-v3", "--v3-cand-predicates"))
+    expect(parsed.v3CandPredicates).toBe(true)
+    expect(parsed.evolutionV3).toBe(true)
+  })
+})
+
+describe("--v3-then-fallbacks opt-in 接线", () => {
+  it("reflect 旗标进入已知集合、需要 --evolution-v3、并入 args 且透传提示词", () => {
+    const reflect = readFileSync(new URL("./run-plan-reflect.ts", import.meta.url), "utf-8")
+    expect(reflect).toContain('"--v3-then-fallbacks"')
+    expect(reflect).toContain('const v3ThenFallbacks = args.includes("--v3-then-fallbacks")')
+    expect(reflect).toContain("--v3-then-fallbacks requires --evolution-v3")
+    expect(reflect).toContain("...(v3ThenFallbacks ? { v3ThenFallbacks } : {})")
+    expect(reflect).toContain("args.v3ThenFallbacks === true")
+    expect(reflect).toContain("args.v3CandPredicates === true, args.v3ThenFallbacks === true)")
+    const rewrite = readFileSync(new URL("./run-plan-rewrite.ts", import.meta.url), "utf-8")
+    expect(rewrite).not.toContain("--v3-then-fallbacks")
   })
 })

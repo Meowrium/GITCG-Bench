@@ -451,6 +451,7 @@ import {
   reflectSystemPrompt,
   substNumber,
   substPlaceholder,
+  task9PromptText,
   v3ClauseDrift,
   V4_CLAUSES,
   V4_REWRITE_APPENDIX,
@@ -906,6 +907,7 @@ reflectEngineOnly: "9dc8014cb9d51f22",
 describe("序列设施 A/B 开关（--sequence-fields on|off；F5/F6）", () => {
   const sha16 = (s: string) => createHash("sha256").update(s, "utf-8").digest("hex").slice(0, 16)
   const fragment = (name: string) => readFileSync(fileURLToPath(new URL(`../prompts/${name}.md`, import.meta.url)), "utf-8").replace(/\r\n/g, "\n").replace(/\n$/, "") // 行尾归一：与 plan-prompts.ts 的 loadPrompt 同口径（工作树里部分片段文件是 CRLF）
+  const legacyFragment = (name: string) => fragment(name).replace(/<!-- v3-telemetry:start -->\n[\s\S]*?<!-- v3-telemetry:end -->\n/g, "")
   /** 序列设施两组文案的独有锚点（off 态必须全部缺席） */
   const SEQUENCE_MARKERS = [
     "# Sequence facilities (plan flags, within-turn action history, whole-game counters, board entity fields, anyOf)",
@@ -1044,7 +1046,7 @@ reflectEngineOnly: "dfd8437f6a1db256",
   })
 
   it("parity：on − 序列设施片段 == off（两组片段逐字节回收，压缩态取相同值）", () => {
-    const seqFields = fragment("sequence-fields")
+    const seqFields = legacyFragment("sequence-fields")
     const seqAdvice = fragment("sequence-advice")
     // schema 末尾是 CRLF 文件里以 LF 结尾的占位行：on 态形态 = `\n<片段>\n`
     const cutSection = (s: string, frag: string) => s.split(`\n${frag}\n`).join("")
@@ -1099,7 +1101,7 @@ reflectEngineOnly: "dfd8437f6a1db256",
     // 2026-09-29 行尾归一化批：loadPrompt 读入即 \r\n → \n，模板末尾固定为 LF。
     expect(off.endsWith("rotate in.\n")).toBe(true)
     expect(off).not.toContain("@@SEQUENCE_FIELDS@@")
-    expect(planSchemaSpec("on")).toBe(`${off}\n${fragment("sequence-fields")}\n`)
+    expect(planSchemaSpec("on")).toBe(`${off}\n${legacyFragment("sequence-fields")}\n`)
     // 公开常量 = on 态
     expect(PLAN_SCHEMA_SPEC).toBe(planSchemaSpec("on"))
     // schema 里含 `` $` `` 的那一行仍在（$ 特殊模式回归护栏；按内容定位，不写死行号）
@@ -1112,6 +1114,31 @@ reflectEngineOnly: "dfd8437f6a1db256",
     expect(parseSequenceFieldsMode("off")).toBe("off")
     expect(() => parseSequenceFieldsMode("false")).toThrow()
     expect(() => parseSequenceFieldsMode("")).toThrow()
+  })
+
+  it("2B / Tier 0 / composite ops 只在 telemetryPrompt opt-in 时出现，旧臂不残留占位符", () => {
+    const legacy = buildReflectSystemPrompt(true, PROTOCOL, true, "engine-only", "on", "on", [], "off", "off", true)
+    expect(legacy).not.toContain("@@TELEMETRY_PATCH_OPS@@")
+    expect(legacy).not.toContain("hand.countCard.<defId>")
+    expect(legacy).not.toContain("Tier 0 global reflex rules")
+    expect(legacy).not.toContain("`split_rule`")
+    const enabled = buildReflectSystemPrompt(true, PROTOCOL, true, "engine-only", "on", "on", [], "off", "off", true, false, true)
+    expect(enabled).toContain("hand.countCard.<defId>")
+    expect(enabled).toContain("self.active.status.<defId>.var.<name>")
+    expect(enabled).toContain("Tier 0 global reflex rules")
+    expect(enabled).toContain("Tier 0 `reflexRules` → intent script / active-intent local rules → phase rules / global default rules → fallback")
+    expect(enabled).toContain("`split_rule`")
+    expect(enabled).toContain("`demote_to_intent`")
+    expect(enabled).toContain("one logical op")
+    expect(enabled).not.toContain("@@TELEMETRY_PATCH_OPS@@")
+    expect(enabled).not.toContain("<!-- v3-telemetry:")
+    const legacyAuthor = authorSystemPrompt("on", "on", "v2")
+    const neutralAuthor = authorSystemPrompt("on", "on", "v2", [], "off", false, true)
+    expect(legacyAuthor).toContain("full-energy burst")
+    expect(neutralAuthor).not.toContain("> full-energy burst >")
+    expect(neutralAuthor).not.toContain("ramp this character's energy toward its burst")
+    expect(neutralAuthor).toContain("the deck's own win-condition and resource-conversion lines")
+    expect(neutralAuthor).toContain("convert this deck's prepared resources or board position")
   })
 
   it("两旗标正交：authorSystemPromptFor 把 sequenceFields 透传到各路径", () => {
@@ -1325,7 +1352,7 @@ authorCompressionOff: "daf8051ca4568bc3",
   })
 
   it("parity：v2 精确删去两段片段 == v1（逐字节，无残留/无多余空行）", () => {
-    const meshAuthoring = fragment("mesh-authoring")
+    const meshAuthoring = task9PromptText(fragment("mesh-authoring"), false)
     // mesh-v2-spec 末尾新增 `@@INTENT_SCRIPT@@` 占位行（方案 B P1）：本用例取 option-sequences
     // 缺省（off）⇒ 该占位行连同行尾删除，提示词里的副本 = 磁盘片段去掉占位行的形态。
     const meshV2Spec = fragment("mesh-v2-spec").split("\n@@INTENT_SCRIPT@@").join("")
@@ -2906,5 +2933,129 @@ describe("applyV3PromptFixes（臂 B/C/D 定向提示词修复，缺省完全不
     expect(fixedD).toContain("Independent Single Architecture")
     expect(fixedD).toContain("Do NOT emit `insertBefore`")
     expect(fixedD).not.toContain("do not copy common rules into Single")
+  })
+})
+
+// ── 方向五：--v3-cand-predicates 追加只读谓词片段（缺省关闭时逐字节不变）──
+describe("cand-predicates opt-in 片段（缺省关闭逐字节不变）", () => {
+  const sha16 = (s: string) => createHash("sha256").update(s, "utf-8").digest("hex").slice(0, 16)
+  it("关闭态：reflect 系统提示词与默认逐字节相同，且不含 cand.exists.*", () => {
+    const patch = buildReflectSystemPrompt(true, PROTOCOL, true, "engine-only", "on", "on", [], "off", "off", true)
+    expect(buildReflectSystemPrompt(true, PROTOCOL, true, "engine-only", "on", "on", [], "off", "off", true, false, false)).toBe(patch)
+    expect(buildReflectSystemPrompt(true, PROTOCOL, true, "engine-only", "on", "on", [], "off", "off", true, false, false, false)).toBe(patch)
+    expect(patch).not.toContain("cand.exists")
+    expect(sha16(reflectSystemPrompt("engine-only", "on", "on", [], "off", true))).toBe("9bc4c8c1c9c2180a")
+  })
+  it("开启态：在成品末尾追加 candidate-predicates 文档（7 形态 + 前台边界 + 不可评估口径），不影响 sha 基线", () => {
+    const off = reflectSystemPrompt("engine-only", "on", "on", [], "off", true)
+    const on = reflectSystemPrompt("engine-only", "on", "on", [], "off", true, false, false, true)
+    expect(on.startsWith(off)).toBe(true)
+    expect(on.slice(off.length).trim().length).toBeGreaterThan(0)
+    for (const form of [
+      "cand.exists.skill.<skill_def_id>",
+      "cand.exists.skill.<skill_def_id>.kills",
+      "cand.exists.skill.<skill_def_id>.killsActive",
+      "cand.exists.card.<card_def_id>",
+      "cand.exists.switch.<char_def_id>",
+      "cand.exists.anyKills",
+      "cand.exists.anyKillsActive",
+    ]) expect(on).toContain(form)
+    expect(on).toContain("backstage defeat is not attributed to the front")
+    expect(on).toContain("unknown/not-evaluable")
+  })
+
+  it("author 关闭态：默认 / 显式 false / authorSystemPromptFor 缺省与改动前逐字节相同，且不含 cand.exists.*", () => {
+    const base = authorSystemPrompt("on", "on", "v2", [], "off", true)
+    expect(authorSystemPrompt("on", "on", "v2", [], "off", true, false, false)).toBe(base)
+    expect(base).not.toContain("cand.exists")
+    const viaFor = authorSystemPromptFor({
+      candidates: undefined,
+      turns: 1,
+      moduleBudget: 12,
+      perTurnModules: 4,
+      compressionPrompt: "on",
+      sequenceFields: "on",
+      strategyForm: "v2",
+      evolutionV3: true,
+    })
+    expect(viaFor).toBe(base)
+    expect(viaFor).not.toContain("cand.exists")
+  })
+
+  it("author 开启态：三条构造入口末尾追加 candidate-predicates 文档（one-shot / harness / candidates）", () => {
+    const off = authorSystemPrompt("on", "on", "v2", [], "off", true)
+    const on = authorSystemPrompt("on", "on", "v2", [], "off", true, false, true)
+    expect(on.startsWith(off)).toBe(true)
+    expect(on.slice(off.length).trim().length).toBeGreaterThan(0)
+    for (const form of [
+      "cand.exists.skill.<skill_def_id>",
+      "cand.exists.skill.<skill_def_id>.kills",
+      "cand.exists.skill.<skill_def_id>.killsActive",
+      "cand.exists.card.<card_def_id>",
+      "cand.exists.switch.<char_def_id>",
+      "cand.exists.anyKills",
+      "cand.exists.anyKillsActive",
+    ]) expect(on).toContain(form)
+    expect(on).toContain("unknown/not-evaluable")
+
+    const harnessProtocol = { ...PROTOCOL, maxTurns: 9 }
+    const harnessOff = buildAuthorSystemPrompt(true, harnessProtocol, "on", "on", "v2", [], "off", true)
+    const harnessOn = buildAuthorSystemPrompt(true, harnessProtocol, "on", "on", "v2", [], "off", true, false, true)
+    expect(harnessOff).not.toContain("cand.exists")
+    expect(harnessOn).toContain("cand.exists.anyKills")
+    // author 基础段（含候选谓词文档）后仍接 harness 协议章节
+    expect(harnessOn).toBe(`${on}\n\n${harnessOff.slice(harnessOff.indexOf("# Multi-round drafting protocol"))}`)
+
+    const candidatesOff = buildCandidatesSystemPrompt(3, "on", "on", "v2", [], "off", true)
+    const candidatesOn = buildCandidatesSystemPrompt(3, "on", "on", "v2", [], "off", true, false, true)
+    expect(candidatesOff).not.toContain("cand.exists")
+    expect(candidatesOn).toContain("cand.exists.skill.<skill_def_id>.kills")
+
+    const viaFor = authorSystemPromptFor({
+      candidates: undefined,
+      turns: 9,
+      moduleBudget: 12,
+      perTurnModules: 4,
+      compressionPrompt: "on",
+      sequenceFields: "on",
+      strategyForm: "v2",
+      evolutionV3: true,
+      candPredicates: true,
+    })
+    const viaForHarness = authorSystemPromptFor({
+      candidates: undefined,
+      turns: 9,
+      moduleBudget: 12,
+      perTurnModules: 4,
+      compressionPrompt: "on",
+      sequenceFields: "on",
+      strategyForm: "v2",
+      evolutionV3: true,
+      candPredicates: true,
+    })
+    expect(viaForHarness).toBe(harnessOn)
+    expect(viaForHarness).not.toBe(harnessOff)
+  })
+})
+
+describe("--v3-then-fallbacks opt-in 提示词片段", () => {
+  it("关闭态逐字节不变（含默认参数与显式 false）", () => {
+    const base = reflectSystemPrompt("engine-only", "on", "on", [], "off", true)
+    expect(reflectSystemPrompt("engine-only", "on", "on", [], "off", true, false, false, false)).toBe(base)
+    expect(reflectSystemPrompt("engine-only", "on", "on", [], "off", true, false, false, false, false)).toBe(base)
+    expect(buildReflectSystemPrompt(true, PROTOCOL, true, "engine-only", "on", "on", [], "off", "off", true, false, false, false, false))
+      .toBe(buildReflectSystemPrompt(true, PROTOCOL, true, "engine-only", "on", "on", [], "off", "off", true, false, false, false))
+  })
+
+  it("开启态追加 then-fallbacks 片段，且不触碰 candidate-predicates 关闭路径", () => {
+    const off = reflectSystemPrompt("engine-only", "on", "on", [], "off", true)
+    const on = reflectSystemPrompt("engine-only", "on", "on", [], "off", true, false, false, false, true)
+    expect(on.startsWith(off)).toBe(true)
+    expect(on.slice(off.length)).toContain("# In-rule action fallback chains (`thenFallbacks`, opt-in expression surface)")
+    expect(on).toContain("thenFallbacks")
+    expect(on).toContain("`sets` / `setsTurn` are **not** written")
+    expect(on).not.toContain("cand.exists.skill.<skill_def_id>.killsActive")
+    const harnessOn = buildReflectSystemPrompt(true, PROTOCOL, true, "engine-only", "on", "on", [], "off", "off", true, false, false, false, true)
+    expect(harnessOn).toContain("thenFallbacks")
   })
 })

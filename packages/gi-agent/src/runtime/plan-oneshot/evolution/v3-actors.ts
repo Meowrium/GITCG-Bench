@@ -101,7 +101,7 @@ import {
 } from "./v3-budget-defaults.js"
 // 只留**类型**导入：演员模块的运行时依赖不应包含 v3-config（它会拉进 @gi-tcg/core），
 // 否则任何 import 演员模块的冷启动 CLI 都会继承源码模式的 `__name` 冷启动故障。
-import { v3ConfigRunIdentityOf, type V3ConfigV1, type V3ModelRefV1, type V3StrategyProfile } from "./v3-config.js"
+import { v3ConfigRunIdentityOf, type V3Arm, type V3ConfigV1, type V3ModelRefV1, type V3StrategyProfile } from "./v3-config.js"
 import { behaviorIdOf, type V4RunConfigV1 } from "./v4-behavior-id.js"
 import { v4ExpressibilityFlagsOf, v4LaunchPreflightErrors } from "./v4-launch-plan.js"
 import type { V3Artifact, V3Path, V3PortfolioLayerDiff } from "./v3-cycle.js"
@@ -1289,15 +1289,35 @@ async function assertV3SeedConfigPresent(ctx: V3ActorContext, stage: V3ActorStag
  * 退出码非 0 ⇒ `command-failed`；超时 ⇒ `command-timeout`；传输抛错 ⇒ `spawn-failed`。
  * 错误消息只带**打码后的尾部日志**，不带 env、不带完整 transcript。
  */
+/** Pure mapping from V3Arm to CLI sandbox flags (zero runtime import from v3-config). */
+export function v3SandboxFlagsForArm(arm: V3Arm | undefined): string[] {
+  if (arm === undefined) return []
+  if (arm === "v3-tool-prob" || arm === "v3-me-tool-prob") return ["--v3-sandbox", "--v3-prob-tool"]
+  if (arm === "v3-tool-matched" || arm === "v3-me-tool-matched") return ["--v3-sandbox", "--v3-sandbox-max-calls", "4"]
+  if (arm === "v3-tool" || arm === "v3-me-tool") return ["--v3-sandbox"]
+  return []
+}
+
+export function v3TelemetryFlagsForConfig(config: Pick<V3ConfigV1, "telemetryTool" | "telemetryPush">): string[] {
+  return [
+    ...(config.telemetryTool === true ? ["--v3-telemetry-tool"] : []),
+    ...(config.telemetryPush === true ? ["--v3-telemetry-push"] : []),
+  ]
+}
+
 async function runV3Command(
   ctx: V3ActorContext,
   input: { stage: V3ActorStage; cli: string; flags: readonly string[]; env: NodeJS.ProcessEnv; timeoutMs: number },
 ): Promise<void> {
   const layout = cliLayoutOf(ctx)
+  const sandboxFlags = [
+    ...v3SandboxFlagsForArm(ctx.config.arm),
+    ...(input.stage === "reflect" ? v3TelemetryFlagsForConfig(ctx.config) : []),
+  ]
   const command: V3Command = {
     stage: input.stage,
     file: process.execPath,
-    args: v3SpawnArgsOf(layout, input.cli, ctx.config.arm === "v3-tool" ? [...input.flags, "--v3-sandbox"] : input.flags),
+    args: v3SpawnArgsOf(layout, input.cli, sandboxFlags.length > 0 ? [...input.flags, ...sandboxFlags] : input.flags),
     cwd: layout.cwd,
     env: input.env,
     timeoutMs: input.timeoutMs,

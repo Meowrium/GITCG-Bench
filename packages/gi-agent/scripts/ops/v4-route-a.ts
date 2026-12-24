@@ -23,7 +23,7 @@ import { evolveV3 } from "../../src/runtime/plan-oneshot/cli/run-plan-evolve-v3.
 import { assertSeedPoolsV1, type SeedPoolV1 } from "../../src/runtime/plan-oneshot/seed-pools.js"
 import { parseV3Config, v3GameCostBreakdownOf } from "../../src/runtime/plan-oneshot/evolution/v3-config.js"
 import { TURN_SOLVER_DISABLED } from "../../src/runtime/plan-oneshot/evolution/turn-solver-config.js"
-import { behaviorIdOf, v3BaselineBehaviorIdOf, V4_PLAN_FEATURES } from "../../src/runtime/plan-oneshot/evolution/v4-behavior-id.js"
+import { behaviorIdOf, v3BaselineBehaviorIdOf, ROUTE_A_PLAN_FEATURES } from "../../src/runtime/plan-oneshot/evolution/v4-behavior-id.js"
 import { DEV_SEED_POOL, FORBIDDEN_SEED_NAMESPACES, FROZEN_COMBO, FROZEN_SOURCE_ROOT, REFERENCE_OPPONENTS, WARMUP_SEEDS } from "./v4-turn-solver-pairing.js"
 
 export const tiers = {
@@ -71,7 +71,7 @@ export async function prepareRouteA(tier: Tier) {
   const write = (name: string, x: unknown) => publish(abs(name), json(x))
   const template = await readJson(join(pkg, FROZEN_SOURCE_ROOT, 'manifests/v3-me-mental.json'))
   const policy = { maxCny: t.maxCny, allowedEndpointHosts: ['api.deepseek.com'], allowedModels: ['deepseek-flash'], pricing: { 'deepseek-flash': { inputCnyPerMillionTokens: 2, cachedInputCnyPerMillionTokens: 0.04, outputCnyPerMillionTokens: 8 } } }
-  const runConfig = { schema: 'v4-runtime-config/1', planFeatures: V4_PLAN_FEATURES, turnSolver: TURN_SOLVER_DISABLED }
+  const runConfig = { schema: 'v4-runtime-config/1', planFeatures: ROUTE_A_PLAN_FEATURES, turnSolver: TURN_SOLVER_DISABLED }
   const pools = trainingPools(tier)
   // Read only the *historical V3* registration, never a new held-out pool. Compare
   // all six engine streams as well as raw seed IDs, across tiers and prior pools.

@@ -82,7 +82,7 @@ import { ratingSeedsOf, reflectEvidenceSeedsOf, type SeedPoolV1, type SeedPoolsV
 import { populationExpressionIssues } from "./v4-population-gate.js"
 import { behaviorIdOf } from "./v4-behavior-id.js"
 import { v3ConfigRunIdentityOf, v3StagesOf, v3PopulationStageOf, V3_ME_MAX_CHILDREN, type V3ConfigV1, type V3OpponentV1, type V3PopulationV1 } from "./v3-config.js"
-import { judgeV3Gate, type V3GatePoolInput, type V3GateResult } from "./v3-gate.js"
+import { judgeV3Gate, judgeV3IsolatedRouteGate, type V3GatePoolInput, type V3GateResult } from "./v3-gate.js"
 import {
   emptyV3History,
   appendV3History,
@@ -279,6 +279,24 @@ export interface V3PopPorts {
     pool: SeedPoolV1
     stage: "quick" | "confirm"
     previousQuick?: V3PopResult
+    plan: readonly V3PopGameRequest[]
+    trainingGamesTotal: number
+    outDir: string
+  }): Promise<V3PopResult>
+
+  /**
+   * 周期末发布版的同种子验证（可选）。`artifact` 是含 Singles 的组合包，`champion`
+   * 是纯 General；`plan` 与当代 C 终计数使用同一批 raw seed / 座位。
+   *
+   * 旧夹具不提供本端口、且刷新结果也不带自描述 `path + hash` 时，cycle 保留旧的
+   * 直接发布行为并记审计事件。生产 actor 返回自描述发布产物，因此缺省会复用下面
+   * 的 `evaluate` 跑完整 C 计划，不需要生产 runtime 另接一套对局实现。
+   */
+  evaluatePublished?(input: {
+    generation: number
+    artifact: V3PopArtifact
+    champion: V3PopArtifact
+    pool: SeedPoolV1
     plan: readonly V3PopGameRequest[]
     trainingGamesTotal: number
     outDir: string
@@ -492,6 +510,74 @@ export function plannedGamesOf(plan: readonly V3PopGameRequest[]): number {
   return plan.reduce((sum, request) => sum + request.seeds.length * 2, 0)
 }
 
+/** Quick-screen candidate summary for the extreme-crash filter (Task 5). */
+export interface CandidateQuickSummary {
+  readonly candidateId: string
+  readonly winRate: number
+  readonly fallbackRate?: number
+  readonly isChampion?: boolean
+}
+
+export interface V3QuickCrashFilterResult {
+  readonly passedIds: string[]
+  readonly culled: Array<{ candidateId: string; reason: string; winRate: number; fallbackRate: number }>
+}
+
+/**
+ * Q=16 extreme-crash filter (Task 5): only culls candidates that are severely below
+ * the parent baseline win rate (default >= 25pp) or exhibit degenerate fallback rates
+ * (default >= 40%). Never culls the incumbent champion and never returns an empty set.
+ */
+export function screenV3QuickCrashFilter(input: {
+  readonly candidates: readonly CandidateQuickSummary[]
+  readonly parentBaselineWinRate: number
+  readonly minDropToCull?: number
+  readonly maxFallbackToCull?: number
+}): V3QuickCrashFilterResult {
+  const minDrop = input.minDropToCull ?? 0.25
+  const maxFallback = input.maxFallbackToCull ?? 0.40
+  const passedIds: string[] = []
+  const culled: Array<{ candidateId: string; reason: string; winRate: number; fallbackRate: number }> = []
+
+  for (const c of input.candidates) {
+    const fb = c.fallbackRate ?? 0
+    if (c.isChampion === true) {
+      passedIds.push(c.candidateId)
+      continue
+    }
+    const reasons: string[] = []
+    if (c.winRate < input.parentBaselineWinRate - minDrop) {
+      reasons.push(`winRate ${(c.winRate * 100).toFixed(1)}% < baseline ${(input.parentBaselineWinRate * 100).toFixed(1)}% - ${(minDrop * 100).toFixed(0)}pp`)
+    }
+    if (fb >= maxFallback) {
+      reasons.push(`fallbackRate ${(fb * 100).toFixed(1)}% >= ${(maxFallback * 100).toFixed(0)}%`)
+    }
+    if (reasons.length > 0) {
+      culled.push({ candidateId: c.candidateId, reason: reasons.join("; "), winRate: c.winRate, fallbackRate: fb })
+    } else {
+      passedIds.push(c.candidateId)
+    }
+  }
+
+  if (passedIds.length === 0 && input.candidates.length > 0) {
+    const best = [...input.candidates].sort((a, b) => b.winRate - a.winRate)[0]!
+    passedIds.push(best.candidateId)
+    const idx = culled.findIndex((x) => x.candidateId === best.candidateId)
+    if (idx >= 0) culled.splice(idx, 1)
+  }
+  return { passedIds, culled }
+}
+
+function quickWinRateOf(games: readonly V3PopGame[]): number {
+  if (games.length === 0) return 0
+  let score = 0
+  for (const g of games) {
+    if (g.winner === null) score += 0.5
+    else if (g.winner === g.planSide) score += 1
+  }
+  return score / games.length
+}
+
 /** quick + confirm 增量 ⇒ C 终计数（去重） */
 export function mergeResultsOf(quick: V3PopResult, increment: V3PopResult): V3PopResult {
   if (quick.behaviorId !== increment.behaviorId) {
@@ -546,6 +632,79 @@ export function pairingsOf(lhs: V3PopResult, rhs: V3PopResult, opponentId: strin
   }
   out.sort((x, y) => (x.seed - y.seed) || (x.planSide - y.planSide))
   return out
+}
+
+export interface V3SinglesRefreshGateResult {
+  readonly adopt: boolean
+  readonly guard: string | null
+  readonly reason: string
+  readonly gates: readonly V3GateResult[]
+}
+
+/**
+ * 发布刷新的非退化闸：逐个当代训练对手复用隔离路由 CRN 判据。
+ *
+ * 与冠军更替的“显著更强才采纳”不同，这里允许正向 inconclusive / zero-information；
+ * 但复用池读数的 `regressed`（显著拒绝或配对均值 < 0），CI 跨 0 的负均值也拒绝。
+ * Singles 是附加层，只有无负向退化且回退率没有恶化才保留；配对不齐、样本不足或
+ * 零改动一律保留纯 General。
+ */
+export function judgeV3SinglesRefresh(input: {
+  readonly opponents: readonly V3OpponentV1[]
+  readonly champion: V3PopResult
+  readonly published: V3PopResult
+}): V3SinglesRefreshGateResult {
+  const gates: V3GateResult[] = []
+  for (const opponent of input.opponents) {
+    let pairs: GateSeedPairReading[]
+    try {
+      pairs = pairingsOf(input.champion, input.published, opponent.id)
+    } catch (error) {
+      return {
+        adopt: false,
+        guard: "incomplete-matching",
+        reason: `${opponent.id}: ${error instanceof Error ? error.message : String(error)}`,
+        gates,
+      }
+    }
+    const gate = judgeV3IsolatedRouteGate({
+      parentPlanId: input.champion.behaviorId,
+      childPlanId: input.published.behaviorId,
+      pool: { label: opponent.id, kind: "evolution", pairs },
+    })
+    gates.push(gate)
+    if (gate.guard !== null && !["inconclusive", "zero-information"].includes(gate.guard)) {
+      return { adopt: false, guard: gate.guard, reason: gate.reason, gates }
+    }
+    if (gate.pools[0]?.regressed === true) {
+      return {
+        adopt: false,
+        guard: "mean-regressed",
+        reason: `${opponent.id}: 配对均值为负；即使 95% CI 跨 0（inconclusive）也拒绝 Singles，保留纯 General`,
+        gates,
+      }
+    }
+  }
+  const fallbackOf = (result: V3PopResult): number => {
+    const value = result.metrics.fallbackRate
+    return typeof value === "number" && Number.isFinite(value) ? value : 0
+  }
+  const championFallback = fallbackOf(input.champion)
+  const publishedFallback = fallbackOf(input.published)
+  if (publishedFallback > championFallback) {
+    return {
+      adopt: false,
+      guard: "fallback-regressed",
+      reason: `回退率从 ${(championFallback * 100).toFixed(2)}% 升至 ${(publishedFallback * 100).toFixed(2)}%`,
+      gates,
+    }
+  }
+  return {
+    adopt: true,
+    guard: null,
+    reason: `同种子 CRN 非退化检查通过（${gates.length} 个训练对手；显著更优、正向 inconclusive 或零差分可采纳，负均值与显著退化不可）`,
+    gates,
+  }
 }
 
 /** 该结果里是否真有该对手的对局（`games` 或 `publicGames` 任一） */
@@ -1169,12 +1328,30 @@ export async function runV3PopulationCycle(input: V3PopCycleInput): Promise<V3Po
     return out
   }
 
-  /** Q 阶段选池：**不传 championId**（Q 不该要求公参），Top-2 + 异构槽，≤K */
-  function quickPoolOf(scope: Scope): string[] {
+  /** Q 阶段选池（极端崩溃过滤器，Task 5）：保留未严重崩盘的结构与 ME 候选进入 C 确认 */
+  function quickPoolOf(scope: Scope, championId: string | null = null): string[] {
     const candidates = selectionCandidatesOf(scope, "quick")
     if (candidates.length === 0) return []
-    const selected = selectV3PopulationParents({ phase: "quick", k: population.k, candidates })
-    return selected.errors.length > 0 ? [] : [...selected.pool]
+    const summaries: CandidateQuickSummary[] = candidates.map((c) => {
+      const state = scope.candidates.get(c.behaviorId)
+      const rawFallback = state?.quick?.metrics?.fallbackRate
+      const fallbackRate = typeof rawFallback === "number" && Number.isFinite(rawFallback) ? rawFallback : 0
+      return {
+        candidateId: c.behaviorId,
+        winRate: quickWinRateOf(c.games),
+        fallbackRate,
+        isChampion: championId !== null && c.behaviorId === championId,
+      }
+    })
+    const champ = championId !== null ? summaries.find((s) => s.candidateId === championId) : undefined
+    const sortedRates = summaries.map((s) => s.winRate).sort((a, b) => a - b)
+    const medianRate = sortedRates[Math.floor(sortedRates.length / 2)] ?? 0
+    const baseline = champ !== undefined ? champ.winRate : medianRate
+    const screened = screenV3QuickCrashFilter({ candidates: summaries, parentBaselineWinRate: baseline })
+    for (const drop of screened.culled) {
+      console.log(`[v3-pop] Q crash-filter culled ${drop.candidateId} (g${scope.generation}): ${drop.reason}`)
+    }
+    return screened.passedIds
   }
 
   /** C 阶段选池：冠军参与排名（其余候选都已带公参 ⇒ 满足 selection 的纪律 6） */
@@ -1190,9 +1367,9 @@ export async function runV3PopulationCycle(input: V3PopCycleInput): Promise<V3Po
     return ranked.errors.length > 0 ? [] : ranked.rankings
   }
 
-  /** 入围 = Q 终局 Top-2 + 异构槽（≤K），老冠军**无条件**入围（总数上界 K+1） */
+  /** 入围 = 通过 Q 极端崩溃过滤的候选（老冠军无条件保留） */
   function finalistIdsOf(scope: Scope, championId: string | null): string[] {
-    const ids = quickPoolOf(scope)
+    const ids = quickPoolOf(scope, championId)
     if (championId !== null && !ids.includes(championId) && scope.candidates.has(championId)) ids.push(championId)
     return ids
   }
@@ -1594,14 +1771,86 @@ export async function runV3PopulationCycle(input: V3PopCycleInput): Promise<V3Po
         stage: "refresh-singles",
         candidateId: championArtifact.behaviorId,
       }, () => ports.refreshSingles({ generation, general: championArtifact, outDir: join(dir, "singles") })))
-      published = refreshed
-      rated = {
-        portfolio: published.portfolio,
-        phase: "published",
-        // actor 的 refresh 只返回 `portfolio + behaviorId`（不另给 alias）：
-        // 就直接用这两个当发布版的 path/hash，别让 H 侧去猜。
-        path: published.path ?? published.portfolio,
-        hash: published.hash ?? published.behaviorId,
+      const publishedArtifact: V3PopArtifact = {
+        ...championArtifact,
+        behaviorId: refreshed.behaviorId,
+        portfolio: refreshed.path ?? refreshed.portfolio,
+        dir: join(dir, "singles"),
+      }
+      // 旧单测夹具只返回 portfolio + behaviorId：不隐式增加付费对局。生产 actor 自描述
+      // path + hash，缺省复用现有 evaluate；显式 evaluatePublished 则始终优先。
+      const evaluatePublished = ports.evaluatePublished ?? (refreshed.path !== undefined && refreshed.hash !== undefined
+        ? (request: Parameters<NonNullable<V3PopPorts["evaluatePublished"]>>[0]) => ports.evaluate({
+            generation: request.generation,
+            artifact: request.artifact,
+            pool: request.pool,
+            // 现有生产 evaluate 的 quick 入口接受一份完整显式计划；这里跑的是完整 C 种子，
+            // stage 只沿用传输标签，不参与下面的 CRN 判决，也不是 Q 快筛选池。
+            stage: "quick",
+            plan: request.plan,
+            trainingGamesTotal: request.trainingGamesTotal,
+            outDir: request.outDir,
+          })
+        : undefined)
+      let publishRefreshed = false
+      if (evaluatePublished === undefined) {
+        await recordError({
+          generation,
+          stage: "refresh-singles",
+          candidateId: refreshed.behaviorId,
+          code: "singles-validation-skipped-legacy-port",
+          message: "未提供发布版验证端口，且刷新产物没有自描述路径与指纹；按旧兼容口径直接采纳组合包，本周期不新增验证对局",
+        })
+        published = refreshed
+        publishRefreshed = true
+      } else {
+        const championState = scope.candidates.get(championArtifact.behaviorId)
+        if (championState === undefined) throw new Error("内部不变量：周期末 champion 不在当代候选状态中")
+        const championConfirm = await confirmOf(scope, championState)
+        const fullPlan = gameAllocationOf({ roster, rawSeeds: scope.pool.rawSeeds, totalGames: confirmGames })
+        const publishedResult = mustSucceed(await paidStage({
+          generation,
+          stage: "singles-crn-evaluate",
+          candidateId: refreshed.behaviorId,
+        }, () => evaluatePublished({
+          generation,
+          artifact: publishedArtifact,
+          champion: championArtifact,
+          pool: scope.pool,
+          plan: fullPlan,
+          trainingGamesTotal: plannedGamesOf(fullPlan),
+          outDir: join(dir, "singles-validation", "published"),
+        })))
+        if (publishedResult.behaviorId !== refreshed.behaviorId) {
+          throw new Error(`发布版验证身份不一致：刷新=${refreshed.behaviorId}，读数=${publishedResult.behaviorId}`)
+        }
+        const gate = judgeV3SinglesRefresh({ opponents: roster, champion: championConfirm, published: publishedResult })
+        if (gate.adopt) {
+          published = refreshed
+          publishRefreshed = true
+        } else {
+          await recordError({
+            generation,
+            stage: "refresh-singles",
+            candidateId: refreshed.behaviorId,
+            code: "singles-rejected-keep-general",
+            message: `同种子 CRN 验证未通过（${gate.guard ?? "unknown"}），保留纯 General：${gate.reason}`,
+          })
+          published = {
+            portfolio: championArtifact.portfolio,
+            behaviorId: championArtifact.behaviorId,
+            path: championArtifact.portfolio,
+            hash: championArtifact.behaviorId,
+          }
+        }
+      }
+      if (publishRefreshed && published !== null) {
+        rated = {
+          portfolio: published.portfolio,
+          phase: "published",
+          path: published.path ?? published.portfolio,
+          hash: published.hash ?? published.behaviorId,
+        }
       }
     }
     await paidStage({

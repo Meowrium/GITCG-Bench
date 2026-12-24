@@ -982,3 +982,55 @@ describe("V4 反全知 end-to-end：隐藏信息置换不改变选择与归因",
     expect(baseline.entry.tacticalSolver?.guards?.[0]).toMatchObject({ decision: "block", outcomes: 21 })
   })
 })
+
+describe("thenFallbacks × 战术否决归因", () => {
+  const point = () =>
+    forcedActionPoint(11, (state) => cleanPosition(state, 0, [CARD_LEGEND_ROCK], []))
+
+  it("首选被战术否决 ⇒ 次选恢复；optionFailures=veto，flags 只写次选自身", async () => {
+    const p = await point()
+    const playIndex = indexOfPlayCard(p.actions, CARD_LEGEND_ROCK)
+    const endIndex = indexOfCase(p.actions, "declareEnd")
+    expect(playIndex).toBeGreaterThanOrEqual(0)
+    expect(endIndex).toBeGreaterThanOrEqual(0)
+    const rules: DecisionRuleV1[] = [{
+      priority: 1,
+      when: [],
+      then: { action_case: "playCard", card_def_id: CARD_LEGEND_ROCK },
+      sets: ["blockedParent"],
+      thenFallbacks: [{ then: { action_case: "declareEnd" }, sets: ["fallbackFlag"] }],
+      reason: "被护栏拦下的首选 + 收尾备选",
+    }]
+    const { chosen, entry } = await runGuard({ ...p, rules })
+    expect(chosen).toBe(endIndex)
+    expect(entry.matchedRule?.priority).toBe(1)
+    expect(entry.thenChain).toEqual({
+      optionIndex: 1,
+      totalOptions: 2,
+      optionFailures: [{ optionIndex: 0, kind: "veto" }],
+    })
+    expect(entry.flagsSet).toEqual(["game:fallbackFlag"])
+    expect(entry.thenMiss ?? []).not.toContain(ruleRefOf(1))
+    expect(entry.thenChainMisses).toBeUndefined()
+  })
+
+  it("全链均被战术否决 ⇒ 不记 thenMiss / thenChainMisses，后续规则获选", async () => {
+    const p = await point()
+    const endIndex = indexOfCase(p.actions, "declareEnd")
+    const rules: DecisionRuleV1[] = [
+      {
+        priority: 1,
+        when: [],
+        then: { action_case: "playCard", card_def_id: CARD_LEGEND_ROCK },
+        thenFallbacks: [{ then: { action_case: "playCard", card_def_id: CARD_LEGEND_ROCK } }],
+        reason: "整链都被护栏拦下",
+      },
+      { priority: 2, then: { action_case: "declareEnd" }, reason: "后续规则获选" },
+    ]
+    const { chosen, entry } = await runGuard({ ...p, rules })
+    expect(chosen).toBe(endIndex)
+    expect(entry.matchedRule?.priority).toBe(2)
+    expect(entry.thenMiss ?? []).not.toContain(ruleRefOf(1))
+    expect(entry.thenChainMisses).toBeUndefined()
+  })
+})

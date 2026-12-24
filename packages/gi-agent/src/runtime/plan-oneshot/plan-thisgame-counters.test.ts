@@ -33,11 +33,11 @@ import { describe, expect, it } from "vitest"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { CURRENT_VERSION, type DeckConfig } from "@gi-tcg/core"
+import { CURRENT_VERSION, Game, type DeckConfig } from "@gi-tcg/core"
 import getData from "@gi-tcg/data"
 import { DEFAULT_ASSETS_MANAGER } from "@gi-tcg/assets-manager"
 import {
-  ActionValidity, PbDiceType, PbEntityArea, PbRemoveEntityReason, createRpcRequest,
+  ActionValidity, PbDiceType, PbEntityArea, PbMoveEntityReason, PbRemoveEntityReason, createRpcRequest,
 } from "@gi-tcg/typings"
 import { PlanPlayerIO } from "./plan-player-io.js"
 import {
@@ -46,6 +46,7 @@ import {
 import { loadReplayCorpus, replayPlan, sideFileNames, type ReplayCorpus } from "./plan-replay.js"
 import { validateGamePlan } from "./validate.js"
 import type { GamePlanV1 } from "./game-plan-v1.js"
+import type { PlanTraceFile } from "./trace.js"
 
 const data = getData(CURRENT_VERSION)
 const DECK = "ASBg2xwOATAw408OBEDw5JAPCRAA9JcPCUBw9aoPClCg9rwPC2HAC8kQDLGQEdIRDTAA"
@@ -98,13 +99,35 @@ const candidateOf = (c: SyntheticCase) => ({
 })
 
 /** 对手 removeEntity 信封（可见性用例；`who` 缺省 = 对手侧 1） */
-const removeEm = (reason: number, opts: { who?: number; defId?: number } = {}) => ({
+const removeEm = (reason: number, opts: { who?: number; defId?: number; entityId?: number; where?: number } = {}) => ({
   mutation: {
     $case: "removeEntity",
     value: {
       who: opts.who ?? 1,
-      where: PbEntityArea.HAND,
-      entity: { id: 1, definitionId: opts.defId ?? OPP_CARD },
+      where: opts.where ?? PbEntityArea.HAND,
+      entity: { id: opts.entityId ?? 1, definitionId: opts.defId ?? OPP_CARD },
+      reason,
+    },
+  },
+})
+
+/** 对手 moveEntity 信封（任务 6：默认 = 从手牌公开上场；`who` 缺省 = 对手侧 1） */
+const moveEm = (reason: number, opts: {
+  fromWho?: number
+  fromWhere?: number
+  toWho?: number
+  toWhere?: number
+  defId?: number
+  entityId?: number
+} = {}) => ({
+  mutation: {
+    $case: "moveEntity",
+    value: {
+      fromWho: opts.fromWho ?? 1,
+      fromWhere: opts.fromWhere ?? PbEntityArea.HAND,
+      toWho: opts.toWho ?? 1,
+      toWhere: opts.toWhere ?? PbEntityArea.SUPPORT,
+      entity: { id: opts.entityId ?? 7, definitionId: opts.defId ?? OPP_CARD },
       reason,
     },
   },
@@ -286,6 +309,43 @@ const LEGS: Leg[] = [
       { state: viewState({ handCard: [CARD] }), mutation: [removeEm(PbRemoveEntityReason.EVENT_CARD_PLAYED, { who: 0 })], expect: DRIVE.playCard },
     ],
   },
+  {
+    name: "opp.cardPlayedThisGame：对手从手牌公开打出装备（moveEntity equip）计入，且回合切换不清零",
+    steps: [
+      { state: viewState({ handCard: [CARD] }), mutation: [moveEm(PbMoveEntityReason.EQUIP, { toWhere: PbEntityArea.CHARACTER, entityId: 11 })], expect: GATE.oppReveal },
+      { state: viewState({ handCard: [CARD], round: 2, turn: 1 }), expect: GATE.oppReveal },
+    ],
+  },
+  {
+    name: "opp.cardPlayedThisGame：对手从手牌公开打出支援（moveEntity createSupport）计入",
+    steps: [
+      { state: viewState({ handCard: [CARD] }), mutation: [moveEm(PbMoveEntityReason.CREATE_SUPPORT, { toWhere: PbEntityArea.SUPPORT, entityId: 12 })], expect: GATE.oppReveal },
+    ],
+  },
+  {
+    name: "opp.cardPlayedThisGame：隐藏手牌（defId 0）的 moveEntity 不计",
+    steps: [
+      { state: viewState({ handCard: [CARD] }), mutation: [moveEm(PbMoveEntityReason.EQUIP, { toWhere: PbEntityArea.CHARACTER, defId: 0, entityId: 13 })], expect: DRIVE.playCard },
+    ],
+  },
+  {
+    name: "opp.cardPlayedThisGame：非手牌来源（牌库）的装备 / 支援附着不计",
+    steps: [
+      { state: viewState({ handCard: [CARD] }), mutation: [
+        moveEm(PbMoveEntityReason.EQUIP, { fromWhere: PbEntityArea.PILE, toWhere: PbEntityArea.CHARACTER, entityId: 14 }),
+        moveEm(PbMoveEntityReason.CREATE_SUPPORT, { fromWhere: PbEntityArea.PILE, toWhere: PbEntityArea.SUPPORT, entityId: 15 }),
+      ], expect: DRIVE.playCard },
+    ],
+  },
+  {
+    name: "opp.cardPlayedThisGame：己方从手牌打出装备 / 支援（fromWho=0）不计",
+    steps: [
+      { state: viewState({ handCard: [CARD] }), mutation: [
+        moveEm(PbMoveEntityReason.EQUIP, { fromWho: 0, toWho: 0, toWhere: PbEntityArea.CHARACTER, entityId: 16 }),
+        moveEm(PbMoveEntityReason.CREATE_SUPPORT, { fromWho: 0, toWho: 0, toWhere: PbEntityArea.SUPPORT, entityId: 17 }),
+      ], expect: DRIVE.playCard },
+    ],
+  },
 ]
 
 /** 执行期跑一条腿：返回逐决策点的命中优先级（null = 兜底）与真 trace */
@@ -378,4 +438,264 @@ describe("L1-10 整局计数：旧语料下界与零扰动", () => {
     }
     expect(JSON.stringify(replayPlan(plain, withKeys, data))).toBe(JSON.stringify(replayPlan(plain, legacy, data)))
   })
+})
+
+// ── ⑤ 任务 6：moveEntity 出牌计数 + 同实体去重（无双计）────────────────────
+
+/** 精确计数闸：区分 1 次 / 2 次 / ≥1 次（同实体去重的判据） */
+function exactCounterPlan(): GamePlanV1 {
+  return makePlan([
+    { priority: 1, when: [{ field: `opp.cardPlayedThisGame.${OPP_CARD}`, op: "==", value: 1 }], then: { action_case: "declareEnd" }, reason: "对手恰好公开打出 1 张" },
+    { priority: 2, when: [{ field: `opp.cardPlayedThisGame.${OPP_CARD}`, op: "==", value: 2 }], then: { action_case: "declareEnd" }, reason: "对手恰好公开打出 2 张" },
+    { priority: 3, when: [{ field: `opp.cardPlayedThisGame.${OPP_CARD}`, op: ">=", value: 1 }], then: { action_case: "declareEnd" }, reason: "对手已公开打出" },
+    { priority: DRIVE.playCard, when: [{ field: `hand.hasCard.${CARD}`, op: "==", value: true }], then: { action_case: "playCard", card_def_id: CARD }, reason: "驱动：打出手牌里的目标牌" },
+    { priority: DRIVE.tuning, when: [{ field: "hand.count", op: ">=", value: 1 }], then: { action_case: "elementalTuning" }, reason: "驱动：调和一张牌" },
+  ])
+}
+
+const EXACT_LEGS: Leg[] = [
+  {
+    // 同一张装备：move 上场计 1 次后，同实体被 remove（target-of-support / 弃置）不再 +1
+    name: "同一张装备：move 上场计 1 次后，同实体被 remove 不再计",
+    steps: [
+      { state: viewState({ handCard: [CARD] }), mutation: [moveEm(PbMoveEntityReason.EQUIP, { toWhere: PbEntityArea.CHARACTER, entityId: 31 })], expect: 1 },
+      { state: viewState({ handCard: [CARD] }), mutation: [removeEm(PbRemoveEntityReason.TARGET_OF_SUPPORT_PLAYED, { where: PbEntityArea.SUPPORT, entityId: 31 })], expect: 1 },
+      { state: viewState({ handCard: [CARD], round: 2, turn: 1 }), expect: 1 },
+    ],
+  },
+  {
+    // 同 defId 两张不同实体：两张各计 1 次；第一张的移除不再计
+    name: "同 defId 两张不同实体：第二张 move 上场计到 2 次，第一张的移除不再计",
+    steps: [
+      { state: viewState({ handCard: [CARD] }), mutation: [moveEm(PbMoveEntityReason.EQUIP, { toWhere: PbEntityArea.CHARACTER, entityId: 41 })], expect: 1 },
+      { state: viewState({ handCard: [CARD] }), mutation: [moveEm(PbMoveEntityReason.EQUIP, { toWhere: PbEntityArea.CHARACTER, entityId: 42 })], expect: 2 },
+      { state: viewState({ handCard: [CARD] }), mutation: [removeEm(PbRemoveEntityReason.TARGET_OF_SUPPORT_PLAYED, { where: PbEntityArea.CHARACTER, entityId: 41 })], expect: 2 },
+    ],
+  },
+  {
+    // 事件牌：单次 remove played 只计 1 次（不因同实体再计）
+    name: "事件牌：单次 remove played 只计 1 次",
+    steps: [
+      { state: viewState({ handCard: [CARD] }), mutation: [removeEm(PbRemoveEntityReason.EVENT_CARD_PLAYED, { where: PbEntityArea.HAND, entityId: 51 })], expect: 1 },
+      { state: viewState({ handCard: [CARD], round: 2, turn: 0 }), expect: 1 },
+    ],
+  },
+  {
+    // 装备替换：旧装备 overflow 移除（不计）+ 新装备 move 上场（计 1）⇒ 恰好 1 次
+    name: "装备替换：旧装备 overflow 移除 + 新装备 move 上场 ⇒ 恰好 1 次",
+    steps: [
+      { state: viewState({ handCard: [CARD] }), mutation: [
+        removeEm(PbRemoveEntityReason.OVERFLOW, { defId: OPP_CARD, where: PbEntityArea.CHARACTER, entityId: 61 }),
+        moveEm(PbMoveEntityReason.EQUIP, { toWhere: PbEntityArea.CHARACTER, entityId: 62 }),
+      ], expect: 1 },
+    ],
+  },
+  {
+    // 同定义支援顶替：新牌从手牌被 remove（support-overridden，计 1）且旧实体保留（先前已计过）
+    name: "同定义支援顶替：remove support-overridden（手牌新牌）与先前 move 累计 2 次",
+    steps: [
+      { state: viewState({ handCard: [CARD] }), mutation: [moveEm(PbMoveEntityReason.CREATE_SUPPORT, { toWhere: PbEntityArea.SUPPORT, entityId: 71 })], expect: 1 },
+      { state: viewState({ handCard: [CARD] }), mutation: [removeEm(PbRemoveEntityReason.CREATE_SUPPORT_OVERRIDDEN, { where: PbEntityArea.HAND, entityId: 72 })], expect: 2 },
+    ],
+  },
+  {
+    // 旧口径保留：未计过的同 defId 可见弃置仍计 1 次
+    name: "未计过的可见弃置仍计 1 次",
+    steps: [
+      { state: viewState({ handCard: [CARD] }), mutation: [removeEm(PbRemoveEntityReason.CARD_DISPOSED, { where: PbEntityArea.HAND, entityId: 81 })], expect: 1 },
+    ],
+  },
+]
+
+describe("L1-10 × 任务 6：opp.cardPlayedThisGame 的实体去重（无双计）", () => {
+  for (const leg of EXACT_LEGS) {
+    it(`执行期：${leg.name}`, async () => {
+      const { fired } = await runLegRuntime(exactCounterPlan(), leg)
+      expect(fired).toEqual(leg.steps.map((s) => s.expect))
+    })
+  }
+  for (const leg of EXACT_LEGS) {
+    it(`执行期与静态回放一致：${leg.name}`, async () => {
+      const plan = exactCounterPlan()
+      const { trace, fired } = await runLegRuntime(plan, leg)
+      const { corpus, cleanup } = await corpusOfRuntimeTrace(trace)
+      try {
+        const result = replayPlan(plan, corpus, data)
+        const replayed = result.pointKeys.map((k) => (k === null ? null : Number(k.split(":").pop())))
+        expect(replayed).toEqual(fired)
+        expect(replayed).toEqual(leg.steps.map((s) => s.expect))
+        expect(result.fallbackRate).toBe(0)
+      } finally {
+        cleanup()
+      }
+    })
+  }
+})
+
+describe("L1-10 × 任务 6：影子分支（forkShadow）与主 IO 同口径去重", () => {
+  it("forkShadow 拷贝 oppCountedCardEntities：同一实体已计数后，影子分支不再重复计", () => {
+    const io = ioOf(exactCounterPlan())
+    io.notify({
+      state: viewState({ handCard: [CARD] }),
+      mutation: [moveEm(PbMoveEntityReason.EQUIP, { toWhere: PbEntityArea.CHARACTER, entityId: 31 })],
+    } as never)
+    type ShadowProbe = {
+      forkShadow(): PlanPlayerIO
+      oppCountedCardEntities: Set<number>
+      oppCardPlayedThisGame: Map<number, number>
+    }
+    const shadow = (io as unknown as ShadowProbe).forkShadow()
+    const probe = shadow as unknown as ShadowProbe
+    expect(probe.oppCountedCardEntities.has(31)).toBe(true)
+    expect(probe.oppCardPlayedThisGame.get(OPP_CARD)).toBe(1)
+    // 影子分支收到同一实体的后续 remove：已去重 ⇒ 不 +1（若未拷贝集合会变成 2）
+    shadow.notify({
+      state: viewState({ handCard: [CARD] }),
+      mutation: [removeEm(PbRemoveEntityReason.TARGET_OF_SUPPORT_PLAYED, { where: PbEntityArea.CHARACTER, entityId: 31 })],
+    } as never)
+    expect(probe.oppCardPlayedThisGame.get(OPP_CARD)).toBe(1)
+  })
+})
+
+// ── ⑥ 真实引擎：对手从手牌打出装备 / 支援 / 事件牌，执行期计数与回放一致 ──
+
+/** 牌表内真实 defId：0 费圣遗物 / 2 费支援 / 0 费事件 */
+const REAL_EQUIP_CARD = 312027
+const REAL_SUPPORT_CARD = 323001
+const REAL_EVENT_CARD = 332003
+
+function stubReply(method: string, value: Record<string, unknown>) {
+  return { response: { $case: method as never, value: value as never } }
+}
+
+/** 计数闸：首回合对手未出牌 ⇒ priority 2（过）；公开打出恰好 1 张后 ⇒ priority 0（== 1） */
+function realEnginePlan(targetDefId: number): GamePlanV1 {
+  return makePlan([
+    { priority: 0, when: [{ field: `opp.cardPlayedThisGame.${targetDefId}`, op: "==", value: 1 }], then: { action_case: "declareEnd" }, reason: "对手恰好公开打出 1 张" },
+    { priority: 1, when: [{ field: `opp.cardPlayedThisGame.${targetDefId}`, op: ">=", value: 1 }], then: { action_case: "declareEnd" }, reason: "对手已公开打出" },
+    { priority: 2, when: [], then: { action_case: "declareEnd" }, reason: "过" },
+  ])
+}
+
+/**
+ * 真实 @gi-tcg/core 引擎驱动一局（有界：15 回合内自然结束；最多等 30s 后 terminate）：
+ * - side 0 = PlanPlayerIO（计数闸计划），side 1 = 脚本对手（仅首回合从手牌打出一次指定牌，其余 declareEnd）；
+ * - 对手牌组 = 3 名角色 + 30 张目标牌（noShuffle ⇒ 起手必有目标牌）。
+ */
+async function runRealEngineOppCardPlay(targetDefId: number): Promise<{ plan: GamePlanV1; trace: PlanTraceFile; fired: (number | null)[] }> {
+  const opponentDeck: DeckConfig = {
+    characters: deck.characters,
+    cards: Array.from({ length: 30 }, () => targetDefId),
+    noShuffle: true,
+  }
+  const initialState = Game.createInitialState({
+    data,
+    decks: [{ ...deck, noShuffle: true } as DeckConfig, opponentDeck],
+    randomSeed: 20261204,
+  })
+  const game = new Game(initialState)
+  const plan = realEnginePlan(targetDefId)
+  const io = new PlanPlayerIO({
+    side: 0,
+    plan,
+    gameData: data,
+    trace: { planId: plan.planId, parentPlanId: null, side: 0, opponentPolicy: "baseline" },
+  })
+  let opponentPlayed = false
+  const opponentIo = {
+    notify: () => {},
+    rpc: (request: { request?: { $case?: string; value?: unknown } }) => {
+      const method = request.request?.$case
+      const value = (request.request?.value ?? {}) as Record<string, unknown>
+      if (method === "action") {
+        const actions = (value.action ?? []) as Array<{
+          validity?: number
+          action?: { $case?: string; value?: { cardDefinitionId?: number } }
+          autoSelectedDice?: number[]
+        }>
+        if (!opponentPlayed) {
+          const idx = actions.findIndex((a) =>
+            a.validity === ActionValidity.VALID
+            && a.action?.$case === "playCard"
+            && a.action.value?.cardDefinitionId === targetDefId)
+          if (idx >= 0) {
+            opponentPlayed = true
+            return Promise.resolve(stubReply("action", {
+              chosenActionIndex: idx,
+              usedDice: actions[idx]?.autoSelectedDice ?? [],
+            }))
+          }
+        }
+        const endIdx = Math.max(0, actions.findIndex((a) => a.validity === ActionValidity.VALID && a.action?.$case === "declareEnd"))
+        return Promise.resolve(stubReply("action", {
+          chosenActionIndex: endIdx,
+          usedDice: actions[endIdx]?.autoSelectedDice ?? [],
+        }))
+      }
+      if (method === "chooseActive") {
+        const candidateIds = (value.candidateIds ?? []) as number[]
+        return Promise.resolve(stubReply("chooseActive", { activeCharacterId: candidateIds[0] ?? 0 }))
+      }
+      if (method === "rerollDice") return Promise.resolve(stubReply("rerollDice", { diceToReroll: [] }))
+      if (method === "switchHands") {
+        return Promise.resolve(stubReply("switchHands", { removedHandIds: [], handCardDefinitionIds: [], handCardEntityIds: [] }))
+      }
+      if (method === "selectCard") {
+        const ids = (value.candidateDefinitionIds ?? []) as number[]
+        return Promise.resolve(stubReply("selectCard", { selectedDefinitionId: ids[0] ?? 0 }))
+      }
+      return Promise.resolve(stubReply("action", { chosenActionIndex: 0, usedDice: [] }))
+    },
+  }
+  game.players[0].io = {
+    notify: (n: unknown) => io.notify(n as never),
+    rpc: (request: never) => io.rpc(request),
+  } as never
+  game.players[1].io = opponentIo as never
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      game.start().catch(() => null),
+      new Promise((resolve) => {
+        timer = setTimeout(() => {
+          try { game.terminate() } catch { /* already ended */ }
+          resolve(null)
+        }, 30_000)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+    try { game.terminate() } catch { /* already ended */ }
+  }
+  const trace = io.getTraceFile()
+  const fired = trace.entries
+    .filter((e) => e.method === "action")
+    .map((e) => e.matchedRule?.priority ?? null)
+  return { plan, trace, fired }
+}
+
+describe("L1-10 × 任务 6：真实引擎对手出牌计数（装备 / 支援 / 事件）", () => {
+  const cases: Array<[string, number]> = [
+    ["装备（0 费圣遗物，moveEntity equip）", REAL_EQUIP_CARD],
+    ["支援（2 费支援，moveEntity createSupport）", REAL_SUPPORT_CARD],
+    ["事件（0 费事件，removeEntity played）", REAL_EVENT_CARD],
+  ]
+  for (const [name, defId] of cases) {
+    it(`${name}：首回合后恰好计 1 次，且执行期与静态回放一致`, async () => {
+      const { plan, trace, fired } = await runRealEngineOppCardPlay(defId)
+      expect(fired[0]).toBe(2)
+      expect(fired.length).toBeGreaterThan(1)
+      // 对手只打出一次 ⇒ 之后每个决策点都应命中精确「== 1」闸（priority 0）
+      expect(fired.slice(1).every((p) => p === 0)).toBe(true)
+      const { corpus, cleanup } = await corpusOfRuntimeTrace(trace)
+      try {
+        const result = replayPlan(plan, corpus, data)
+        const replayed = result.pointKeys.map((k) => (k === null ? null : Number(k.split(":").pop())))
+        expect(replayed).toEqual(fired)
+        expect(result.fallbackRate).toBe(0)
+      } finally {
+        cleanup()
+      }
+    }, 60_000)
+  }
 })

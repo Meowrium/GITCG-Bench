@@ -33,6 +33,8 @@ import {
   pickOperatorOf,
   populationOperatorSeed,
   plannedGamesOf,
+  screenV3QuickCrashFilter,
+  judgeV3SinglesRefresh,
   runV3PopulationCycle,
   stageOf,
   type V3PopArtifact,
@@ -329,12 +331,12 @@ describe("v3-population-cycle：两阶段调度", () => {
     const { ports, log } = makeHarness()
     await runV3PopulationCycle({ config, seedPools: seedPoolsFixture(1), outDir, ports, rngSeed: 5, stages: { quickGames: 16, confirmGames: 32 } })
 
-    // g0：4 个候选各一次 Q；confirm 只给入围者（≤K=3）
+    // g0：4 个候选各一次 Q；极端崩溃过滤器保留未崩盘候选进 C
     const g0Quick = log.evaluate.filter((row) => row.generation === 0 && row.stage === "quick")
     const g0Confirm = log.evaluate.filter((row) => row.generation === 0 && row.stage === "confirm")
     expect(g0Quick).toHaveLength(4)
     expect(g0Confirm.length).toBeGreaterThan(0)
-    expect(g0Confirm.length).toBeLessThanOrEqual(3)
+    expect(g0Confirm.length).toBeLessThanOrEqual(4)
     // confirm 只跑增量（16 → 32 ⇒ 增量 16 场），且带 previousQuick
     for (const row of g0Confirm) {
       expect(row.trainingGamesTotal).toBe(16)
@@ -342,15 +344,26 @@ describe("v3-population-cycle：两阶段调度", () => {
     }
   })
 
-  it("每代 confirm 数上界 K+1（老冠军无条件入围）", async () => {
+  it("Task 5 极端崩溃过滤器：仅淘汰落后 ≥25pp 或 fallback≥40% 的个体，保留结构/ME 微弱波动候选", async () => {
     const outDir = await newOutDir()
     const config = configFixture({ rounds: 2, n0: 4, npop: 2, k: 3, neRounds: 2, meRounds: 0 })
     const { ports, log } = makeHarness()
     await runV3PopulationCycle({ config, seedPools: seedPoolsFixture(2), outDir, ports, rngSeed: 7, stages: { quickGames: 16, confirmGames: 32 } })
     for (const generation of [1, 2]) {
       const confirmations = log.evaluate.filter((row) => row.generation === generation && row.stage === "confirm")
-      expect(confirmations.length).toBeLessThanOrEqual(4) // K + 1
+      expect(confirmations.length).toBeGreaterThan(0)
     }
+    const screened = screenV3QuickCrashFilter({
+      parentBaselineWinRate: 0.5,
+      candidates: [
+        { candidateId: "champ", winRate: 0.5, fallbackRate: 0, isChampion: true },
+        { candidateId: "me_dip", winRate: 0.31, fallbackRate: 0.05 }, // -19pp (< 25pp) -> KEEP
+        { candidateId: "crash_wr", winRate: 0.2, fallbackRate: 0 },     // -30pp -> CULL
+        { candidateId: "crash_fb", winRate: 0.45, fallbackRate: 0.45 }, // fb 45% -> CULL
+      ],
+    })
+    expect(screened.passedIds).toEqual(["champ", "me_dip"])
+    expect(screened.culled.map((c) => c.candidateId)).toEqual(["crash_wr", "crash_fb"])
   })
 
   it("证据目录归当代所有：绝不写 artifact.dir，也不写 r0 目录", async () => {
@@ -502,9 +515,153 @@ describe("v3-population-cycle：早期指标投影与 rated 字段", () => {
     // published 的 portfolio 来自 refreshSingles 返回，而不是 General 的 portfolio
     expect(byGeneration.get(3)!.ratedPortfolio).toContain("-singles")
     expect(log.refreshSingles.map((row) => row.generation)).toEqual([3])
+    expect(result.history.events.some((event) => event.kind === "error" && event.code === "singles-validation-skipped-legacy-port")).toBe(true)
     expect(result.generations.map((row) => row.parentPool.length)).toEqual([3, 3, 3, 3])
     expect(result.generations.every((row) => new Set(row.parentPool).size === row.parentPool.length)).toBe(true)
     expect(result.generations.every((row) => row.parentPool.includes(row.selected.behaviorId))).toBe(true)
+  })
+
+  it.each([
+    { name: "显著劣化则拒绝并保留纯 General", champion: "win" as const, published: "lose" as const, adopted: false },
+    { name: "同种子显著优于纯 General 则采纳", champion: "mixed" as const, published: "win" as const, adopted: true },
+  ])("refreshSingles 同种子 CRN 闸：$name", async ({ champion, published, adopted }) => {
+    const outDir = await newOutDir()
+    const config = configFixture({ rounds: 1, n0: 1, npop: 0, k: 3, neRounds: 1, meRounds: 0 })
+    const { ports, log } = makeHarness({
+      strengthOf: (behaviorId) => behaviorId === "published-candidate" ? published : champion,
+    })
+    ports.refreshSingles = async (input) => ({
+      portfolio: `pf-${input.general.behaviorId}-singles`,
+      behaviorId: "published-candidate",
+    })
+    const validation: Array<{ championId: string; publishedId: string; plan: readonly V3PopGameRequest[] }> = []
+    ports.evaluatePublished = async (input) => {
+      validation.push({
+        championId: input.champion.behaviorId,
+        publishedId: input.artifact.behaviorId,
+        plan: input.plan.map((request) => ({ opponentId: request.opponentId, seeds: [...request.seeds] })),
+      })
+      return ports.evaluate({
+        generation: input.generation,
+        artifact: input.artifact,
+        pool: input.pool,
+        stage: "quick",
+        plan: input.plan,
+        trainingGamesTotal: input.trainingGamesTotal,
+        outDir: input.outDir,
+      })
+    }
+    const result = await runV3PopulationCycle({
+      config,
+      seedPools: seedPoolsFixture(1),
+      outDir,
+      ports,
+      rngSeed: 41,
+      stages: { quickGames: 16, confirmGames: 32 },
+    })
+
+    expect(validation).toHaveLength(1)
+    expect(validation[0]!.publishedId).toBe("published-candidate")
+    expect(validation[0]!.plan).toEqual(gameAllocationOf({ roster: config.evolutionOpponents[0]!.opponents, rawSeeds: seedPoolsFixture(1).pools.find((pool) => pool.id === "E1")!.rawSeeds, totalGames: 32 }))
+    const checkpoint = result.checkpoints.find((row) => row.generation === 1)!
+    const rejection = result.history.events.find((event) => event.kind === "error" && event.code === "singles-rejected-keep-general")
+    if (adopted) {
+      expect(checkpoint.ratedPhase).toBe("published")
+      expect(checkpoint.ratedPortfolio).toBe("pf-auth-0-singles")
+      expect(result.published?.behaviorId).toBe("published-candidate")
+      expect(rejection).toBeUndefined()
+    } else {
+      expect(checkpoint.ratedPhase).toBe("general")
+      expect(checkpoint.ratedPortfolio).toBe("pf-auth-0")
+      expect(result.published).toMatchObject({ portfolio: "pf-auth-0", behaviorId: "auth-0" })
+      expect(rejection).toMatchObject({ kind: "error", stage: "refresh-singles", candidateId: "published-candidate" })
+      const persisted = await readFile(join(outDir, "history", `event-${String(rejection!.seq).padStart(5, "0")}.json`), "utf8")
+      expect(JSON.parse(persisted)).toMatchObject({ code: "singles-rejected-keep-general" })
+    }
+  })
+
+  it("自描述生产刷新产物未显式给 evaluatePublished 时，缺省复用 evaluate 跑同批 C 种子", async () => {
+    const outDir = await newOutDir()
+    const config = configFixture({ rounds: 1, n0: 1, npop: 0, k: 3, neRounds: 1, meRounds: 0 })
+    const { ports, log } = makeHarness({ strengthOf: () => "draw" })
+    ports.refreshSingles = async (input) => ({
+      portfolio: `pf-${input.general.behaviorId}-singles`,
+      behaviorId: "published-default",
+      path: `pf-${input.general.behaviorId}-singles`,
+      hash: "published-default",
+    })
+    const result = await runV3PopulationCycle({
+      config, seedPools: seedPoolsFixture(1), outDir, ports, rngSeed: 43,
+      stages: { quickGames: 16, confirmGames: 32 },
+    })
+    const validation = log.evaluate.filter((row) => row.outDir.includes(join("singles-validation", "published")))
+    expect(validation).toHaveLength(1)
+    expect(validation[0]).toMatchObject({ behaviorId: "published-default", trainingGamesTotal: 32 })
+    expect(result.checkpoints.at(-1)).toMatchObject({ ratedPhase: "published", ratedPortfolio: "pf-auth-0-singles" })
+    expect(result.history.events.some((event) => event.kind === "error" && event.code === "singles-validation-skipped-legacy-port")).toBe(false)
+  })
+
+  it("refreshSingles 非退化闸：回退率恶化即使终局不差也拒绝", () => {
+    const games = (behaviorId: string): V3PopGame[] => [1, 2, 3, 4].flatMap((seed) => [0, 1].map((planSide) => ({
+      opponentId: "tr_a", seed, planSide: planSide as 0 | 1, winner: planSide as 0 | 1, rounds: 6,
+    })))
+    const resultOf = (behaviorId: string, fallbackRate: number): V3PopResult => ({
+      behaviorId, stage: "confirm", opponentIds: ["tr_a"], games: games(behaviorId), trainingDirs: [], metrics: { fallbackRate },
+    })
+    const gate = judgeV3SinglesRefresh({
+      opponents: [opponent("tr_a")],
+      champion: resultOf("general", 0.01),
+      published: resultOf("published", 0.02),
+    })
+    expect(gate).toMatchObject({ adopt: false, guard: "fallback-regressed" })
+  })
+
+  const directionalResultOf = (behaviorId: string, losingSeeds: ReadonlySet<number>): V3PopResult => ({
+    behaviorId,
+    stage: "confirm",
+    opponentIds: ["tr_a"],
+    games: Array.from({ length: 16 }, (_, index) => index + 1).flatMap((seed) => [0, 1].map((planSide) => ({
+      opponentId: "tr_a",
+      seed,
+      planSide: planSide as 0 | 1,
+      winner: (losingSeeds.has(seed) ? 1 - planSide : planSide) as 0 | 1,
+      rounds: 6,
+    }))),
+    trainingDirs: [],
+    metrics: {},
+  })
+
+  it("refreshSingles 非退化闸：负均值但 CI 跨 0 仍以 mean-regressed 拒绝", () => {
+    const gate = judgeV3SinglesRefresh({
+      opponents: [opponent("tr_a")],
+      champion: directionalResultOf("general", new Set([1, 2, 3, 4, 5, 6])),
+      // C=32：正/负分歧并存且净差 -3 局（-9.375pp），形成 CI 跨 0 的负向 inconclusive。
+      published: directionalResultOf("published", new Set([3, 4, 5, 6, 7, 8, 9, 10, 11])),
+    })
+    expect(gate.gates[0]?.guard).toBe("inconclusive")
+    expect(gate.gates[0]?.pools[0]?.reading?.meanDiff).toBeLessThan(0)
+    expect(gate.gates[0]?.pools[0]?.regressed).toBe(true)
+    expect(gate).toMatchObject({ adopt: false, guard: "mean-regressed" })
+  })
+
+  it("refreshSingles 非退化闸：正向 inconclusive 与零差分继续采纳", () => {
+    const positive = judgeV3SinglesRefresh({
+      opponents: [opponent("tr_a")],
+      champion: directionalResultOf("general", new Set([3, 4, 5, 6, 7, 8, 9, 10, 11])),
+      published: directionalResultOf("published", new Set([1, 2, 3, 4, 5, 6])),
+    })
+    expect(positive.gates[0]?.guard).toBe("inconclusive")
+    expect(positive.gates[0]?.pools[0]?.reading?.meanDiff).toBeGreaterThan(0)
+    expect(positive).toMatchObject({ adopt: true, guard: null })
+
+    const zero = judgeV3SinglesRefresh({
+      opponents: [opponent("tr_a")],
+      champion: directionalResultOf("general", new Set()),
+      published: directionalResultOf("published", new Set()),
+    })
+    expect(zero.gates[0]?.guard).toBe("zero-information")
+    expect(zero.gates[0]?.pools[0]?.reading?.meanDiff).toBe(0)
+    expect(zero).toMatchObject({ adopt: true, guard: null })
   })
 
   it("共享历史记录确切训练 F（原始值、不按 lower 转负；无样本只留 NA 支撑键）", async () => {

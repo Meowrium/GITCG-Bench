@@ -87,7 +87,7 @@ import {
   type SeedPoolRole,
   type SeedPoolsV1,
 } from "../seed-pools.js"
-import { V4_PLAN_FEATURES, parseV4RunConfig, v4RunConfigCanonicalOf, type V4RunConfigV1 } from "./v4-behavior-id.js"
+import { ROUTE_A_PLAN_FEATURES, parseV4RunConfig, v4RunConfigCanonicalOf, type V4RunConfigV1 } from "./v4-behavior-id.js"
 import {
   V3_AUTHOR_TURNS_DEFAULT,
   V3_AUTHOR_TURNS_MIN,
@@ -151,7 +151,14 @@ export {
 
 /** 四个对照臂（2 个正交轴：line = 单线/小种群；tool = 无工具心算/确定性沙盒） */
 export const V3_ARMS = ["v3-mental", "v3-tool", "v3-me-mental", "v3-me-tool"] as const
-export type V3Arm = (typeof V3_ARMS)[number] | "v4-me-mental"
+export const V3_EXTRA_ARMS = [
+  "v4-me-mental",
+  "v3-tool-prob",
+  "v3-me-tool-prob",
+  "v3-tool-matched",
+  "v3-me-tool-matched",
+] as const
+export type V3Arm = (typeof V3_ARMS)[number] | (typeof V3_EXTRA_ARMS)[number]
 
 /** 演化线：`single` = V3 单线血统；`me` = V3-Me 小种群交替（NE ⇄ ME） */
 export const V3_ARM_LINES = ["single", "me"] as const
@@ -172,8 +179,18 @@ export interface V3ArmParts {
 /** 臂 → 两个正交轴（唯一分解点；CLI/报告不得各写一份映射） */
 export function v3ArmPartsOf(arm: V3Arm): V3ArmParts {
   const population = arm.startsWith("v3-me-") || arm === "v4-me-mental"
-  const tool: V3ArmTool = arm.endsWith("-tool") ? "tool" : "mental"
+  const tool: V3ArmTool = arm.includes("-tool") ? "tool" : "mental"
   return { arm, line: population ? "me" : "single", tool, population }
+}
+
+/** 该对照臂是否启用确定性精确概率计算工具（拆池 probCalls<=2） */
+export function v3ArmUsesProbTool(arm: V3Arm): boolean {
+  return arm === "v3-tool-prob" || arm === "v3-me-tool-prob"
+}
+
+/** 该对照臂的 rule-sandbox 最大 COR 配额（matched 控制臂为 4，其余为 2） */
+export function v3ArmRuleCorMax(arm: V3Arm): number {
+  return arm === "v3-tool-matched" || arm === "v3-me-tool-matched" ? 4 : 2
 }
 
 /** 标识符形态（进目录名与产物键，故收得比自由文本紧） */
@@ -416,6 +433,10 @@ export interface V3ConfigV1 {
   strategyConfig?: V3StrategyConfigV1
   /** trace 签名模式（可选，缺省 `"full"`；`"lean"` = 16-hex 短哈希指针，消费侧从 state log 回填） */
   traceSignatures?: V3TraceSignatures
+  /** Opt-in read-only E_r telemetry Pull pool; tool arms only. */
+  telemetryTool?: boolean
+  /** Opt-in filtered E_r summary in the first reflection context. */
+  telemetryPush?: boolean
   /** 等预算/等口径对照分组名（同组各臂必须共用 pools/refs/metrics/models/caps） */
   comparisonGroup?: string
   /** 自由备注（不进任何判据） */
@@ -824,11 +845,14 @@ const TOP_LEVEL_KEYS = [
   "runConfig",
   "strategyConfig",
   "traceSignatures",
+  "telemetryTool",
+  "telemetryPush",
 ] as const
 
 /** Route A admits one experimental configuration, never solver-on or a subset of features. */
 export function routeAExperimentEnabled(config?: V4RunConfigV1 | null): boolean {
-  return !!config && !config.turnSolver.enabled && !config.impliedBy?.length && config.planFeatures.length === V4_PLAN_FEATURES.length && V4_PLAN_FEATURES.every(f => config.planFeatures.includes(f))
+  return !!config && !config.turnSolver.enabled && !config.impliedBy?.length && config.executionPolicy === undefined
+    && config.planFeatures.length === ROUTE_A_PLAN_FEATURES.length && ROUTE_A_PLAN_FEATURES.every(f => config.planFeatures.includes(f))
 }
 
 /** 只查形状/枚举/唯一性；轮换、decode、版本等语义由 validateV3Config 检验。 */
@@ -845,8 +869,8 @@ export function parseV3Config(raw: unknown): { config: V3ConfigV1 | null; errors
   if (!isNonEmptyString(raw.runId) || !V3_ID_RE.test(raw.runId)) {
     errors.push(`runId 非法：${JSON.stringify(raw.runId)}（需匹配 ${V3_ID_RE.source}）`)
   }
-  if (raw.arm !== "v4-me-mental" && !(V3_ARMS as readonly string[]).includes(String(raw.arm))) {
-    errors.push(`arm 必须是 ${V3_ARMS.join(" / ")} 之一（实为 ${JSON.stringify(raw.arm)}）`)
+  if (!(V3_EXTRA_ARMS as readonly string[]).includes(String(raw.arm)) && !(V3_ARMS as readonly string[]).includes(String(raw.arm))) {
+    errors.push(`arm 必须是 ${[...V3_ARMS, ...V3_EXTRA_ARMS].join(" / ")} 之一（实为 ${JSON.stringify(raw.arm)}）`)
   }
   if (!isNonEmptyString(raw.gameVersion)) {
     errors.push("gameVersion 必填（core VERSIONS 白名单，语义校验在 validateV3Config）")
@@ -884,6 +908,8 @@ export function parseV3Config(raw: unknown): { config: V3ConfigV1 | null; errors
       `traceSignatures 必须是 ${V3_TRACE_SIGNATURES.join(" / ")} 之一（实为 ${JSON.stringify(raw.traceSignatures)}）`,
     )
   }
+  if (raw.telemetryTool !== undefined && typeof raw.telemetryTool !== "boolean") errors.push("telemetryTool 必须是布尔值")
+  if (raw.telemetryPush !== undefined && typeof raw.telemetryPush !== "boolean") errors.push("telemetryPush 必须是布尔值")
 
   // 公共参照矩阵
   const publicOpponents: V3OpponentV1[] = []
@@ -996,6 +1022,8 @@ export function parseV3Config(raw: unknown): { config: V3ConfigV1 | null; errors
   if (runConfig !== null) config.runConfig = runConfig
   if (strategyConfig !== null) config.strategyConfig = strategyConfig
   if (raw.traceSignatures !== undefined) config.traceSignatures = raw.traceSignatures as V3TraceSignatures
+  if (raw.telemetryTool !== undefined) config.telemetryTool = raw.telemetryTool as boolean
+  if (raw.telemetryPush !== undefined) config.telemetryPush = raw.telemetryPush as boolean
   return { config, errors: [] }
 }
 
@@ -1314,6 +1342,8 @@ export const V3_PER_ROUND_EVALUATIONS = 3
  * - **g≥1**：父代按 `≤K+1` 计（`K` 个入选父代 + 老冠军不在池里时单列一次），全部跑
  *   `Q`；子代按代际阶段只跑 `Q`（NE 代 `Npop` 个、ME 代 `≤V3_ME_MAX_CHILDREN` 个）；
  *   入围 `≤K+1` 个（含老冠军）各补 `C−Q` 与公参；
+ * - **Singles 发布闸**：每个周期末/末代对刷新组合包跑一次完整 C 计划，与 champion 的
+ *   当代 C 读数按同 seed / 同座配对；
  * - **V**：每代（含 g0）对**全 roster**（训练 + 公共参照）评一次 `per` 场/对手。
  *
  * 为什么这是"保守上界"而不是近似：所有 `≤` 都取上界（父代/入围取 `K+1`、ME 子代取 2），
@@ -1332,9 +1362,11 @@ export interface V3PopulationCostSchedule {
   coldStartGames: number
   /** g≥1：`Σ[(K+1) × Q + 子代 × Q + (K+1) × (C−Q) + (K+1) × 公参]` */
   evolutionGames: number
+  /** Singles 发布闸：周期末/末代次数 × C（与当代 champion C 读数配对） */
+  singlesValidationGames: number
   /** V 评级：`(rounds+1) × per × 全 roster` */
   ratingGames: number
-  /** 上界总计 = coldStart + evolution + rating */
+  /** 上界总计 = coldStart + evolution + singlesValidation + rating */
   total: number
 }
 
@@ -1393,8 +1425,10 @@ export function v3PopulationCostScheduleOf(config: V3ConfigV1): V3PopulationCost
     + finalists * (confirmGames - quickGames)
     + finalists * publicCount * per
   let evolutionGames = 0
+  let singlesValidationGames = 0
   let neGenerations = 0
   let meGenerations = 0
+  const period = Math.max(1, population.neRounds) + Math.max(0, population.meRounds)
   for (let generation = 1; generation <= config.rounds; generation++) {
     const stage = v3PopulationStageOf(population, generation)
     const children = stage === "ne" ? population.npop : V3_ME_MAX_CHILDREN
@@ -1406,6 +1440,7 @@ export function v3PopulationCostScheduleOf(config: V3ConfigV1): V3PopulationCost
       + children * quickGames
       + (k + 1) * (confirmGames - quickGames)
       + (k + 1) * publicCount * per
+    if (generation === config.rounds || generation % period === 0) singlesValidationGames += confirmGames
   }
   const ratingGames = (config.rounds + 1) * per * (trainingCount + publicCount)
   return {
@@ -1419,8 +1454,9 @@ export function v3PopulationCostScheduleOf(config: V3ConfigV1): V3PopulationCost
     meGenerations,
     coldStartGames,
     evolutionGames,
+    singlesValidationGames,
     ratingGames,
-    total: coldStartGames + evolutionGames + ratingGames,
+    total: coldStartGames + evolutionGames + singlesValidationGames + ratingGames,
   }
 }
 
@@ -1765,6 +1801,9 @@ export function validateV3Config(config: V3ConfigV1, opts: V3ValidateOptions): V
       `traceSignatures 必须是 ${V3_TRACE_SIGNATURES.join(" / ")} 之一（实为 ${JSON.stringify(config.traceSignatures)}）`,
     )
   }
+  if (config.telemetryTool === true && v3ArmPartsOf(config.arm).tool !== "tool") {
+    errors.push("telemetryTool 只能在 *-tool 臂开启：Mental 臂没有 sandbox 分池（telemetryPush 可独立用于诊断消融）")
+  }
 
   // ⑫ 生效输出上限与 token 预算：显式压低 maxTokens 不阻断，但必须把截断风险写进
   // warnings；`caps.tokens` 连**一次**请求的输出上限都盖不住时则是硬错误（台账会在第一次
@@ -2071,6 +2110,8 @@ export function v3ConfigCanonicalOf(config: V3ConfigV1): Record<string, unknown>
     ...(config.runConfig !== undefined ? { runConfig: v4RunConfigCanonicalOf(config.runConfig) } : {}),
     ...(config.strategyConfig !== undefined ? { strategyConfig: canonicalStrategyConfig(config.strategyConfig) } : {}),
     ...(config.traceSignatures !== undefined ? { traceSignatures: config.traceSignatures } : {}),
+    ...(config.telemetryTool !== undefined ? { telemetryTool: config.telemetryTool } : {}),
+    ...(config.telemetryPush !== undefined ? { telemetryPush: config.telemetryPush } : {}),
   }
 }
 

@@ -111,7 +111,6 @@ import {
   type V3Arm,
   type V3ConfigV1,
 } from "./v3-config.js"
-import { v3BehaviorId } from "./v3-cycle.js"
 import {
   behaviorIdOf,
   deriveV4RunConfigFromLayers,
@@ -557,6 +556,8 @@ export interface V3TrainingSummaryFacts {
   readonly published: { readonly portfolio: string; readonly behaviorId: string } | null
   /** Me 臂：逐代记录（`generations`）的代号；单线臂为空 */
   readonly generations: readonly number[]
+  /** 经同种子发布闸拒绝、明确保留纯 General 的代次（来自共享历史审计事件） */
+  readonly singlesRejectedGenerations: readonly number[]
 }
 
 /** 一臂 run 目录的完整性事实 + 判据 */
@@ -964,7 +965,8 @@ export async function loadV3ArmRunIntegrity(input: V3ArmRunIntegrityInput): Prom
       const expected = isPeriodEnd(row.round) ? "published" : "general"
       if (row.ratedPhase === undefined) {
         errors.push(at(`g${row.round}: checkpoint 缺 ratedPhase（Me 臂必须标明评级的是起草版还是发布版）`))
-      } else if (row.ratedPhase !== expected) {
+      } else if (row.ratedPhase !== expected
+        && !(expected === "published" && row.ratedPhase === "general" && trainingSummary?.singlesRejectedGenerations.includes(row.round))) {
         errors.push(
           at(`g${row.round}: ratedPhase=${row.ratedPhase} 与周期判据不符（该代应为 ${expected}；`
             + `period=${period}，rounds=${rounds}）`),
@@ -1541,6 +1543,20 @@ function normalizeTrainingSummary(input: {
     return { portfolio, behaviorId }
   }
   const generations: number[] = []
+  const singlesRejectedGenerations = new Set<number>()
+  const history = body.history
+  if (typeof history === "object" && history !== null && !Array.isArray(history)) {
+    const events = (history as Record<string, unknown>).events
+    if (Array.isArray(events)) {
+      for (const item of events) {
+        const event = item as Record<string, unknown> | null
+        if (event?.kind === "error" && event.code === "singles-rejected-keep-general"
+          && typeof event.generation === "number" && Number.isSafeInteger(event.generation)) {
+          singlesRejectedGenerations.add(event.generation)
+        }
+      }
+    }
+  }
   if (Array.isArray(body.generations)) {
     for (const [index, item] of body.generations.entries()) {
       const entry = item as Record<string, unknown> | null
@@ -1561,6 +1577,7 @@ function normalizeTrainingSummary(input: {
     selected: readPair(body.selected, "training-summary.selected"),
     published: readPair(body.published, "training-summary.published"),
     generations,
+    singlesRejectedGenerations: [...singlesRejectedGenerations].sort((a, b) => a - b),
   }
 }
 

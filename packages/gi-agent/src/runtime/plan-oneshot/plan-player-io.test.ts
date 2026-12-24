@@ -2276,7 +2276,7 @@ const actWith = async (io: PlanPlayerIO, mutation?: unknown[], state?: unknown):
 }
 
 describe("P2-7 infoFlow（mutation 流折叠归因，合成 rpc）", () => {
-  it("捕获白名单：move 五 reason + remove(有 reason) + create + modifyEntityVar；其余 $case 与无 reason remove 忽略", async () => {
+  it("捕获白名单：move 七 reason（5 流转 + equip / createSupport）+ remove(有 reason) + create + modifyEntityVar；其余 $case 与无 reason remove 忽略", async () => {
     const io = infoIo()
     await actWith(io, [
       drawEm(311502),
@@ -2284,7 +2284,8 @@ describe("P2-7 infoFlow（mutation 流折叠归因，合成 rpc）", () => {
       moveEm(PbMoveEntityReason.SWAP, { fromWho: 1, fromWhere: PbEntityArea.HAND, toWho: 0, toWhere: PbEntityArea.HAND, entity: { id: 3, definitionId: 0 } }),
       moveEm(PbMoveEntityReason.UNDRAW, { fromWhere: PbEntityArea.HAND, toWhere: PbEntityArea.PILE }),
       moveEm(PbMoveEntityReason.SWITCH, { fromWhere: PbEntityArea.HAND, toWhere: PbEntityArea.PILE }),
-      // 非白名单 reason：装备 / 造支援流转由 create-remove 一侧覆盖 ⇒ 忽略
+      // 装备 / 支援 / 天赋牌从手牌公开上场：equip / createSupport 入白名单（任务 6：
+      // infoFlow 携带这两类 move 是 L1-10 回放侧计数与执行期同口径的取数来源）
       moveEm(PbMoveEntityReason.EQUIP, { fromWhere: PbEntityArea.HAND, toWhere: PbEntityArea.CHARACTER }),
       moveEm(PbMoveEntityReason.CREATE_SUPPORT),
       moveEm(PbMoveEntityReason.UNSPECIFIED),
@@ -2312,6 +2313,8 @@ describe("P2-7 infoFlow（mutation 流折叠归因，合成 rpc）", () => {
       { kind: "move", who: 1, defId: 0, area: "hand", reason: "swap", toArea: "hand", toWho: 0 },
       { kind: "move", who: 0, defId: 311502, area: "hand", reason: "undraw", toArea: "pile", toWho: 0 },
       { kind: "move", who: 0, defId: 311502, area: "hand", reason: "switch", toArea: "pile", toWho: 0 },
+      { kind: "move", who: 0, defId: 311502, area: "hand", reason: "equip", toArea: "character", toWho: 0 },
+      { kind: "move", who: 0, defId: 311502, area: "pile", reason: "createSupport", toArea: "hand", toWho: 0 },
       { kind: "remove", who: 0, defId: 321018, area: "support", reason: "disposed" },
       { kind: "remove", who: 0, defId: 311502, area: "hand", reason: "played" },
       { kind: "create", who: 0, defId: 322001, area: "summon" },
@@ -3056,5 +3059,352 @@ describe("WP1 evolutionV3：跨层防截胡 + 分层意图键（显式 opt-in）
     // general 的意图（useSkill）与 floor 均不得被执行，只命中 independent Single 的 declareEnd (index 2)
     expect(await actOnce(io, ["useSkill", "elementalTuning", "declareEnd"])).toBe(2)
     expect(io.getTraceFile().summary.perRuleHits).toEqual({ "single:indep:global:500": 1 })
+  })
+})
+
+describe("Tier 0 reflexRules 执行", () => {
+  const reflexPlan = (reflexRules?: DecisionRuleV1[]): GamePlanV1 => ({
+    ...makePlan({
+      rules: [{ priority: 90, when: [], then: { action_case: "declareEnd" }, reason: "floor" }],
+      opening: { chooseActive: [], mulligan: [], reroll: [] },
+    }),
+    version: "GamePlanV2",
+    ...(reflexRules !== undefined ? { reflexRules } : {}),
+    intents: [{
+      id: "survive_lethal",
+      entry_priority: 100,
+      entry_when: [],
+      rules: [{ priority: 10, when: [], then: { action_case: "declareEnd" }, reason: "intent local" }],
+    }],
+  } as unknown as GamePlanV1)
+
+  const ioOf = (plan: GamePlanV1): PlanPlayerIO => new PlanPlayerIO({
+    side: 0,
+    plan,
+    layered: true,
+    evolutionV3: true,
+    gameData: data,
+    trace: { planId: plan.planId, parentPlanId: null, side: 0, opponentPolicy: "baseline" },
+  })
+
+  it("survive_lethal 活跃时击倒规则抢占局部规则，保留意图计数并写入同源归因", async () => {
+    const io = ioOf(reflexPlan([{ priority: 1, when: [], then: { action_case: "useSkill", kills: true }, reason: "Tier 0 kill" }]))
+    io.notify({ state: fakeActionState() } as never)
+    const kill = {
+      ...candidateOf("useSkill"),
+      preview: [{ mutation: { $case: "damage", value: { targetId: 21, value: 10, causeDefeated: true } } }],
+    } as unknown as RpcAction
+    const response = await io.rpc(createRpcRequest("action", { action: [kill, candidateOf("declareEnd")] }))
+    expect(response.response?.$case === "action" && response.response.value.chosenActionIndex).toBe(0)
+    const first = io.getTraceFile().entries[0]
+    expect(first.matchedRule).toMatchObject({ scope: "reflex", priority: 1, layer: "general" })
+    expect(first.intent).toMatchObject({ id: "survive_lethal", actions: 0 })
+    expect(io.getTraceFile().summary.perRuleHits).toEqual({ "general:reflex:1": 1 })
+
+    expect(await actOnce(io, ["declareEnd"])).toBe(0)
+    const second = io.getTraceFile().entries[1]
+    expect(second.matchedRule).toMatchObject({ scope: "global", priority: 10, layer: "general", intentId: "survive_lethal" })
+    expect(second.intent).toMatchObject({ id: "survive_lethal", actions: 1 })
+    expect(second.thenMiss).toEqual(["general:reflex:1"])
+  })
+
+  it("省略与空 reflexRules 的执行 trace 逐字节相同", async () => {
+    const omitted = ioOf(reflexPlan())
+    const empty = ioOf(reflexPlan([]))
+    expect(await actOnce(omitted, ["declareEnd"])).toBe(0)
+    expect(await actOnce(empty, ["declareEnd"])).toBe(0)
+    expect(JSON.stringify(empty.getTraceFile())).toBe(JSON.stringify(omitted.getTraceFile()))
+  })
+})
+
+// ── 方向五：cand.exists.* 经 PlanPlayerIO 注入 publicCandidates（handPolicy 之前）──
+describe("cand.exists.* 运行时：候选取自引擎 VALID 面且不受 handPolicy 循环污染", () => {
+  const candPlan = (entryWhen: unknown): GamePlanV1 => ({
+    ...generalComboPlan(),
+    version: "GamePlanV2",
+    intents: [{
+      id: "cand_entry",
+      entry_priority: 100,
+      entry_when: entryWhen,
+      rules: [{ priority: 10, when: [], then: { action_case: "declareEnd" }, reason: "intent local" }],
+    }],
+    rules: [{ priority: 50, then: { action_case: "declareEnd" }, reason: "global fallback rule" }],
+  } as unknown as GamePlanV1)
+
+  const ioOf = (plan: GamePlanV1) => new PlanPlayerIO({
+    side: 0, plan, layered: true, evolutionV3: true, gameData: data,
+    trace: { planId: plan.planId, parentPlanId: null, side: 0, opponentPolicy: "baseline" },
+  })
+
+  it("entry_when 命中 cand.exists.card.<id>：进入意图（候选面含该 playCard）", async () => {
+    const plan = candPlan([{ field: `cand.exists.card.${seqCard}`, op: "==", value: true }])
+    const io = ioOf(plan)
+    io.notify({ state: { ...fakeActionState(), roundNumber: 3 } } as never)
+    const resp = await io.rpc(createRpcRequest("action", { action: [seqCandidate("playCard"), seqCandidate("declareEnd")] }))
+    expect(resp.response?.$case === "action" && resp.response.value.chosenActionIndex).toBe(1)
+    expect(io.getTraceFile().entries[0].intent?.id).toBe("cand_entry")
+  })
+
+  it("handPolicy 的 latePlayMaxRound 把 playCard 过滤掉后，entry_when 仍按引擎候选求值为真（不被自身过滤反噬）", async () => {
+    const plan = {
+      ...candPlan([{ field: `cand.exists.card.${seqCard}`, op: "==", value: true }]),
+      handPolicy: { latePlayMaxRound: [{ cardDefId: seqCard, round: 0 }] },
+    } as unknown as GamePlanV1
+    const io = ioOf(plan)
+    io.notify({ state: { ...fakeActionState(), roundNumber: 3 } } as never)
+    const resp = await io.rpc(createRpcRequest("action", { action: [seqCandidate("playCard"), seqCandidate("declareEnd")] }))
+    expect(resp.response?.$case === "action" && resp.response.value.chosenActionIndex).toBe(1)
+    const entry = io.getTraceFile().entries[0]
+    // 意图入口已消费引擎候选面（handPolicy 尚未过滤），进入后其局部规则仍执行
+    expect(entry.intent?.id).toBe("cand_entry")
+  })
+
+  it("引擎候选里没有该技能 ⇒ entry_when 为假，意图不进入", async () => {
+    const plan = candPlan([{ field: "cand.exists.skill.9999999", op: "==", value: true }])
+    const io = ioOf(plan)
+    io.notify({ state: { ...fakeActionState(), roundNumber: 3 } } as never)
+    const resp = await io.rpc(createRpcRequest("action", { action: [seqCandidate("useSkill"), seqCandidate("declareEnd")] }))
+    expect(resp.response?.$case === "action" && resp.response.value.chosenActionIndex).toBe(1)
+    expect(io.getTraceFile().entries[0].intent?.id ?? null).not.toBe("cand_entry")
+  })
+
+  it("未引用 cand.exists.* 的旧计划：trace 不含候选相关新键（逐字节不变基线）", async () => {
+    const io = ioOf(candPlan([{ field: "round", op: ">=", value: 1 }]))
+    io.notify({ state: { ...fakeActionState(), roundNumber: 3 } } as never)
+    const resp = await io.rpc(createRpcRequest("action", { action: [seqCandidate("declareEnd")] }))
+    expect(resp.response?.$case === "action" && resp.response.value.chosenActionIndex).toBe(0)
+    const text = JSON.stringify(io.getTraceFile())
+    expect(text).not.toContain("publicCandidates")
+    expect(text).not.toContain("cand.exists")
+  })
+})
+
+describe("cand.exists.* opt-in trace 读数（candPredicateReads）", () => {
+  const ioOf = (plan: GamePlanV1) => new PlanPlayerIO({
+    side: 0, plan, layered: true, evolutionV3: true, gameData: data,
+    trace: { planId: plan.planId, parentPlanId: null, side: 0, opponentPolicy: "baseline" },
+  })
+  const planWith = (when: unknown) => ({
+    ...generalComboPlan(),
+    version: "GamePlanV2",
+    rules: [{ priority: 10, when, then: { action_case: "declareEnd" }, reason: "cand rule" }],
+  } as unknown as GamePlanV1)
+
+  it("引用 cand.exists.* 的计划落 candPredicateReads（evaluated/truthy/notEvaluable 与 byField）", async () => {
+    const plan = planWith([{ field: `cand.exists.card.${seqCard}`, op: "==", value: false }])
+    const io = ioOf(plan)
+    io.notify({ state: { ...fakeActionState(), roundNumber: 3 } } as never)
+    await io.rpc(createRpcRequest("action", { action: [seqCandidate("playCard"), seqCandidate("declareEnd")] }))
+    const entry = io.getTraceFile().entries[0]
+    expect(entry.candPredicateReads?.evaluated).toBe(1)
+    // 字段本身为真（该卡牌候选存在），条件 `== false` 才使其不命中
+    expect(entry.candPredicateReads?.truthy).toBe(1)
+    expect(entry.candPredicateReads?.notEvaluable).toBe(0)
+    expect(entry.candPredicateReads?.byField[`cand.exists.card.${seqCard}`]).toEqual({ evaluated: 1, truthy: 1, notEvaluable: 0 })
+  })
+
+  it("未引用 cand.exists.* 的旧计划不落 candPredicateReads（trace 形状不变）", async () => {
+    const plan = planWith([{ field: "round", op: ">=", value: 1 }])
+    const io = ioOf(plan)
+    io.notify({ state: { ...fakeActionState(), roundNumber: 3 } } as never)
+    await io.rpc(createRpcRequest("action", { action: [seqCandidate("declareEnd")] }))
+    expect(io.getTraceFile().entries[0].candPredicateReads).toBeUndefined()
+  })
+})
+
+// ── 方向一（thenFallbacks）：规则内动作备选链执行语义与归因 ─────────────────────
+describe("thenFallbacks：规则内动作备选链执行语义与归因", () => {
+  const ioOf = (plan: GamePlanV1) => new PlanPlayerIO({
+    side: 0,
+    plan,
+    gameData: data,
+    trace: { planId: plan.planId, parentPlanId: null, side: 0, opponentPolicy: "baseline" },
+  })
+  const chainPlan = (rules: DecisionRuleV1[], budget?: GamePlanV1["budget"]): GamePlanV1 => makePlan({
+    planId: "thenchain0001",
+    opening: { chooseActive: [], mulligan: [], reroll: [] },
+    phases: [],
+    rules,
+    fallback: { policy: "conservative" },
+    ...(budget !== undefined ? { budget } : {}),
+  })
+  const skillCandidate = (validity = ActionValidity.VALID, dice = 0): RpcAction => ({
+    ...candidateOf("useSkill"),
+    autoSelectedDice: Array.from({ length: dice }, () => PbDiceType.OMNI),
+    validity,
+  })
+  const declareEndCandidate = (): RpcAction => candidateOf("declareEnd")
+
+  it("首选命中：optionIndex=0，optionFailures 为空，规则自身 sets 生效", async () => {
+    const plan = chainPlan([{
+      priority: 1,
+      when: [],
+      then: { action_case: "useSkill" },
+      sets: ["preferred"],
+      thenFallbacks: [{ then: { action_case: "declareEnd" }, sets: ["fallback"] }],
+      reason: "首选命中",
+    }])
+    const io = ioOf(plan)
+    io.notify({ state: fakeActionState() } as never)
+    const resp = await io.rpc(createRpcRequest("action", { action: [skillCandidate(), declareEndCandidate()] }))
+    expect(resp.response?.$case === "action" && resp.response.value.chosenActionIndex).toBe(0)
+    const entry = io.getTraceFile().entries.find((e) => e.method === "action")!
+    expect(entry.thenChain).toEqual({ optionIndex: 0, totalOptions: 2, optionFailures: [] })
+    expect(entry.flagsSet).toEqual(["game:preferred"])
+  })
+
+  it("次选恢复：optionIndex=1，不写入首选 sets/setsTurn，只写次选自身 sets/setsTurn", async () => {
+    const plan = chainPlan([
+      {
+        priority: 1,
+        when: [{ field: "self.lastActionCase", op: "==", value: "none" }],
+        then: { action_case: "useSkill", skill_def_id: 999999 },
+        sets: ["parentGame"],
+        setsTurn: ["parentTurn"],
+        thenFallbacks: [{
+          then: { action_case: "declareEnd" },
+          sets: ["fallbackGame"],
+          setsTurn: ["fallbackTurn"],
+          reason: "首选技能不在候选里",
+        }],
+        reason: "首选失败后次选恢复",
+      },
+      {
+        priority: 2,
+        when: [{ field: "plan.flag.parentGame", op: "==", value: true }],
+        then: { action_case: "declareEnd" },
+        reason: "不应命中（父规则旗标未写）",
+      },
+      {
+        priority: 3,
+        when: [{ field: "plan.flag.fallbackGame", op: "==", value: true }],
+        then: { action_case: "elementalTuning" },
+        reason: "应命中（次选旗标已写）",
+      },
+    ])
+    const io = ioOf(plan)
+    io.notify({ state: fakeActionState() } as never)
+    const first = await io.rpc(createRpcRequest("action", { action: [skillCandidate(), declareEndCandidate()] }))
+    expect(first.response?.$case === "action" && first.response.value.chosenActionIndex).toBe(1)
+    const entry1 = io.getTraceFile().entries.find((e) => e.method === "action")!
+    expect(entry1.matchedRule).toMatchObject({ scope: "global", priority: 1 })
+    expect(entry1.thenChain).toEqual({
+      optionIndex: 1,
+      totalOptions: 2,
+      optionFailures: [{ optionIndex: 0, kind: "availability" }],
+    })
+    expect(entry1.flagsSet).toEqual(["game:fallbackGame", "turn:fallbackTurn"])
+    // 第二拍：父规则旗标未写 ⇒ priority 2 不命中；次选旗标已写 ⇒ priority 3 命中
+    io.notify({ state: fakeActionState() } as never)
+    const second = await io.rpc(createRpcRequest("action", { action: [declareEndCandidate(), candidateOf("elementalTuning")] }))
+    expect(second.response?.$case === "action" && second.response.value.chosenActionIndex).toBe(1)
+    expect(io.getTraceFile().entries.at(-1)!.matchedRule).toMatchObject({ scope: "global", priority: 3 })
+  })
+
+  it("预算拦截：首选被 budget 硬闸滤掉归因 budget，次选恢复", async () => {
+    const plan = chainPlan([
+      {
+        priority: 1,
+        when: [],
+        then: { action_case: "useSkill" },
+        thenFallbacks: [{ then: { action_case: "declareEnd" } }],
+        reason: "首选耗骰被预算拦住",
+      },
+    ], { perTurn: [{ when: [{ field: "round", op: ">=", value: 1 }], diceMax: 0 }] })
+    const io = ioOf(plan)
+    io.notify({ state: fakeActionState() } as never)
+    const resp = await io.rpc(createRpcRequest("action", { action: [skillCandidate(ActionValidity.VALID, 1), declareEndCandidate()] }))
+    expect(resp.response?.$case === "action" && resp.response.value.chosenActionIndex).toBe(1)
+    const entry = io.getTraceFile().entries.find((e) => e.method === "action")!
+    expect(entry.thenChain?.optionIndex).toBe(1)
+    expect(entry.thenChain?.optionFailures).toEqual([{ optionIndex: 0, kind: "budget" }])
+  })
+
+  it("普通未匹配四类归因：constraint / preview-filtered / disabled / availability", async () => {
+    const cases: Array<{
+      name: string
+      preferred: DecisionRuleV1["then"]
+      candidates: RpcAction[]
+      expected: string
+    }> = [
+      {
+        name: "constraint",
+        preferred: { action_case: "useSkill", target: "opponent.benched" },
+        candidates: [skillCandidate(), declareEndCandidate()],
+        expected: "constraint",
+      },
+      {
+        name: "preview-filtered",
+        preferred: { action_case: "useSkill", damage_min: 99 },
+        candidates: [skillCandidate(), declareEndCandidate()],
+        expected: "preview-filtered",
+      },
+      {
+        name: "disabled",
+        preferred: { action_case: "useSkill" },
+        candidates: [skillCandidate(ActionValidity.DISABLED), declareEndCandidate()],
+        expected: "disabled",
+      },
+      {
+        name: "availability",
+        preferred: { action_case: "playCard", card_def_id: deck0.cards[0] },
+        candidates: [skillCandidate(), declareEndCandidate()],
+        expected: "availability",
+      },
+    ]
+    for (const testCase of cases) {
+      const plan = chainPlan([{
+        priority: 1,
+        when: [],
+        then: testCase.preferred,
+        thenFallbacks: [{ then: { action_case: "declareEnd" } }],
+        reason: `失败归因 ${testCase.name}`,
+      }])
+      const io = ioOf(plan)
+      io.notify({ state: fakeActionState() } as never)
+      const resp = await io.rpc(createRpcRequest("action", { action: testCase.candidates }))
+      expect(resp.response?.$case === "action" && resp.response.value.chosenActionIndex, testCase.name).toBe(1)
+      const entry = io.getTraceFile().entries.find((e) => e.method === "action")!
+      expect(entry.thenChain?.optionIndex, testCase.name).toBe(1)
+      expect(entry.thenChain?.optionFailures, testCase.name).toEqual([{ optionIndex: 0, kind: testCase.expected }])
+    }
+  })
+
+  it("整链失败：按父规则键记 thenMiss，并落 thenChainMisses（逐项原因保留）", async () => {
+    const plan = chainPlan([
+      {
+        priority: 1,
+        when: [],
+        then: { action_case: "playCard", card_def_id: deck0.cards[0] },
+        thenFallbacks: [{ then: { action_case: "useSkill", skill_def_id: 999999 } }],
+        reason: "整链失败",
+      },
+      { priority: 2, when: [], then: { action_case: "declareEnd" }, reason: "后续命中" },
+    ])
+    const io = ioOf(plan)
+    io.notify({ state: fakeActionState() } as never)
+    const resp = await io.rpc(createRpcRequest("action", { action: [skillCandidate(), declareEndCandidate()] }))
+    expect(resp.response?.$case === "action" && resp.response.value.chosenActionIndex).toBe(1)
+    const entry = io.getTraceFile().entries.find((e) => e.method === "action")!
+    expect(entry.matchedRule).toMatchObject({ scope: "global", priority: 2 })
+    expect(entry.thenMiss).toContain("global:1")
+    expect(entry.thenChainMisses).toEqual([{
+      ruleKey: "global:1",
+      totalOptions: 2,
+      optionFailures: [
+        { optionIndex: 0, kind: "availability" },
+        { optionIndex: 1, kind: "availability" },
+      ],
+    }])
+  })
+
+  it("未声明 thenFallbacks 的旧计划条目不含 thenChain / thenChainMisses（形状逐字节不变）", async () => {
+    const plan = chainPlan([{ priority: 1, when: [], then: { action_case: "declareEnd" }, reason: "旧规则" }])
+    const io = ioOf(plan)
+    io.notify({ state: fakeActionState() } as never)
+    await io.rpc(createRpcRequest("action", { action: [declareEndCandidate()] }))
+    const entry = io.getTraceFile().entries.find((e) => e.method === "action")!
+    expect(entry).not.toHaveProperty("thenChain")
+    expect(entry).not.toHaveProperty("thenChainMisses")
   })
 })

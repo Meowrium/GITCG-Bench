@@ -221,11 +221,18 @@ export interface PlanIntentV2 {
   handPolicy?: HandPolicyV1
 }
 
-/** 新设计：GamePlanV2 = GamePlanV1 + intents（其余字段逐字不变；version 是唯一判别键） */
+/** 新设计：GamePlanV2 = GamePlanV1 + intents + 可选全局反射层（version 是唯一判别键） */
 export interface GamePlanV2 extends Omit<GamePlanV1, "version"> {
   version: "GamePlanV2"
   /** 意图网；省略或 [] ⇒ 与 GamePlanV1 语义等价（退化单默认意图） */
   intents?: PlanIntentV2[]
+  /**
+   * Tier 0 全局反射规则：跨模式必杀与紧急保命不变量。
+   *
+   * 在执行期与静态回放中都排在活跃脚本步、意图局部规则、phase 与全局默认规则之前。
+   * 省略或 [] 不增加任何链条目；旧计划的执行、归因键与 planId 因此保持原样。
+   */
+  reflexRules?: DecisionRuleV1[]
 }
 
 /** 任一版本的 GamePlan（校验器/装载侧接受两版；判别键 = `version`） */

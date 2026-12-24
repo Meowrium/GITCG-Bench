@@ -388,6 +388,28 @@ export interface ActionSpecV1 {
   scoreWeights?: ActionScoreWeightsV1
 }
 
+/**
+ * 方向一（Wave 5）：规则内**动作备选链**的一项（`DecisionRuleV1.thenFallbacks[]`）。
+ *
+ * 语义（唯一实现 = plan-player-io.ts 的规则匹配循环）：
+ * - 规则 `when` 为真时，选项列表 = `[首选 { then: rule.then, sets: rule.sets, setsTurn: rule.setsTurn }, ...thenFallbacks]`；
+ * - 依次在当前候选池匹配，首个产生非空匹配的选项获选（选项内仍复用生产决胜排序：hand.compare → tie-break score → index）；
+ * - `sets` / `setsTurn` **严格绑定到获选项**：次选（optionIndex >= 1）获选时绝不写入首选规则的 `sets` / `setsTurn`；
+ *   同样遵循既有改写守卫（spend / search / localSearch 改写动作时不写入）。
+ *
+ * 增量可选键：整个 `thenFallbacks` 缺省时，计划行为、校验、trace 与哈希逐字节不变。
+ */
+export interface ThenFallbackOptionV1 {
+  /** 该备选动作的匹配规格（与 DecisionRuleV1.then 同形、同一校验器） */
+  then: ActionSpecV1
+  /** 仅当**本选项**获选时置位的对局作用域旗标（缺省不置位） */
+  sets?: string[]
+  /** 仅当**本选项**获选时置位的回合作用域旗标（缺省不置位） */
+  setsTurn?: string[]
+  /** 人类可读理由（进入审计/反思；不参与行为哈希） */
+  reason?: string
+}
+
 /** 一条决策规则。priority 数字小者优先。when 省略或为空 = 恒真。 */
 export interface DecisionRuleV1 {
   priority: number
@@ -411,6 +433,12 @@ export interface DecisionRuleV1 {
    * payoff 规则要求 `plan.turnFlag.<name> == true`。
    */
   setsTurn?: string[]
+  /**
+   * 方向一（Wave 5，**增量可选键**）：首选 `then` 在当前候选池无命中时，按数组序
+   * 依次尝试的动作备选链（长度 1..4；见 `ThenFallbackOptionV1`）。缺省 ⇒ 旧行为、
+   * 校验、trace 与哈希逐字节不变。
+   */
+  thenFallbacks?: ThenFallbackOptionV1[]
   /**
    * Single-layer cross-layer anchor: `"global:<priority>"` or `"phase:<phaseId>:<priority>"`.
    * When present on a Single rule in a two-layer portfolio, `combinedChain` splices this rule

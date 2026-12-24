@@ -32,22 +32,22 @@ import { runV3Cycle } from "../evolution/v3-cycle.js"
 import { createV3Actors } from "../evolution/v3-actors.js"
 import { createV3GamePorts, type V3GamesReserve } from "../evolution/v3-games-ports.js"
 
-export interface V3CliOptions { configPath: string; workspaceRoot: string; execute: boolean; resume?: boolean; costPolicy?: string; comparisonManifest?: string; traceSignatures?: "full" | "lean" }
+export interface V3CliOptions { configPath: string; workspaceRoot: string; execute: boolean; resume?: boolean; costPolicy?: string; comparisonManifest?: string; traceSignatures?: "full" | "lean"; telemetryTool?: boolean; telemetryPush?: boolean }
 export function parseV3EvolutionArgs(args: readonly string[]): V3CliOptions {
-  const usage = "usage: plan:evolve-v3 --config <manifest.json> --workspace-root <root> [--execute] [--resume] [--cost-policy <authorization.json>] [--comparison-manifest <four-arms.json>] [--trace-signatures full|lean]"
+  const usage = "usage: plan:evolve-v3 --config <manifest.json> --workspace-root <root> [--execute] [--resume] [--cost-policy <authorization.json>] [--comparison-manifest <four-arms.json>] [--trace-signatures full|lean] [--v3-telemetry-tool] [--v3-telemetry-push]"
   const values = new Map<string, string>()
   for (let i = 0; i < args.length; i++) {
     const key = args[i]!
     if (key === "--" && i === 0) continue
-    if (!["--config", "--workspace-root", "--execute", "--resume", "--cost-policy", "--comparison-manifest", "--trace-signatures"].includes(key) || values.has(key)) throw new Error(usage)
-    const value = key === "--execute" || key === "--resume" ? "true" : args[++i]
+    if (!["--config", "--workspace-root", "--execute", "--resume", "--cost-policy", "--comparison-manifest", "--trace-signatures", "--v3-telemetry-tool", "--v3-telemetry-push"].includes(key) || values.has(key)) throw new Error(usage)
+    const value = key === "--execute" || key === "--resume" || key === "--v3-telemetry-tool" || key === "--v3-telemetry-push" ? "true" : args[++i]
     if (!value || value.startsWith("--")) throw new Error(usage)
     if (key === "--trace-signatures" && value !== "full" && value !== "lean") throw new Error(usage)
     values.set(key, value)
   }
   if (!values.has("--config") || !values.has("--workspace-root")) throw new Error(usage)
   if (values.has("--resume") && !values.has("--execute")) throw new Error(usage)
-  return { configPath: resolve(values.get("--config")!), workspaceRoot: resolve(values.get("--workspace-root")!), execute: values.has("--execute"), ...(values.has("--resume") ? { resume: true } : {}), ...(values.has("--cost-policy") ? { costPolicy: resolve(values.get("--cost-policy")!) } : {}), ...(values.has("--comparison-manifest") ? { comparisonManifest: resolve(values.get("--comparison-manifest")!) } : {}), ...(values.has("--trace-signatures") ? { traceSignatures: values.get("--trace-signatures") as "full" | "lean" } : {}) }
+  return { configPath: resolve(values.get("--config")!), workspaceRoot: resolve(values.get("--workspace-root")!), execute: values.has("--execute"), ...(values.has("--resume") ? { resume: true } : {}), ...(values.has("--cost-policy") ? { costPolicy: resolve(values.get("--cost-policy")!) } : {}), ...(values.has("--comparison-manifest") ? { comparisonManifest: resolve(values.get("--comparison-manifest")!) } : {}), ...(values.has("--trace-signatures") ? { traceSignatures: values.get("--trace-signatures") as "full" | "lean" } : {}), ...(values.has("--v3-telemetry-tool") ? { telemetryTool: true } : {}), ...(values.has("--v3-telemetry-push") ? { telemetryPush: true } : {}) }
 }
 const digest = (b: Buffer) => createHash("sha256").update(b).digest("hex")
 const portable = (root: string, file: string) => relative(root, file).split(sep).join("/")
@@ -78,11 +78,12 @@ export async function preflightV3Comparison(path: string, primary: V3ConfigV1, w
   const request = JSON.parse(bytes.toString("utf8"))
   const routeA = request?.schema === "v4-route-a-comparison/1"
   const ablation = request?.schema === "v3-strategy-ablation/1"
-  const manifestCountValid = ablation
+  const meProb = request?.schema === "v3-me-prob-comparison/1"
+  const manifestCountValid = ablation || meProb
     ? Array.isArray(request.manifests) && request.manifests.length >= 2 && request.manifests.length <= 4
     : Array.isArray(request.manifests) && request.manifests.length === (routeA ? 2 : 4)
-  if ((!routeA && !ablation && request?.schema !== "v3-comparison/1") || !manifestCountValid) {
-    throw new Error(routeA ? "route A requires two manifests" : ablation ? "strategy ablation requires two to four manifests" : "comparison requires four manifests")
+  if ((!routeA && !ablation && !meProb && request?.schema !== "v3-comparison/1") || !manifestCountValid) {
+    throw new Error(routeA ? "route A requires two manifests" : ablation ? "strategy ablation requires two to four manifests" : meProb ? "me-prob comparison requires two to four manifests" : "comparison requires four manifests")
   }
   const armCount = (request.manifests as unknown[]).length
   const configs: V3ConfigV1[] = []
@@ -102,6 +103,14 @@ export async function preflightV3Comparison(path: string, primary: V3ConfigV1, w
     if (new Set(configs.map(c => c.strategyConfig?.profile ?? "v3_baseline")).size !== armCount) {
       throw new Error("strategy ablation requires distinct strategyConfig profiles")
     }
+  } else if (meProb) {
+    const allowedMeArms = new Set(["v3-me-mental", "v3-me-tool", "v3-me-tool-prob", "v3-me-tool-matched"])
+    if (new Set(configs.map(c => c.runId)).size !== armCount || new Set(configs.map(c => c.arm)).size !== armCount) {
+      throw new Error("me-prob comparison requires distinct arms and run ids")
+    }
+    if (configs.some(c => !allowedMeArms.has(c.arm))) {
+      throw new Error("me-prob comparison only permits v3-me-mental / v3-me-tool / v3-me-tool-prob / v3-me-tool-matched")
+    }
   } else {
     const expected = routeA ? ["v3-me-mental", "v4-me-mental"] : V3_ARMS
     if (new Set(configs.map(c => c.runId)).size !== armCount || !expected.every(arm => configs.some(c => c.arm === arm))) throw new Error(routeA ? "route A requires both distinct mental arms" : "comparison requires four distinct arms and run ids")
@@ -117,7 +126,7 @@ export async function preflightV3Comparison(path: string, primary: V3ConfigV1, w
   if (!configs.some(c => v3ConfigIdOf(c) === v3ConfigIdOf(primary) && c.arm === primary.arm && c.runId === primary.runId && c.outDir === primary.outDir)) throw new Error("primary manifest not in frozen comparison")
   // The list of filenames alone does not commit peer caps or plans: bind all
   // validated manifest bodies, in registration order, to this receipt.
-  return { schema: routeA ? "v4-route-a-freeze/1" : ablation ? "v3-strategy-ablation-freeze/1" : "v3-comparison-freeze/1", group: primary.comparisonGroup, registrationSha256: digest(bytes), sha256: digest(Buffer.from(JSON.stringify(configs))), configs }
+  return { schema: routeA ? "v4-route-a-freeze/1" : ablation ? "v3-strategy-ablation-freeze/1" : meProb ? "v3-me-prob-comparison-freeze/1" : "v3-comparison-freeze/1", group: primary.comparisonGroup, registrationSha256: digest(bytes), sha256: digest(Buffer.from(JSON.stringify(configs))), configs }
 }
 
 /** Resolve child provider bindings before reserving the output directory. A model
@@ -169,8 +178,13 @@ export function createV3GameReserve(ledger: BudgetLedger): V3GamesReserve {
 }
 
 export async function evolveV3(options: V3CliOptions) {
-  const { config: configIn, errors } = parseV3Config(JSON.parse(await readFile(options.configPath, "utf8")))
-  if (!configIn || errors.length) throw new Error(errors.join("\n"))
+  const { config: parsedConfig, errors } = parseV3Config(JSON.parse(await readFile(options.configPath, "utf8")))
+  if (!parsedConfig || errors.length) throw new Error(errors.join("\n"))
+  const configIn: V3ConfigV1 = {
+    ...parsedConfig,
+    ...(options.telemetryTool === true ? { telemetryTool: true } : {}),
+    ...(options.telemetryPush === true ? { telemetryPush: true } : {}),
+  }
   const paths = v3ResolvePathsOf(configIn, options.workspaceRoot)
   const seedBytes = await readFile(paths.seedPools)
   const poolConfig = assertSeedPoolsV1(JSON.parse(seedBytes.toString("utf8")))

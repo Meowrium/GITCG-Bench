@@ -119,9 +119,11 @@ import { compileComboLines } from "../script-compile.js"
 import { loadCharacterSkillProfiles } from "../../../knowledge/character-skill-profiles.js"
 import { ROUTE_COMPARE_V3_CONTRACT, ROUTE_R1_START_DICE, buildRouteCompareFollowUp, buildRouteCompareRecord, buildRouteCompareStage, buildRouteCompareV3FollowUp, buildRouteCompareV3Record, buildRouteCompareV3Stage, isV2RouteCompareStageEnabled, isV3RouteCompareStageEnabled, routeCompareAdmission, validateRouteCompareCommand, validateRouteCompareV3Command, type RouteCompareAnyStage, type RouteCompareSubmission, type RouteCompareV3Submission } from "./v2-route-compare.js"
 import {
-  V3_SANDBOX_COR_MAX,
+  V3_SANDBOX_EXTENDED_RULE_COR_MAX,
+  assertV3ProbToolGate,
   assertV3SandboxGate,
   createV3SandboxCorrection,
+  v3ProbToolSystemSection,
   v3SandboxCorrectionEnabled,
   v3SandboxSystemSection,
   v4SandboxScenarioSection,
@@ -150,6 +152,14 @@ export interface AuthorArgs {
    * sandbox 键）；Mental 臂因此拿不到任何沙盒读数。
    */
   v3Sandbox?: boolean
+  /** `--v3-prob-tool`（需要 `--evolution-v3` + `--v3-sandbox`）：开放拆池精确概率计算工具 */
+  v3ProbTool?: boolean
+  /** `--v3-telemetry-prompt`（需要 `--evolution-v3`）：opt-in 注入 Tier 0 `reflexRules` 与 2B 新字段说明 */
+  v3TelemetryPrompt?: boolean
+  /** `--v3-cand-predicates`（需要 `--evolution-v3`）：opt-in 注入只读公开候选谓词 `cand.exists.*` 文档 */
+  v3CandPredicates?: boolean
+  /** `--v3-sandbox-max-calls <1..4>`（需要 `--evolution-v3` + `--v3-sandbox`）：匹配对照臂放宽 ruleCOR 上限 */
+  v3SandboxMaxCalls?: number
   /** 臂 B/C/D opt-in：定向修复 V3 系统提示词自相矛盾条款 */
   v3PromptFix?: boolean
   /** 臂 C opt-in：允许 Single 层 `opening.chooseActive` 无 `when` 默认首发覆盖 */
@@ -327,6 +337,10 @@ const KNOWN_AUTHOR_FLAGS: ReadonlySet<string> = new Set([
   "--evolution-v4",
   // WP4 修错回合沙盒（V3-only、布尔；缺省不出现 ⇒ 协议/提示词/产物逐字节不变）
   "--v3-sandbox",
+  "--v3-prob-tool",
+  "--v3-telemetry-prompt",
+  "--v3-cand-predicates",
+  "--v3-sandbox-max-calls",
   // V3 策略改进消融实验旗标（V3-only、布尔；缺省不出现 ⇒ 提示词/校验/产物逐字节不变）
   "--v3-prompt-fix", "--v3-default-opener", "--v3-independent-single",
   // WP3 种群起草（V3-only；缺省不出现 ⇒ 提示词/校验/落盘逐字节不变）
@@ -334,7 +348,7 @@ const KNOWN_AUTHOR_FLAGS: ReadonlySet<string> = new Set([
 ])
 /** 不接值的布尔旗标（其余已知旗标都吃一个值——值可合法地以 `--` 开头，如 `--prompt-prefix "--x"`） */
 const AUTHOR_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
-  "--mirror", "--unknown", "--anchor", "--no-thinking", "--stream", "--evolution-v3", "--evolution-v4", "--v3-sandbox", "--v3-prompt-fix", "--v3-default-opener", "--v3-independent-single",
+  "--mirror", "--unknown", "--anchor", "--no-thinking", "--stream", "--evolution-v3", "--evolution-v4", "--v3-sandbox", "--v3-prob-tool", "--v3-telemetry-prompt", "--v3-cand-predicates", "--v3-prompt-fix", "--v3-default-opener", "--v3-independent-single",
 ])
 
 /**
@@ -381,6 +395,28 @@ export function parseArgs(argv: readonly string[] = process.argv.slice(2)): Auth
   // 没有 Mental 对照臂时静默降级会让四臂对照的归因作废，所以启动即拒（不静默忽略）。
   const v3Sandbox = args.includes("--v3-sandbox")
   assertV3SandboxGate({ v3Sandbox, evolutionV3 })
+  const v3ProbTool = args.includes("--v3-prob-tool")
+  assertV3ProbToolGate({ v3ProbTool, v3Sandbox, evolutionV3 })
+  const v3TelemetryPrompt = args.includes("--v3-telemetry-prompt")
+  if (v3TelemetryPrompt && !evolutionV3) {
+    throw new Error("--v3-telemetry-prompt requires --evolution-v3")
+  }
+  const v3CandPredicates = args.includes("--v3-cand-predicates")
+  if (v3CandPredicates && !evolutionV3) {
+    throw new Error("--v3-cand-predicates requires --evolution-v3")
+  }
+  const v3SandboxMaxCallsRaw = get("v3-sandbox-max-calls")
+  let v3SandboxMaxCalls: number | undefined
+  if (v3SandboxMaxCallsRaw !== undefined) {
+    if (!v3Sandbox || !evolutionV3) {
+      throw new Error("--v3-sandbox-max-calls requires --evolution-v3 and --v3-sandbox")
+    }
+    const parsedMax = Number(v3SandboxMaxCallsRaw)
+    if (!Number.isInteger(parsedMax) || parsedMax < 1 || parsedMax > V3_SANDBOX_EXTENDED_RULE_COR_MAX) {
+      throw new Error(`--v3-sandbox-max-calls must be an integer in 1..${V3_SANDBOX_EXTENDED_RULE_COR_MAX} (got ${JSON.stringify(v3SandboxMaxCallsRaw)})`)
+    }
+    v3SandboxMaxCalls = parsedMax
+  }
   const v3PromptFix = args.includes("--v3-prompt-fix")
   const v3DefaultOpener = args.includes("--v3-default-opener")
   const v3IndependentSingle = args.includes("--v3-independent-single")
@@ -541,6 +577,10 @@ export function parseArgs(argv: readonly string[] = process.argv.slice(2)): Auth
       ...(evolutionV3 ? { evolutionV3 } : {}),
       ...(evolutionV4 ? { evolutionV4 } : {}),
       ...(v3Sandbox ? { v3Sandbox } : {}),
+      ...(v3ProbTool ? { v3ProbTool } : {}),
+      ...(v3TelemetryPrompt ? { v3TelemetryPrompt } : {}),
+      ...(v3CandPredicates ? { v3CandPredicates } : {}),
+      ...(v3SandboxMaxCalls !== undefined ? { v3SandboxMaxCalls } : {}),
       ...(v3PromptFix ? { v3PromptFix } : {}),
       ...(v3DefaultOpener ? { v3DefaultOpener } : {}),
       ...(v3IndependentSingle ? { v3IndependentSingle } : {}),
@@ -589,6 +629,10 @@ export function parseArgs(argv: readonly string[] = process.argv.slice(2)): Auth
     ...(evolutionV3 ? { evolutionV3 } : {}),
     ...(evolutionV4 ? { evolutionV4 } : {}),
     ...(v3Sandbox ? { v3Sandbox } : {}),
+    ...(v3ProbTool ? { v3ProbTool } : {}),
+    ...(v3TelemetryPrompt ? { v3TelemetryPrompt } : {}),
+    ...(v3CandPredicates ? { v3CandPredicates } : {}),
+    ...(v3SandboxMaxCalls !== undefined ? { v3SandboxMaxCalls } : {}),
     ...(v3PromptFix ? { v3PromptFix } : {}),
     ...(v3DefaultOpener ? { v3DefaultOpener } : {}),
     ...(v3IndependentSingle ? { v3IndependentSingle } : {}),
@@ -1782,12 +1826,16 @@ async function mainAgentic(args: AuthorArgs, validCtx: PlanValidationContext, us
    */
   let lastSubmittedDraft: unknown = null
   let acceptedSandboxCalls = 0
+  let acceptedProbCalls = 0
   const sandboxHandler = v3SandboxCorrectionEnabled({ v3Sandbox: args.v3Sandbox === true, evolutionV3: args.evolutionV3 === true })
     ? createV3SandboxCorrection({
       deckCode: args.deck,
       gameVersion: args.gameVersion ?? "",
       // V4 声明盘面（中盘转换 / 斩杀）：只有 `--evolution-v4` 才放行 `scenario` 命令键
       v4Scenarios: args.evolutionV4 === true,
+      ...(args.v3ProbTool === true ? { probTools: true } : {}),
+      ...(args.v3SandboxMaxCalls !== undefined ? { maxCalls: args.v3SandboxMaxCalls, allowExtendedRuleMax: true } : {}),
+      ...(args.opponent.kind === "known_deck" ? { opponentDeckCode: args.opponent.deckCode } : {}),
       draft: () => lastSubmittedDraft,
       // Single 层（--general-plan 在场）：喂**有效组合** General + Single，否则单树的
       // `opening.chooseActive: []` 无从解释（继承真实 General 首发，不是牌表首位冒充）。
@@ -1798,12 +1846,12 @@ async function mainAgentic(args: AuthorArgs, validCtx: PlanValidationContext, us
     })
     : null
   if (sandboxHandler !== null) {
-    console.log(`[author harness] 修错回合沙盒已启用（COR<=${V3_SANDBOX_COR_MAX}：每次受理的调用追加 1 轮，总预算 ${sandboxHandler.maxCalls}）`)
+    console.log(`[author harness] 修错回合沙盒已启用（COR<=${sandboxHandler.maxCalls}：每次受理的调用追加 1 轮${sandboxHandler.probMaxCalls > 0 ? `，概率池 <= ${sandboxHandler.probMaxCalls}` : ""}）`)
   }
   const outcome = await runAgentLoop<GamePlanV1>({
     label: "author",
     // Tool 臂：沙盒段只在这里追加（Mental 臂根本不会走到这一行）
-    system: sandboxHandler === null ? system : `${system}\n\n${v3SandboxSystemSection()}${v4SandboxScenarioSection(args.evolutionV4 === true)}`,
+    system: sandboxHandler === null ? system : `${system}\n\n${v3SandboxSystemSection()}${v4SandboxScenarioSection(args.evolutionV4 === true)}${v3ProbToolSystemSection(args.v3ProbTool === true)}`,
     initialUser: user,
     maxTurns: args.turns,
     moduleBudget: args.moduleBudget,
@@ -1815,10 +1863,17 @@ async function mainAgentic(args: AuthorArgs, validCtx: PlanValidationContext, us
       : {
           applySandbox: async (payload: unknown, pos?: AgentLoopTurnPosition) => {
             const applied = await sandboxHandler.apply(payload, pos)
-            if (applied.ok) acceptedSandboxCalls += 1
+            if (applied.ok) {
+              if (applied.pool === "prob") acceptedProbCalls += 1
+              else acceptedSandboxCalls += 1
+            }
             return applied
           },
-          sandboxCorrection: { max: sandboxHandler.maxCalls },
+          sandboxCorrection: {
+            max: sandboxHandler.maxCalls,
+            ...(sandboxHandler.probMaxCalls > 0 ? { probMax: sandboxHandler.probMaxCalls } : {}),
+            ...(args.v3SandboxMaxCalls !== undefined ? { allowExtendedRuleMax: true } : {}),
+          },
         }),
     llm: {
       model: args.model ?? process.env.OPENAI_MODEL,
@@ -1859,7 +1914,7 @@ async function mainAgentic(args: AuthorArgs, validCtx: PlanValidationContext, us
               // `selectedRoute` 在 V3 里没有「择一」语义，装**主轴 id**；`proposals` 装**轴数**。
               summary: { selectedRoute: v.submission.mainAxis.id, proposals: v.submission.axes, distinctStructures: v.submission.distinctStructures },
               // 四臂无骨架：受理反馈 = 已受理声明的回放（轴 / 账本 / 末能量），不释放任何骨架段。
-              followUp: `${buildRouteCompareV3FollowUp(v.submission)}${sandboxHandler === null ? "" : "\n\nRequired before final on this Tool arm: complete at least one accepted sandbox dry run. Recommended: call dry_run_opening on one accepted opening branch to verify action order, real dice payment and matched rule keys. An accepted call grants one extra request beyond the base turn budget (COR<=2), so it does not consume the base draft/final turns. If final is submitted before any accepted dry run and turns remain, the harness returns a fillable sandbox command instead of accepting final; the last turn follows the original final gate."}`,
+              followUp: `${buildRouteCompareV3FollowUp(v.submission)}${sandboxHandler === null ? "" : `\n\nRequired before final on this Tool arm: complete at least one accepted sandbox dry run. Recommended: call dry_run_opening on one accepted opening branch to verify action order, real dice payment and matched rule keys. An accepted call grants one extra request beyond the base turn budget (COR<=${sandboxHandler.maxCalls}), so it does not consume the base draft/final turns. If final is submitted before any accepted dry run and turns remain, the harness returns a fillable sandbox command instead of accepting final; the last turn follows the original final gate.${sandboxHandler.probMaxCalls > 0 ? ` Also required before final when probability calculators are enabled (separate probCalls<=2 pool; works BEFORE submitting a draft and grants 1 extra turn per accepted call without consuming ruleCOR): run at least one accepted probability calculation (calc_dice_feasibility, calc_draw_feasibility, or calc_opp_hold_prob) to ground your opening/mulligan/tuning or opponent-hand thresholds. 注意，每一个事件的概率都可能会被庞大的状态空间稀释 — verify exact probabilities before finalizing and reflect the verified numbers in your draft/final JSON (e.g., avoid setting always-open opp.estimate thresholds or over-committing to low-probability 4-color/combo lines).${args.opponent.kind === "known_deck" ? " When writing any opp.estimate.holdP.* or opp.estimate.response.* gate against a known opponent deck, spend your second probCall on calc_opp_hold_prob to pick a selective threshold instead of a near-always-open floor." : ""}` : ""}`}`,
             }
           }
           const v = validateRouteCompareCommand(payload, {
@@ -1915,6 +1970,21 @@ async function mainAgentic(args: AuthorArgs, validCtx: PlanValidationContext, us
               "Before final, complete one accepted sandbox dry run. Recommended command: "
                 + '{"action":"sandbox","tool":"dry_run_opening","opening":[{"action_case":"useSkill","skill_type":"elemental_skill"}],"ownHand":[<card defId from your declared opening>],"ownDice":[8,8,8,8,8,8,8,8],"rounds":1,"reason":"Verify one declared opening axis before final"}. '
                 + "An accepted call grants one extra request beyond the base turn budget (COR<=2).",
+            ],
+            lintFindings: [],
+          }
+        }
+        if (action === "final" && sandboxHandler !== null && sandboxHandler.probMaxCalls > 0 && acceptedProbCalls === 0 && (pos?.remaining ?? 0) > 0) {
+          const oppHint = args.opponent.kind === "known_deck"
+            ? ' or {"action":"sandbox","tool":"calc_opp_hold_prob","targets":[{"kind":"card","defId":<opponent key card defId>},{"kind":"bucket","bucket":"heal"}]}'
+            : ' or {"action":"sandbox","tool":"calc_draw_feasibility","groups":[{"name":"key","defIds":[<card defId from your deck>],"need":1}],"openingDraw":5,"mulligan":true}'
+          return {
+            ok: false,
+            issues: [
+              "Before final on this prob-tool arm, complete at least one accepted probability calculation (separate probCalls<=2 pool; grants 1 extra turn without consuming ruleCOR). "
+                + 'Example: {"action":"sandbox","tool":"calc_dice_feasibility","diceCount":8,"rerolls":1,"requirements":[{"kind":"specific","element":"cryo","count":4}],"maxTunings":3}'
+                + oppHint
+                + ". 注意，每一个事件的概率都可能会被庞大的状态空间稀释 — use the returned exact probabilities to verify or adjust your opening, mulligan, tuning, or opp.estimate thresholds before submitting final.",
             ],
             lintFindings: [],
           }
@@ -2701,6 +2771,8 @@ async function main() {
     strategyForm: args.strategyForm,
     decisionClauses: args.decisionClauses,
     optionSequences: args.optionSequences,
+    ...(args.v3TelemetryPrompt === true ? { telemetryPrompt: true } : {}),
+    ...(args.v3CandPredicates === true ? { candPredicates: true } : {}),
   })
   const system = args.v3PromptFix || args.v3DefaultOpener || args.v3IndependentSingle
     ? applyV3PromptFixes(baseSystem, {
@@ -2750,7 +2822,7 @@ async function main() {
 
   // one-shot 修复循环（B1 起收在 `runOneShotDrafting`：合法稿兜底 + drafts 旁档；
   // 末稿合法路径的产物字节与 console 行与改动前逐字节一致）
-  const rawOneShotSystem = applyV4AuthorOverlay(authorSystemPrompt(args.compressionPrompt, args.sequenceFields, args.strategyForm, args.decisionClauses, args.optionSequences, args.evolutionV3), args.evolutionV4 === true)
+  const rawOneShotSystem = applyV4AuthorOverlay(authorSystemPrompt(args.compressionPrompt, args.sequenceFields, args.strategyForm, args.decisionClauses, args.optionSequences, args.evolutionV3, args.v3TelemetryPrompt === true, args.v3CandPredicates === true), args.evolutionV4 === true)
   const oneShotSystem = args.v3PromptFix || args.v3DefaultOpener || args.v3IndependentSingle
     ? applyV3PromptFixes(rawOneShotSystem, {
         defaultOpener: args.v3DefaultOpener === true,

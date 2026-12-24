@@ -5,7 +5,7 @@
 import assert from "node:assert/strict"
 import { readFile, readdir } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
-import { behaviorIdOf, behaviorIdVersionOfLayers, v4FieldPathsPresentIn, V4_PLAN_FEATURES } from "../../src/runtime/plan-oneshot/evolution/v4-behavior-id.js"
+import { behaviorIdOf, behaviorIdVersionOfLayers, v4FieldPathsPresentIn, ROUTE_A_PLAN_FEATURES } from "../../src/runtime/plan-oneshot/evolution/v4-behavior-id.js"
 import { probeStage1 } from "./v4-route-a-smoke-probes.js"
 import { loadPortfolioWithValidation } from "../../src/runtime/plan-oneshot/portfolio.js"
 import { generalStageCoverageIssues } from "../../src/runtime/plan-oneshot/v4-stage-gate.js"
@@ -47,7 +47,8 @@ async function audit(root: string, evidenceDir: string, v4: boolean) {
   }
   const config: V3ConfigV1 = await read(join(dir, "inputs/manifest.json"))
   assert.equal(config.arm, arm); assert.equal(config.runConfig?.turnSolver.enabled ?? false, false)
-  if (v4) assert.deepEqual([...(config.runConfig?.planFeatures ?? [])].sort(), [...V4_PLAN_FEATURES].sort())
+  assert.equal(config.runConfig?.executionPolicy, undefined)
+  if (v4) assert.deepEqual([...(config.runConfig?.planFeatures ?? [])].sort(), [...ROUTE_A_PLAN_FEATURES].sort())
   else assert.equal(config.runConfig, undefined)
   const freeze = await read(join(dir, "inputs/comparison.json"))
   assert.equal(freeze.schema, "v4-route-a-freeze/1")

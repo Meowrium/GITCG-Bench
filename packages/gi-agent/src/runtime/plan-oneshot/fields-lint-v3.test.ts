@@ -111,12 +111,12 @@ function plan(rules: DecisionRuleV1[]): GamePlanV1 {
 function stateMachinePlan(): GamePlanV1 {
   return plan([
     { priority: 1, when: [{ field: "plan.flag.open", op: "==", value: false }], then: { action_case: "useSkill", skill_def_id: 14072 }, reason: "shared opener", sets: ["open"] },
-    { priority: 2, when: [{ field: "hand.hasCard.322012", op: "==", value: true }], then: { action_case: "playCard", card_def_id: 322012 }, reason: "hold liusu", sets: ["liu", "locked"] },
+    { priority: 2, when: [{ field: "plan.flag.locked", op: "==", value: false }, { field: "hand.hasCard.322012", op: "==", value: true }], then: { action_case: "playCard", card_def_id: 322012 }, reason: "hold liusu", sets: ["liu", "locked"] },
     { priority: 3, when: [{ field: "self.active.defId", op: "==", value: 1407 }], then: { action_case: "useSkill", skill_def_id: 14073 }, reason: "raiden burst", sets: ["burst"] },
     { priority: 4, when: [{ field: "self.active.defId", op: "==", value: 1107 }], then: { action_case: "useSkill", skill_def_id: 11073 }, reason: "shenhe burst", sets: ["burst"] },
     { priority: 5, when: [{ field: "self.active.defId", op: "==", value: 1104 }], then: { action_case: "useSkill", skill_def_id: 11043 }, reason: "chongyun burst" },
     { priority: 6, when: [{ field: "dice.total", op: ">=", value: 5 }, { field: "dice.electro+omni", op: ">=", value: 3 }, { field: "hand.hasCard.333002", op: "==", value: true }], then: { action_case: "playCard", card_def_id: 333002 }, reason: "reserve dice for burst" },
-    { priority: 7, when: [{ field: "plan.flag.burst", op: "==", value: true }, { field: "self.characters.1104.alive", op: "==", value: true }], then: { action_case: "switchActive", target: 1104 }, reason: "hand off after first burst" },
+    { priority: 7, when: [{ field: "plan.flag.liu", op: "==", value: true }, { field: "plan.flag.burst", op: "==", value: true }, { field: "self.characters.1104.alive", op: "==", value: true }], then: { action_case: "switchActive", target: 1104 }, reason: "hand off after first burst" },
     { priority: 8, when: [], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "normal attack to keep charging" },
     { priority: 90, when: [], then: { action_case: "declareEnd" }, reason: "end" },
   ])
@@ -155,41 +155,51 @@ describe("⑰ 关闭路径：不写 advisory 键（逐字节不变）", () => {
     expect(lintIssueLines(OFF)).toEqual(lintIssueLines(OFF, LINT_ISSUE_MAX, { includeAdvisory: true }))
   })
 
-  it("关闭时 P2 克隆键与旧口径一致（同一族含 sets 差异的成员）", () => {
+  it("P2 克隆键默认纳入 sets/setsTurn，不同旗标副作用不并族", () => {
     const familyOf = OFF.filter((f) => f.message.includes("clone family"))
     expect(familyOf).toHaveLength(1)
-    // p3/p4（sets:["burst"]）与 p5（无 sets）并族 ⇒ 文案里三条 ruleRef 都在
+    // p3/p4（sets:["burst"]）仍同族；p5（无 sets）不再并族
     expect(familyOf[0].message).toContain("global:3")
-    expect(familyOf[0].message).toContain("global:5")
-    // cloneKeyOf 缺省不带 flags 片段
-    expect(cloneKeyOf(P.rules[2])).not.toContain("flags")
-    expect(cloneKeyOf(P.rules[2])).toBe(cloneKeyOf(P.rules[4]))
+    expect(familyOf[0].message).toContain("global:4")
+    expect(familyOf[0].message).not.toContain("global:5")
+    expect(cloneKeyOf(P.rules[2])).toContain("flags burst/-")
+    expect(cloneKeyOf(P.rules[2])).not.toBe(cloneKeyOf(P.rules[4]))
   })
 })
 
-describe("⑰ 打开路径：七类带 advisoryReason，真实错误不带", () => {
+describe("任务 8：精准豁免合法形态，真实错误保持 blocking", () => {
   const byReason = (reason: string) => ON.filter((f) => f.advisoryReason === reason)
 
-  it("① flag-latch：`sets` 只写不复位（⑥f）", () => {
-    const latch = byReason("flag-latch")
-    expect(latch.length).toBeGreaterThan(0)
-    expect(latch.every((f) => f.kind === "sequence" && f.message.includes("latched true but never reset"))).toBe(true)
-    // 每条都仍然完整（统计/留痕需要 path 与文案）
-    for (const f of latch) expect(f.path).toMatch(/^global:\d+$/)
+  it("① 一次性路线锁直接消除；循环中段无复位死锁仍 blocking", () => {
+    expect(ON.filter((f) => f.message.includes("latched true but never reset"))).toHaveLength(0)
+    const deadlock = plan([
+      { priority: 1, when: [{ field: "round", op: ">=", value: 2 }], then: { action_case: "declareEnd" }, reason: "mid-cycle latch", sets: ["locked"] },
+      { priority: 2, when: [{ field: "plan.flag.locked", op: "==", value: false }], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "now unreachable fallback" },
+    ])
+    const findings = lintPlan(deadlock, V3_CTX, { evolutionV3: true }).filter((f) => f.message.includes("latched true but never reset"))
+    expect(findings).toHaveLength(1)
+    expect(findings[0].advisory).toBeUndefined()
+    expect(shouldFeedBackLint(findings, 0, 2)).toBe(true)
   })
 
-  it("② double-dice-gate：同规则 ≥2 个 dice 闸（P4b）", () => {
-    const dd = byReason("double-dice-gate")
-    expect(dd).toHaveLength(1)
-    expect(dd[0].kind).toBe("repetition")
-    expect(dd[0].message).toContain("two or more dice gates")
-    expect(dd[0].path).toBe("global:6")
+  it("② 联合预留骰闸直接消除；非联合双闸仍 blocking", () => {
+    expect(ON.filter((f) => f.message.includes("two or more dice gates"))).toHaveLength(0)
+    const suspicious = plan([
+      { priority: 1, when: [{ field: "dice.geo+omni", op: ">=", value: 3 }, { field: "dice.electro+omni", op: ">=", value: 2 }], then: { action_case: "useSkill", skill_type: "elemental_skill" }, reason: "two unrelated element gates" },
+    ])
+    const findings = lintPlan(suspicious, V3_CTX, { evolutionV3: true }).filter((f) => f.message.includes("two or more dice gates"))
+    expect(findings).toHaveLength(1)
+    expect(findings[0].advisory).toBeUndefined()
   })
 
-  it("③ cost-over：闸高于卡面费（④ over），under 不受影响", () => {
-    const over = byReason("cost-over")
-    expect(over.length).toBeGreaterThan(0)
-    expect(over.every((f) => f.kind === "card-face" && f.message.includes("above the card cost"))).toBe(true)
+  it("③ 联合预留的 over 直接消除；孤立 over 与 under 仍 blocking", () => {
+    expect(ON.filter((f) => f.kind === "card-face" && f.message.includes("above the card cost"))).toHaveLength(0)
+    const isolated = plan([
+      { priority: 1, when: [{ field: "dice.total", op: ">=", value: 5 }], then: { action_case: "playCard", card_def_id: 333002 }, reason: "unexplained high gate" },
+    ])
+    const over = lintPlan(isolated, V3_CTX, { evolutionV3: true }).filter((f) => f.kind === "card-face" && f.message.includes("above the card cost"))
+    expect(over).toHaveLength(1)
+    expect(over[0].advisory).toBeUndefined()
     // under 是真实死规则：闸低于卡面费 ⇒ 仍 blocking、仍带 `suspected cost mistake`
     const underPlan = plan([
       { priority: 1, when: [{ field: "dice.total", op: ">=", value: 1 }], then: { action_case: "playCard", card_def_id: 333002 }, reason: "cheap gate" },
@@ -199,13 +209,9 @@ describe("⑰ 打开路径：七类带 advisoryReason，真实错误不带", () 
     expect(under.every((f) => f.advisory !== true && f.message.includes("suspected cost mistake"))).toBe(true)
   })
 
-  it("④ paid-skill-empty-when：空 when 付费动作 + 后续 declareEnd（①b 与 ① 两处）", () => {
-    const paid = byReason("paid-skill-empty-when")
-    expect(paid.length).toBeGreaterThan(0)
-    expect(paid.every((f) => f.kind === "chain")).toBe(true)
-    // ①b 的恒真闸文案 + ① 的"双恒真对"文案各至少一条
-    expect(paid.some((f) => f.message.includes("tautological gate"))).toBe(true)
-    expect(paid.some((f) => f.message.includes("always-true for both"))).toBe(true)
+  it("④ 空 when 付费动作 + 后续 declareEnd：①b 与双恒真 pair 都直接消除", () => {
+    const paid = ON.filter((f) => f.kind === "chain" && (f.message.includes("tautological gate") || f.message.includes("always-true for both")))
+    expect(paid).toHaveLength(0)
     // 空 when 但**免费**动作（直接 declareEnd）不降级：它是链尾兜底，①b 原本就不报；
     // 这里用「空 when 的付费牌 + 其后无 declareEnd」反例钉住判据边界
     const noEndPlan = plan([
@@ -230,11 +236,14 @@ describe("⑰ 打开路径：七类带 advisoryReason，真实错误不带", () 
     expect(idRed.some((f) => f.message.includes("repeat hand.hasCard.X == true"))).toBe(true)
   })
 
-  it("⑦ switch-hp-floor：交棒换人缺 HP 下限（reachability）", () => {
-    const sw = byReason("switch-hp-floor")
+  it("⑦ 普通缺血线仍 blocking；真实样例式明确交棒另行直接豁免", () => {
+    const sw = ON.filter((f) => f.kind === "reachability" && f.message.includes("without an HP floor"))
     expect(sw).toHaveLength(1)
-    expect(sw[0].kind).toBe("reachability")
-    expect(sw[0].message).toContain("without an HP floor")
+    expect(sw[0].advisory).toBeUndefined()
+    const handoff = plan([
+      { priority: 1, when: [{ field: "plan.flag.burst", op: "==", value: true }, { field: "self.active.defId", op: "!=", value: 1104 }, { field: "self.characters.1104.alive", op: "==", value: true }], then: { action_case: "switchActive", target: 1104 }, reason: "explicit handoff" },
+    ])
+    expect(lintPlan(handoff, V3_CTX, { evolutionV3: true }).filter((f) => f.message.includes("without an HP floor"))).toHaveLength(0)
   })
 
   it("每个 advisory 都带 kind/path/message，原因在封闭枚举内；非恒真遮蔽等真实错误不带", () => {
@@ -396,13 +405,13 @@ describe("⑰ 打开路径：P2 克隆键纳入 sets/setsTurn", () => {
     expect(withSets).toContain("flags burst/-")
     expect(withoutSets).toContain("flags -/-")
     expect(withSets).not.toBe(withoutSets)
-    // 缺省口径：两者同键（旧行为）
-    expect(cloneKeyOf(P.rules[2])).toBe(cloneKeyOf(P.rules[4]))
+    // 缺省口径同样纳入旗标副作用
+    expect(cloneKeyOf(P.rules[2])).not.toBe(cloneKeyOf(P.rules[4]))
   })
 
   it("collectPlanPatternStats 的 cloneKeyFlagWrites 让 p5 脱离 p3/p4 家族", () => {
     const legacy = collectPlanPatternStats(P).cloneFamilies.top[0].ruleRefs
-    expect(legacy).toEqual(["global:3", "global:4", "global:5"])
+    expect(legacy).toEqual(["global:3", "global:4"])
     const v3 = collectPlanPatternStats(P, undefined, { cloneKeyFlagWrites: true }).cloneFamilies.top
     expect(v3.some((f) => f.ruleRefs.includes("global:5"))).toBe(false)
     expect(v3.some((f) => f.ruleRefs.length === 2 && f.ruleRefs.includes("global:3"))).toBe(true)
@@ -425,22 +434,19 @@ describe("⑰ 打开路径：回注闸与回注行", () => {
     expect(shouldFeedBackLint(ON, 3, 3)).toBe(false)
   })
 
-  it("全为 advisory 的树在打开时不再触发重试（合成最小树）", () => {
-    // 只有「路线锁」一类风格观测，且**读侧存在**（否则会同时命中 dead-end，
-    // 那是真冗余、仍 blocking）——于是全树只剩 latch 一条 advisory。
+  it("完全重叠的 split 子规则只产非阻断提示，不回注重试", () => {
     const onlyAdvisory = plan([
-      { priority: 1, when: [{ field: "round", op: "==", value: 1 }], then: { action_case: "declareEnd" }, reason: "mark opener used", sets: ["opened"] },
-      { priority: 2, when: [{ field: "plan.flag.opened", op: "==", value: true }], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "act after the opener" },
+      { priority: 1, when: [], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "split source" },
+      { priority: 2, when: [], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "split source" },
     ])
     const findings = lintPlan(onlyAdvisory, V3_CTX, { evolutionV3: true })
     expect(findings.length).toBeGreaterThan(0)
     expect(findings.every((f) => f.advisory === true)).toBe(true)
-    expect(findings.every((f) => f.advisoryReason === "flag-latch")).toBe(true)
+    expect(findings.every((f) => f.advisoryReason === "split-rule-overlap")).toBe(true)
     expect(shouldFeedBackLint(findings, 0, 2)).toBe(false)
     expect(lintIssueLines(findings)).toEqual([])
-    // 关闭时同一条 finding 仍会回注（旧行为）
-    const legacy = lintPlan(onlyAdvisory, V3_CTX)
-    expect(shouldFeedBackLint(legacy, 0, 2)).toBe(true)
+    const alsoAdvisory = lintPlan(onlyAdvisory, V3_CTX)
+    expect(shouldFeedBackLint(alsoAdvisory, 0, 2)).toBe(false)
   })
 
   it("lintIssueLines 缺省过滤 advisory；includeAdvisory 取完整明细；先过滤再截断", () => {
@@ -508,53 +514,48 @@ describe.skipIf(!existsSync(LIUSU))("⑰ 真实样例：liusu 双轴状态机", 
   const off = lintPlan(raw, ctx)
   const on = lintPlan(raw, ctx, { evolutionV3: true })
 
-  it("关闭：16 条 finding，全部不带 advisory（与改动前读数一致）", () => {
-    expect(off.map((f) => f.kind)).toEqual([
-      "chain", "chain", "chain", "card-face",
-      "repetition", "repetition", "repetition", "repetition",
-      "sequence", "sequence", "sequence", "sequence", "sequence", "sequence", "sequence",
-      "reachability",
-    ])
+  it("关闭：任务 8 相关误报直接归零，只剩既有风格检查", () => {
+    expect(off.map((f) => f.kind)).toEqual(["chain", "repetition", "repetition", "repetition", "repetition"])
     expect(off.every((f) => f.advisory === undefined)).toBe(true)
+    expect(off.every((f) => !f.message.includes("latched true") && !f.message.includes("above the card cost") && !f.message.includes("two or more dice gates") && !f.message.includes("without an HP floor"))).toBe(true)
   })
 
-  it("打开：七类命中，锁 7 条（七个路线旗标）", () => {
+  it("打开：只剩 P2/P3 与技能优先级阶梯的非阻断风格提示", () => {
     const byReason = (r: string) => on.filter((f) => f.advisoryReason === r)
-    expect(byReason("flag-latch")).toHaveLength(7)
-    expect(byReason("double-dice-gate")).toHaveLength(1)
-    expect(byReason("cost-over")).toHaveLength(1)
-    expect(byReason("paid-skill-empty-when")).toHaveLength(2)
+    expect(byReason("flag-latch")).toHaveLength(0)
+    expect(byReason("double-dice-gate")).toHaveLength(0)
+    expect(byReason("cost-over")).toHaveLength(0)
+    expect(byReason("paid-skill-empty-when")).toHaveLength(0)
     expect(byReason("clone-family")).toHaveLength(2)
     expect(byReason("id-redundancy")).toHaveLength(2)
-    expect(byReason("switch-hp-floor")).toHaveLength(1)
+    expect(byReason("switch-hp-floor")).toHaveLength(0)
     // ⑧ 同 when 但不同 skill_def_id 的重云 Q/E 阶梯
     expect(byReason("skill-priority-pair")).toHaveLength(1)
   })
 
-  it("打开：0 blocking（旧 16 条 + P2 分裂 1 条全部为统计项），回注行归零", () => {
+  it("打开：0 blocking，回注行归零", () => {
     const { blocking, advisory } = splitLintFindings(on)
     expect(blocking).toHaveLength(0)
     expect(advisory).toHaveLength(on.length)
-    expect(on).toHaveLength(17)
+    expect(on).toHaveLength(5)
     // 关闭时那唯一残留的 chain finding（rules[12] ≡ rules[8] 的 when）在 V3 下成为技能阶梯
     const ladder = on.filter((f) => f.advisoryReason === "skill-priority-pair")
     expect(ladder).toHaveLength(1)
     expect(ladder[0].kind).toBe("chain")
     expect(ladder[0].path).toBe("rules[12]")
     expect(ladder[0].message).toContain("when is identical to rules[8]")
-    // 关闭路径读数不变：16 条 finding / 16 条回注行
-    expect(off).toHaveLength(16)
-    expect(lintIssueLines(off)).toHaveLength(16)
+    expect(off).toHaveLength(5)
+    expect(lintIssueLines(off)).toHaveLength(5)
     // 打开后不再有任何回注行、也不再触发 --repair
     expect(lintIssueLines(on)).toEqual([])
     expect(shouldFeedBackLint(on, 0, 2)).toBe(false)
   })
 
   it("P2：sets:[\"burst\"] 的雷神/申鹤爆发不再与不置位的重云爆发并族", () => {
-    // 关闭：4 员家族（global:7/8/9/13）⇒ 打开：两族各 2 条（7/8 带 burst、9/13 不带）
+    // 默认与显式开关都纳入旗标副作用：两族各 2 条（7/8 带 burst、9/13 不带）
     const legacy = collectPlanPatternStats(raw).cloneFamilies
-    expect(legacy.maxSize).toBe(4)
-    expect(legacy.top[0].ruleRefs).toEqual(["global:7", "global:8", "global:9", "global:13"])
+    expect(legacy.maxSize).toBe(2)
+    expect(legacy.count).toBe(2)
     const v3 = collectPlanPatternStats(raw, undefined, { cloneKeyFlagWrites: true }).cloneFamilies
     expect(v3.maxSize).toBe(2)
     expect(v3.count).toBe(2)
@@ -562,5 +563,93 @@ describe.skipIf(!existsSync(LIUSU))("⑰ 真实样例：liusu 双轴状态机", 
     const withoutBurst = v3.top.find((f) => f.ruleRefs.includes("global:9"))!.ruleRefs
     expect(withBurst).toEqual(["global:7", "global:8"])
     expect(withoutBurst).toEqual(["global:9", "global:13"])
+  })
+})
+
+describe("任务 8 与 split_rule 验收夹具", () => {
+  it("对手已结束且剩 1–2 骰的主动切人站位零误报", () => {
+    const residual = plan([
+      {
+        priority: 1,
+        when: [
+          { field: "opponent.declaredEnd", op: "==", value: true },
+          { field: "dice.total", op: ">=", value: 1 },
+          { field: "dice.total", op: "<=", value: 2 },
+          { field: "self.characters.1104.alive", op: "==", value: true },
+        ],
+        then: { action_case: "switchActive", target: 1104 },
+        reason: "post-end initiative positioning",
+      },
+    ])
+    expect(lintPlan(residual, V3_CTX)).toEqual([])
+    expect(lintPlan(residual, V3_CTX, { evolutionV3: true })).toEqual([])
+  })
+
+  it("剩 3–5 骰主动早结束零误报", () => {
+    const earlyEnd = plan([
+      {
+        priority: 1,
+        when: [
+          { field: "opponent.declaredEnd", op: "==", value: false },
+          { field: "dice.total", op: ">=", value: 3 },
+          { field: "dice.total", op: "<=", value: 5 },
+        ],
+        then: { action_case: "declareEnd" },
+        reason: "take initiative with a small reserve",
+      },
+    ])
+    expect(lintPlan(earlyEnd, V3_CTX)).toEqual([])
+    expect(lintPlan(earlyEnd, V3_CTX, { evolutionV3: true })).toEqual([])
+  })
+
+  it("round 互斥的 split 子规则不触发克隆、重复或遮蔽告警", () => {
+    const split = plan([
+      { priority: 10, when: [{ field: "round", op: "==", value: 1 }], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "split source" },
+      { priority: 20, when: [{ field: "round", op: ">=", value: 2 }], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "split source" },
+    ])
+    expect(lintPlan(split, V3_CTX)).toEqual([])
+    expect(lintPlan(split, V3_CTX, { evolutionV3: true })).toEqual([])
+  })
+
+  it("plan.flag true/false 互斥的 split 子规则不触发正反读或重复告警", () => {
+    const split = plan([
+      { priority: 1, when: [{ field: "round", op: "==", value: 1 }], then: { action_case: "declareEnd" }, reason: "route setup", sets: ["route"] },
+      { priority: 10, when: [{ field: "plan.flag.route", op: "==", value: true }], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "split source" },
+      { priority: 20, when: [{ field: "plan.flag.route", op: "==", value: false }], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "split source" },
+    ])
+    expect(lintPlan(split, V3_CTX)).toEqual([])
+    expect(lintPlan(split, V3_CTX, { evolutionV3: true })).toEqual([])
+  })
+
+  it("intent 局部的完全重叠 split 子规则同样只产非阻断提示", () => {
+    const split = {
+      ...plan([]),
+      version: "GamePlanV2",
+      intents: [{
+        id: "setup",
+        entry_priority: 1,
+        rules: [
+          { priority: 1, when: [], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "split source" },
+          { priority: 2, when: [], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "split source" },
+        ],
+      }],
+    } as unknown as GamePlanV1
+    const findings = lintPlan(split, V3_CTX)
+    expect(findings.length).toBeGreaterThan(0)
+    expect(findings.every((f) => f.advisoryReason === "split-rule-overlap" && f.advisory === true)).toBe(true)
+    expect(shouldFeedBackLint(findings, 0, 2)).toBe(false)
+  })
+
+  it("常规无条件切残血与不同来源真重复仍保持 blocking", () => {
+    const unsafe = plan([
+      { priority: 1, when: [{ field: "self.characters.1104.alive", op: "==", value: true }], then: { action_case: "switchActive", target: 1104 }, reason: "unsafe switch" },
+      { priority: 2, when: [{ field: "self.active.defId", op: "==", value: 1104 }], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "duplicate A" },
+      { priority: 3, when: [{ field: "self.active.defId", op: "==", value: 1104 }], then: { action_case: "useSkill", skill_type: "normal_attack" }, reason: "duplicate B" },
+    ])
+    for (const evolutionV3 of [false, true]) {
+      const findings = lintPlan(unsafe, V3_CTX, { evolutionV3 })
+      expect(findings.some((f) => f.message.includes("without an HP floor") && f.advisory !== true)).toBe(true)
+      expect(findings.some((f) => f.message.includes("when is identical to") && f.advisory !== true)).toBe(true)
+    }
   })
 })

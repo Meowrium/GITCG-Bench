@@ -52,7 +52,7 @@
  *   schema: "v4-behavior-id/1",
  *   v3: <v3BehaviorId(layers)>,              // 既有可执行语义（同源）
  *   extras: [{ route, keys: {...} }],         // V3 白名单之外的顶层键（元数据除外）
- *   capability: { schema: "v4-runtime-config/1", planFeatures: [...], impliedBy?: [...], turnSolver: {...} }
+ *   capability: { schema: "v4-runtime-config/1", planFeatures: [...], impliedBy?: [...], turnSolver: {...}, executionPolicy?: ... }
  * }))
  * ```
  *
@@ -90,13 +90,8 @@ export const BEHAVIOR_ID_VERSION_V3 = 3 as const
 export const BEHAVIOR_ID_VERSION_V4 = 4 as const
 export type BehaviorIdVersion = typeof BEHAVIOR_ID_VERSION_V3 | typeof BEHAVIOR_ID_VERSION_V4
 
-/**
- * 可被命名的 V4 能力。
- *
- * `tacticalPredicates` / `fullCycleIntentMesh` 是纯运行期/校验期能力（没有对应计划字段），
- * 只能由显式配置声明；其余与字段存在性一一对应（映射见 `FEATURE_OF_FIELD_PATH`）。
- */
-export const V4_PLAN_FEATURES = [
+/** Route A 已登记的七项能力；新增能力不能改变该实验的配置、哈希或验收条件。 */
+export const ROUTE_A_PLAN_FEATURES = [
   "fullCycleIntentMesh",
   "handPolicy",
   "initiativeEarlyEnd",
@@ -105,6 +100,8 @@ export const V4_PLAN_FEATURES = [
   "rerollBuckets",
   "tacticalPredicates",
 ] as const
+/** 可声明的能力全集；计划字段的自动识别见 FEATURE_OF_FIELD_PATH。 */
+export const V4_PLAN_FEATURES = [...ROUTE_A_PLAN_FEATURES, "reflexRules", "candidatePredicates", "thenFallbacks"] as const
 export type V4PlanFeature = (typeof V4_PLAN_FEATURES)[number]
 
 /**
@@ -189,6 +186,11 @@ const FEATURE_OF_FIELD_PATH: Readonly<Record<string, V4PlanFeature>> = {
   "opening.reroll[].keepOmni": "rerollBuckets",
   "top:handPolicy": "handPolicy",
   "top:onDefeatChooseActive": "onDefeatChooseActive",
+  "top:reflexRules": "reflexRules",
+  "rules[].thenFallbacks": "thenFallbacks",
+  "phases[].rules[].thenFallbacks": "thenFallbacks",
+  "intents[].rules[].thenFallbacks": "thenFallbacks",
+  "reflexRules[].thenFallbacks": "thenFallbacks",
 }
 
 /**
@@ -204,6 +206,14 @@ const V4_TACTICAL_PREDICATE_PATTERNS: readonly RegExp[] = [
   /^endPhase\.ifBothEndNow\./,
 ]
 
+/**
+ * 方向五只读候选存在性谓词（`cand.exists.*`）的字段形态。
+ * 与 `fields.ts` 的 `CAND_EXISTS_PATTERNS` 同域；只看 when 条件里的 field 字符串。
+ */
+const V4_CANDIDATE_PREDICATE_PATTERNS: readonly RegExp[] = [
+  /^cand\.exists\./,
+]
+
 /** 一份**已解析**的 V4 运行配置（进入行为哈希的形态） */
 export interface V4RunConfigV1 {
   readonly schema: typeof V4_RUN_CONFIG_SCHEMA
@@ -216,6 +226,8 @@ export interface V4RunConfigV1 {
   readonly impliedBy?: readonly string[]
   /** 求解器运行配置（关闭也是显式状态） */
   readonly turnSolver: TurnSolverOptions
+  /** 已解析的非默认策略标识（如 entry-reeval/1）。仅用于身份，不切换执行器；旧策略省略。 */
+  readonly executionPolicy?: string
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -279,8 +291,18 @@ export function tacticalPredicateFieldsIn(
   return [...fields].filter((field) => V4_TACTICAL_PREDICATE_PATTERNS.some((pattern) => pattern.test(field))).sort()
 }
 
-/** 字段路径 → 能力（`when:` 前缀的路径统一归 `tacticalPredicates`） */
+/** 树里实际引用的 `cand.exists.*` 字段（排序去重） */
+export function candidatePredicateFieldsIn(
+  layers: readonly { readonly route: string; readonly plan: object }[],
+): string[] {
+  const fields = new Set<string>()
+  for (const { plan } of layers) collectConditionFields(plan, fields)
+  return [...fields].filter((field) => V4_CANDIDATE_PREDICATE_PATTERNS.some((pattern) => pattern.test(field))).sort()
+}
+
+/** 字段路径 → 能力（`when:` 前缀的路径按谓词族归类） */
 function featureOfFieldPath(path: string): V4PlanFeature | undefined {
+  if (path.startsWith("when:cand.exists.")) return "candidatePredicates"
   if (path.startsWith("when:")) return "tacticalPredicates"
   return FEATURE_OF_FIELD_PATH[path]
 }
@@ -318,8 +340,19 @@ export function v4FieldPathsPresentIn(
         if (!V3_REROLL_ENTRY_KEYS.includes(key)) paths.add(`opening.reroll[].${key}`)
       }
     }
+    const anyThenFallbacks = (lists: readonly unknown[]): boolean =>
+      lists.some((list) => Array.isArray(list) && list.some((rule) => isPlainObject(rule) && rule.thenFallbacks !== undefined))
+    if (anyThenFallbacks([record.rules])) paths.add("rules[].thenFallbacks")
+    if (anyThenFallbacks(Array.isArray(record.phases)
+      ? record.phases.map((phase) => (isPlainObject(phase) ? phase.rules : undefined))
+      : [])) paths.add("phases[].rules[].thenFallbacks")
+    if (anyThenFallbacks(Array.isArray(record.intents)
+      ? record.intents.map((intent) => (isPlainObject(intent) ? intent.rules : undefined))
+      : [])) paths.add("intents[].rules[].thenFallbacks")
+    if (anyThenFallbacks([record.reflexRules])) paths.add("reflexRules[].thenFallbacks")
   }
   for (const field of tacticalPredicateFieldsIn(layers)) paths.add(`when:${field}`)
+  for (const field of candidatePredicateFieldsIn(layers)) paths.add(`when:${field}`)
   return [...paths].sort()
 }
 
@@ -368,7 +401,7 @@ export function deriveV4RunConfigFromLayers(
 /**
  * 结构化解析 V4 运行配置：未知键、未知能力名、未知求解器版本/预算一律报错。
  *
- * "什么都没启用"（`planFeatures` 为空、`impliedBy` 为空且求解器关闭）**不是**合法的 V4
+ * "什么都没启用"（无能力、无路径、无执行策略且求解器关闭）**不是**合法的 V4
  * 配置：这种 run 应当直接走 `behaviorIdOf(layers, null)`，否则同一行为会被算出两个身份
  * （V3 一个、V4 一个），反而制造跨配置误复用。这是本模块唯一的"空配置拒绝"判据。
  */
@@ -378,8 +411,8 @@ export function parseV4RunConfig(raw: unknown): { config: V4RunConfigV1 | null; 
     return { config: null, errors: ["v4 运行配置必须是 JSON 对象（未知值 fail closed）"] }
   }
   for (const key of Object.keys(raw)) {
-    if (!["schema", "planFeatures", "impliedBy", "turnSolver"].includes(key)) {
-      errors.push(`config.${key} 是未知键（本 schema 只接受 schema / planFeatures / impliedBy / turnSolver）`)
+    if (!["schema", "planFeatures", "impliedBy", "turnSolver", "executionPolicy"].includes(key)) {
+      errors.push(`config.${key} 是未知键（本 schema 只接受 schema / planFeatures / impliedBy / turnSolver / executionPolicy）`)
     }
   }
   if (raw.schema !== V4_RUN_CONFIG_SCHEMA) {
@@ -387,7 +420,7 @@ export function parseV4RunConfig(raw: unknown): { config: V4RunConfigV1 | null; 
   }
   const features: V4PlanFeature[] = []
   if (!Array.isArray(raw.planFeatures)) {
-    errors.push("config.planFeatures 必须是数组（可以为空数组，表示只开启求解器）")
+    errors.push("config.planFeatures 必须是数组（可以为空数组）")
   } else {
     const seen = new Set<string>()
     for (const feature of raw.planFeatures) {
@@ -425,6 +458,10 @@ export function parseV4RunConfig(raw: unknown): { config: V4RunConfigV1 | null; 
       }
     }
   }
+  const executionPolicy = raw.executionPolicy
+  if (executionPolicy !== undefined && (typeof executionPolicy !== "string" || !/^[a-z][a-z0-9-]*\/[1-9]\d*$/.test(executionPolicy))) {
+    errors.push("config.executionPolicy 必须是版本化策略标识（如 entry-reeval/1）")
+  }
   let turnSolver: TurnSolverOptions = TURN_SOLVER_DISABLED
   if (raw.turnSolver !== undefined) {
     const parsed = parseTurnSolverOptions(raw.turnSolver)
@@ -434,9 +471,9 @@ export function parseV4RunConfig(raw: unknown): { config: V4RunConfigV1 | null; 
   if (errors.length > 0) return { config: null, errors }
   const sortedFeatures = [...features].sort()
   const sortedImplied = [...impliedBy].sort()
-  if (sortedFeatures.length === 0 && sortedImplied.length === 0 && !turnSolver.enabled) {
+  if (sortedFeatures.length === 0 && sortedImplied.length === 0 && !turnSolver.enabled && executionPolicy === undefined) {
     errors.push(
-      "v4 运行配置没有启用任何能力（planFeatures / impliedBy 均为空且 turnSolver.enabled=false）："
+      "v4 运行配置没有启用任何能力（无计划能力、字段路径或执行策略且 turnSolver.enabled=false）："
         + "未启用 V4 能力的 run 必须继续使用 v3BehaviorId（传 null），不允许造第二个身份",
     )
     return { config: null, errors }
@@ -447,6 +484,7 @@ export function parseV4RunConfig(raw: unknown): { config: V4RunConfigV1 | null; 
       planFeatures: sortedFeatures,
       ...(sortedImplied.length > 0 ? { impliedBy: sortedImplied } : {}),
       turnSolver,
+      ...(typeof executionPolicy === "string" ? { executionPolicy } : {}),
     },
     errors: [],
   }
@@ -473,6 +511,7 @@ export function v4RunConfigCanonicalOf(config: V4RunConfigV1): Record<string, un
     planFeatures: [...config.planFeatures].sort(),
     ...(impliedBy.length > 0 ? { impliedBy } : {}),
     turnSolver: turnSolverCanonicalOf(config.turnSolver),
+    ...(config.executionPolicy !== undefined ? { executionPolicy: config.executionPolicy } : {}),
   }
 }
 

@@ -63,7 +63,7 @@ import {
 import { BaselinePolicy } from "../policy/baseline-policy.js"
 import type { PolicyLike } from "../io/policy-player-io.js"
 import { buildPolicyTurnDigest } from "../policy/candidate-semantics.js"
-import type { DecisionRuleV1, PlanValueEntryV1, PlanValuesV1 } from "./game-plan-v1.js"
+import type { DecisionRuleV1, PlanValueEntryV1, PlanValuesV1, ThenFallbackOptionV1 } from "./game-plan-v1.js"
 import type { AfterExhaustedV2, AnyGamePlanV1V2, PlanIntentV2, ScriptPolicyV2, ScriptStepV2 } from "./game-plan-v2.js"
 import {
   evaluateWhenAll,
@@ -71,6 +71,7 @@ import {
   planStateSignature,
   roundFirstMoverSnapshotOf,
   ROUND_FIRST_MOVER_UNSEEN,
+  type CandPredicateReads,
   type PlanFieldContext,
   type PbViewState,
   type SkillTypeName,
@@ -92,7 +93,7 @@ import {
   type RpcAction,
   type ActionMatchContext,
 } from "./action-match.js"
-import { PlanTraceCollector, sigHashOf, isOppRevealedPlay, diceTypeNameOf, sameDefIdMultiset, type PlanTraceFile, type PlanTraceMeta, type PlanTraceEntry, type InfoFlowItem, type InfoFlowArea, type DecisionView, type TacticalGuardTrace, type TacticalSolverTrace } from "./trace.js"
+import { PlanTraceCollector, sigHashOf, isOppRevealedPlay, diceTypeNameOf, sameDefIdMultiset, type PlanTraceFile, type PlanTraceMeta, type PlanTraceEntry, type InfoFlowItem, type InfoFlowArea, type DecisionView, type TacticalGuardTrace, type TacticalSolverTrace, type IntentPolicyTrace } from "./trace.js"
 import type { ChanceEventSpec, ChanceNodeV1 } from "./chance-node.js"
 import {
   executeChance,
@@ -113,6 +114,8 @@ import {
   resetIntentSlot,
   resolveScriptSteps,
   stepIntent,
+  type IntentExecutionPolicy,
+  type IntentIndex,
   type IntentSlotState,
   type ScriptEventBody,
   type ScriptStepRef,
@@ -228,6 +231,24 @@ export interface PlanPlayerIOOptions {
    * 仅记录玩家视角签名、运行期状态与 V2 瞬时意图快照，不改变任何决策、trace 或状态机。
    */
   captureBoundarySnapshots?: boolean
+  /**
+   * 意图执行策略（Wave 2 零模型费用三臂实验；**缺省 `"default"` = 原链逐字节不变**）。
+   *
+   * - `"default"`：现行 A–C 判定 / 显式边 / 多入口恢复 + 链上首条命中；
+   * - `"entry-reeval/1"`：停留在当前意图时，进入规则链前按 `entryOrder` 重评同层全部
+   *   `entry_when` 成立的意图；最高优先级就绪意图与当前不同且满足 `horizon.min` 门控
+   *   时切换到该意图（重置其 per-entry 计数与脚本游标），随后按新意图 `handPolicy`
+   *   过滤候选并进入规则链；
+   * - `"pre-fallback/1"`：仅在 Tier 0（`reflexRules`）与当前活跃意图脚本/局部规则均未
+   *   产出可执行动作、即将回落到 phase / global / fallback 层时，在独立只读副本上按
+   *   `entryOrder` 试选同层其他就绪意图的局部可执行动作（各自 `handPolicy` 重新过滤
+   *   当前合法候选池）；首个非空提议以"单拍借用"提交（原活跃意图指针/计数/脚本游标
+   *   不变，仅获选规则提交 `sets`/`setsTurn` 与消费簿记）。
+   *
+   * 仅非 `default` 且实际发生重评切换/回落前借用时在 trace 条目落 `intentPolicy` 键；
+   * 缺省模式零额外字节。
+   */
+  intentExecutionPolicy?: IntentExecutionPolicy
   /**
    * **V3 显式 opt-in**（WP1；缺省 `false` = 旧行为逐字节不变）。true 时启用两项
    * 「基础契约」改动，只影响 Single 层与意图键面，单树/无意图计划零 delta：
@@ -354,8 +375,8 @@ interface IntentLayerDef {
   slotKey: string
 }
 
-/** trace 的 `intent` / `intentVerdict` 两键（spread-guard 载体，§4.4） */
-type IntentTraceFields = Pick<PlanTraceEntry, "intent" | "intentVerdict">
+/** trace 的 `intent` / `intentVerdict` / `intentPolicy` 三键（spread-guard 载体，§4.4） */
+type IntentTraceFields = Pick<PlanTraceEntry, "intent" | "intentVerdict" | "intentPolicy">
 
 /**
  * 方案 B P1（§4.2 D）：某层本决策点的**脚本视图**（无脚本 / 无活跃意图 = null）。
@@ -372,6 +393,18 @@ interface IntentScriptView {
   afterExhausted: AfterExhaustedV2
   step: ScriptStepRef | null
   events: ScriptEventBody[]
+}
+
+/** Arm 2（pre-fallback/1）：回落前试选到的"单拍借用"局部动作 */
+interface PreFallbackBorrow {
+  layerIndex: number
+  fromIntentId: string | null
+  intentId: string
+  rule: ScopedRule
+  attribution: { layer?: RuleLayer; layerLabel?: string }
+  chosen: IndexedAction
+  poolSize: number
+  ruleKey: string
 }
 
 /** A–C 步的逐层结果（本决策点） */
@@ -428,8 +461,11 @@ const INFO_FLOW_AREA_NAMES: Readonly<Record<number, InfoFlowArea>> = {
 
 /**
  * moveEntity 白名单：reason → 归因短名（core/src/io.ts:323-332 的 REASON_MAP 全集中
- * 只取设计指定的 5 个；equip / createSupport / unequip / unsupport / other 忽略——
- * 装备与支援的进出由 createEntity / removeEntity 一侧覆盖）。
+ * 取 7 个：5 个流转 + equip / createSupport；unequip / unsupport / other 忽略）。
+ *
+ * equip / createSupport 是**装备 / 支援 / 天赋牌从手牌公开上场**的通道（core 把手牌实体
+ * `moveEntity` 到角色区 / 支援区），既是 infoFlow 归因，也是 L1-10 `opp.cardPlayedThisGame`
+ * 的计数来源（判据 = trace.ts 的 `isOppRevealedPlay`，只认来源区 hand）。
  */
 const INFO_FLOW_MOVE_REASONS: Readonly<Record<number, string>> = {
   [PbMoveEntityReason.DRAW]: "draw",
@@ -437,6 +473,8 @@ const INFO_FLOW_MOVE_REASONS: Readonly<Record<number, string>> = {
   [PbMoveEntityReason.SWAP]: "swap",
   [PbMoveEntityReason.UNDRAW]: "undraw",
   [PbMoveEntityReason.SWITCH]: "switch",
+  [PbMoveEntityReason.EQUIP]: "equip",
+  [PbMoveEntityReason.CREATE_SUPPORT]: "createSupport",
 }
 
 /**
@@ -849,6 +887,7 @@ export function collectPlanReferencedCardDefIds(plan: unknown, out: Set<number> 
   try {
     if (!plan || typeof plan !== "object") return out
     const p = plan as Record<string, unknown>
+    collectRuleCardDefIds(p.reflexRules, out)
     collectRuleCardDefIds(p.rules, out)
     if (Array.isArray(p.phases)) {
       for (const phase of p.phases) {
@@ -931,7 +970,11 @@ function readsEndPhase(plan: AnyGamePlanV1V2): boolean {
   const prior = endPhasePlans.get(plan)
   if (prior !== undefined) return prior
   try {
-    const needs = planNeedsEndPhase(plan)
+    const reflexRules = plan.version === "GamePlanV2" ? plan.reflexRules ?? [] : []
+    const effective = reflexRules.length > 0
+      ? { ...plan, rules: [...plan.rules, ...reflexRules] }
+      : plan
+    const needs = planNeedsEndPhase(effective)
     endPhasePlans.set(plan, needs)
     return needs
   } catch { return false } // Invalid external plans still follow the RPC exception policy.
@@ -980,6 +1023,8 @@ export class PlanPlayerIO implements PlayerIO {
   private readonly captureBoundarySnapshots: boolean
   /** WP1：V3 显式 opt-in（缺省 false ⇒ 链序与归因键逐字节等于旧实现） */
   private readonly evolutionV3: boolean
+  /** 意图执行策略（缺省 `"default"` ⇒ 原链逐字节不变） */
+  private readonly intentExecutionPolicy: IntentExecutionPolicy
   private readonly tracePortfolioId: string | undefined
   private readonly traceGameVersion: PlanTraceMeta["gameVersion"]
   private readonly traceSeed: number | undefined
@@ -1034,6 +1079,8 @@ export class PlanPlayerIO implements PlayerIO {
   private tacticalReading?: TacticalSolverTrace
   private diceGuardReading?: TacticalGuardTrace[]
   private localSearchReading?: LocalSearchTrace
+  /** 方向五 opt-in 读数：本决策点内 `cand.exists.*` 的求值计数（仅被引用时才有值） */
+  private candPredicateReads?: CandPredicateReads
   private localSearchesUsed = 0
   private pendingProof?: { target: number; targetKind: "character" | "team"; round: number; locked: readonly LockedCard[]; continuations: readonly (readonly TacticalTraceStep[])[] }
   private shadowUncertain = false
@@ -1121,7 +1168,8 @@ export class PlanPlayerIO implements PlayerIO {
   // 某牌 / 已调和 N 次"是整局历史，不是本回合历史）。
   // 计数点两处：
   // - 己方：`recordChosenAction`（与 cardPlayedThisTurn 同址：动作被真正选中才计）；
-  // - 对手：`captureRemoveEntity` 的**可见性白名单**（口径唯一来源 = trace.ts 的
+  // - 对手：`captureRemoveEntity`（事件牌打出 / 可见弃置）与 `captureMoveEntity`（装备 /
+  //   支援 / 天赋牌从手牌公开上场）的**可见性白名单**（口径唯一来源 = trace.ts 的
   //   `isOppRevealedPlay`，与 trace 的 infoFlow 同一捕获点 ⇒ 静态回放能从回放语料
   //   累计出同一口径的读数）。
   /** 本局己方已打出的卡 defId → 次数（`self.cardPlayedThisGame.<defId>`） */
@@ -1130,6 +1178,21 @@ export class PlanPlayerIO implements PlayerIO {
   private tuningsThisGame = 0
   /** 本局对手**可见**打出/弃置的卡 defId → 次数（`opp.cardPlayedThisGame.<defId>`） */
   private readonly oppCardPlayedThisGame = new Map<number, number>()
+  /**
+   * 任务 6（L1-10 精确增量）：本段新计入 `oppCardPlayedThisGame` 的 defId 缓冲（逐副本）。
+   * 由 PlanTraceCollector 的 `oppCardPlayedDefIds` 供给器在条目写入时整体取走（唯一取数点），
+   * 回放侧优先消费 trace 上的该增量（与执行期逐副本同源，不受 infoFlow 折叠 / 护栏影响）。
+   */
+  private oppCardPlayedDefIds: number[] = []
+  /**
+   * 任务 6：已经计入过的对手卡**实体实例** id 集合（同实体去重，执行期与回放同一口径的
+   * 唯一实现：回放消费上列已去重增量，不再自行从 infoFlow 反推实体）。
+   * - `removeEntity`：实体已在集合中（= 之前从手牌 move 上场时计过）⇒ 不再 +1（避免同一张
+   *   支援/装备"上场计一次、之后被顶替/弃置又计一次"）；未计过的可见弃置照常 +1 并记入集合。
+   * - `moveEntity`：从手牌公开上场（equip / createSupport）⇒ 未计过则 +1 并记入集合；
+   *   被卸下 / 移回手牌（toWhere = hand）⇒ 从集合移除，之后再次打出可以重新计数。
+   */
+  private readonly oppCountedCardEntities = new Set<number>()
 
   // ── GamePlanV2 intent 层状态（§4.1；本类的私有状态，单一构造点在 intent-machine.ts）──
   //
@@ -1174,10 +1237,11 @@ export class PlanPlayerIO implements PlayerIO {
       : undefined
     // P2-7：collector 是 infoFlow 的**唯一装配点**（含 exception 兜底条目），
     // 供给器取走缓冲 ⇒ 归属「上一决策点之后、本决策点之前」（口径见 trace.ts）
-    this.collector = new PlanTraceCollector(options.trace, () => this.takeInfoFlow())
+    this.collector = new PlanTraceCollector(options.trace, () => this.takeInfoFlow(), () => this.takeOppCardPlayedDefIds())
     this.leanTrace = options.traceSignatures === "lean"
     this.captureBoundarySnapshots = options.captureBoundarySnapshots === true
     this.evolutionV3 = options.evolutionV3 === true
+    this.intentExecutionPolicy = options.intentExecutionPolicy ?? "default"
     // V3 opt-in 的己方手牌轨迹（依赖边界 sidecar 才有落盘载体）
     this.ownHandObserver = options.captureOwnHandObservation === true && this.captureBoundarySnapshots
       ? new OwnHandObserver(options.side)
@@ -1356,7 +1420,7 @@ export class PlanPlayerIO implements PlayerIO {
   private captureRemoveEntity(v: {
     who: number
     where: number
-    entity: { definitionId: number } | undefined
+    entity: { id: number; definitionId: number } | undefined
     reason: number
   }): void {
     const reason = INFO_FLOW_REMOVE_REASONS[v.reason]
@@ -1372,23 +1436,32 @@ export class PlanPlayerIO implements PlayerIO {
     // L1-10（F6）：整局计数——对手**可见**的打出/弃置。判据 = trace.ts 的
     // `isOppRevealedPlay`（与 infoFlow 同一口径、同一实现）；计数在**折叠/护栏之前**
     // 逐事件做 ⇒ 12 项护栏丢弃的项也照常计数（执行期读数不受 infoFlow 体积护栏影响）。
-    if (item.who !== this.side && isOppRevealedPlay(item, this.side === 0 ? 1 : 0)) {
-      this.oppCardPlayedThisGame.set(item.defId ?? 0, (this.oppCardPlayedThisGame.get(item.defId ?? 0) ?? 0) + 1)
-    }
+    // 同实体去重（任务 6）：这张牌若先前从手牌 move 上场时已计过，本次离场不再 +1。
+    this.countOppCardPlayed(item, v.entity?.id)
     this.pushInfoFlowItem(item)
   }
 
-  /** moveEntity：仅 draw / steal / swap / undraw / switch（装备与支援流转由 create/remove 一侧覆盖） */
+  /**
+   * moveEntity：draw / steal / swap / undraw / switch（流转）+ equip / createSupport（装备 /
+   * 支援 / 天赋牌从手牌公开上场）。后者同时是 L1-10 对手出牌计数的第二通道（见方法内注记）。
+   */
   private captureMoveEntity(v: {
     fromWho: number
     fromWhere: number
     toWho: number
     toWhere: number
-    entity: { definitionId: number } | undefined
+    entity: { id: number; definitionId: number } | undefined
     reason: number
   }): void {
     const reason = INFO_FLOW_MOVE_REASONS[v.reason]
-    if (reason === undefined) return
+    if (reason === undefined) {
+      // 非白名单流转（unequip / unsupport / other）：已计数的对手装备 / 支援被卸下或移回
+      // 手牌 ⇒ 清除"已计数实体"标记，之后再次从手牌打出才能重新计数（本次本身不计数）。
+      if (v.toWhere === PbEntityArea.HAND && v.entity?.id !== undefined) {
+        this.oppCountedCardEntities.delete(v.entity.id)
+      }
+      return
+    }
     const area = INFO_FLOW_AREA_NAMES[v.fromWhere]
     const toArea = INFO_FLOW_AREA_NAMES[v.toWhere]
     // 起手换牌窗口（2026-10-26 证据可读性批）：只收**本人 side** 的 reason=switch moves，
@@ -1414,7 +1487,7 @@ export class PlanPlayerIO implements PlayerIO {
       reason: reason ?? null,
       isMulliganWindow: this.pendingMulligan !== null,
     })
-    this.pushInfoFlowItem({
+    const item: InfoFlowItem = {
       kind: "move",
       who: v.fromWho === 1 ? 1 : 0,
       defId: v.entity?.definitionId ?? 0,
@@ -1422,7 +1495,40 @@ export class PlanPlayerIO implements PlayerIO {
       reason,
       ...(toArea !== undefined ? { toArea } : {}),
       toWho: v.toWho === 1 ? 1 : 0,
-    })
+    }
+    // L1-10（F6）：整局计数——对手从手牌**公开打出**装备 / 支援（`moveEntity` reason =
+    // equip / createSupport，来源区 = hand、落点 = 角色区 / 支援区）。判据 = trace.ts 的
+    // `isOppRevealedPlay`（与 remove 侧同一实现、同一可见性口径）。
+    // **同实体去重**（任务 6）：计数在实体身份上去重（`oppCountedCardEntities`）——同一张牌
+    // 从手牌上场计一次后，之后同实体被 remove（target-of-support / 弃置等）不再 +1；
+    // 一次出牌引擎只走一条通道（事件牌 = remove；装备 / 支援 = move；同定义顶替走
+    // remove equip/support-overridden），因此 remove 与 move 不会对同一张牌各计一次。
+    const entityId = v.entity?.id
+    this.countOppCardPlayed(item, entityId)
+    // 装备 / 支援被移回手牌（如 unequip / unsupport 等非计数 move 在函数顶部的
+    // reason === undefined 分支同样清标记）：允许之后重新打出时再次计数。
+    if (entityId !== undefined && v.toWhere === PbEntityArea.HAND) {
+      this.oppCountedCardEntities.delete(entityId)
+    }
+    this.pushInfoFlowItem(item)
+  }
+
+  /**
+   * L1-10（F6）/ 任务 6：对手可见打出 / 弃置的计数提交（remove 与 move 两条通道共用、
+   * 唯一实现）。判据 = trace.ts 的 `isOppRevealedPlay`；在同实体实例上去重：
+   * - 实体已计过（例如从手牌 move 上场时已 +1）⇒ 本次 remove 不再 +1（避免同一张牌
+   *   "上场计一次、之后被顶替 / 弃置又计一次"）；
+   * - 首次计数的实体记入集合；从场上移回手牌时由调用方从集合移除，允许重新打出再次计数；
+   * - 计数同时把 defId 追加进本段精确增量缓冲（`oppCardPlayedDefIds`，trace 落盘、回放消费）。
+   */
+  private countOppCardPlayed(item: InfoFlowItem, entityId: number | undefined): void {
+    if (item.who === this.side) return
+    if (!isOppRevealedPlay(item, this.side === 0 ? 1 : 0)) return
+    if (entityId !== undefined && this.oppCountedCardEntities.has(entityId)) return
+    const defId = item.defId ?? 0
+    this.oppCardPlayedThisGame.set(defId, (this.oppCardPlayedThisGame.get(defId) ?? 0) + 1)
+    this.oppCardPlayedDefIds.push(defId)
+    if (entityId !== undefined) this.oppCountedCardEntities.add(entityId)
   }
 
   /**
@@ -1503,6 +1609,17 @@ export class PlanPlayerIO implements PlayerIO {
     this.infoFlow = []
     this.infoFlowDropped = 0
     return dropped > 0 ? [...items, { kind: "more", count: dropped }] : items
+  }
+
+  /**
+   * L1-10（任务 6）精确增量供给器：取走本段新计入 `oppCardPlayedThisGame` 的 defId 缓冲。
+   * 无新计入也返回**空数组**（而不是 undefined）⇒ trace 键照常落盘，回放侧据此区分
+   * "新 trace 本段无新计入"与"旧 trace 无此键（回退 infoFlow 派生）"。
+   */
+  private takeOppCardPlayedDefIds(): number[] {
+    const out = this.oppCardPlayedDefIds
+    this.oppCardPlayedDefIds = []
+    return out
   }
 
   /** 当前玩家视角 state 的签名（oracle 对齐用）；无 state 时为 undefined */
@@ -1630,6 +1747,9 @@ export class PlanPlayerIO implements PlayerIO {
       this.tacticalReading.guards = [...this.tacticalReading.guards ?? [], {cardDefId: chosenCard, decision: "abstain", reason: "unsupported-shadow", outcomes: 0}]
     }
     const enriched = { ...(view !== undefined ? { decisionView: view } : {}),
+      ...(this.candPredicateReads !== undefined && this.candPredicateReads.evaluated > 0
+        ? { candPredicateReads: { ...this.candPredicateReads, byField: { ...this.candPredicateReads.byField } } }
+        : {}),
       ...(this.needsEndPhase && this.endPhaseSnapshot && entry.method === "action" ? { endPhaseSnapshot: this.endPhaseSnapshot } : {}),
       ...(entry.method === "action" && this.tacticalReading ? { tacticalSolver: this.tacticalReading } : {}),
       ...(entry.method === "action" && this.diceGuardReading?.length ? { diceGuard: this.diceGuardReading } : {}),
@@ -1849,6 +1969,7 @@ export class PlanPlayerIO implements PlayerIO {
   private forkShadow(): PlanPlayerIO {
     const copy = new PlanPlayerIO({ side: this.side, plan: this.plan, single: this.single ?? undefined,
       layered: this.layered, evolutionV3: this.evolutionV3, gameData: this.gameData,
+      intentExecutionPolicy: this.intentExecutionPolicy,
       opponentDeckCards: this.opponentDeckCards,
       trace: { side: this.side, planId: this.plan.planId, parentPlanId: null, opponentPolicy: "shadow", gameVersion: this.traceGameVersion },
     })
@@ -1870,6 +1991,10 @@ export class PlanPlayerIO implements PlayerIO {
     for (const id of this.cardPlayedThisTurn) copy.cardPlayedThisTurn.add(id)
     for (const [id, n] of this.cardPlayedThisGame) copy.cardPlayedThisGame.set(id, n)
     for (const [id, n] of this.oppCardPlayedThisGame) copy.oppCardPlayedThisGame.set(id, n)
+    // 任务 6：同实体去重状态必须随影子分支拷贝 —— 否则影子若先看到主 IO 已计数的实体被
+    // remove，会把它当成新的可见打出再计一次（probe 分支双计）。精确增量缓冲不必拷贝
+    // （shadow 的 addTrace 在 `if (this.shadow)` 处直接返回，不写 collector）。
+    for (const id of this.oppCountedCardEntities) copy.oppCountedCardEntities.add(id)
     return copy
   }
 
@@ -1954,6 +2079,7 @@ export class PlanPlayerIO implements PlayerIO {
     this.tacticalReading = undefined
     this.diceGuardReading = undefined
     this.localSearchReading = undefined
+    this.candPredicateReads = { evaluated: 0, truthy: 0, notEvaluable: 0, byField: {} }
     const allActions: IndexedAction[] = actions.map((action, index) => ({ action, index }))
     const rawValidActions = allActions.filter(({ action }) => action.validity === ActionValidity.VALID)
     // L1-9：执行期**骰预算硬闸**（`GamePlanV1.budget.perTurn[]`，判定与过滤的唯一实现在
@@ -2031,6 +2157,9 @@ export class PlanPlayerIO implements PlayerIO {
           gameData: this.gameData,
           opponentDeckCards: this.opponentDeckCards,
           opponentEstimate: this.oppEstimateSnapshot(state),
+          candPredicateReads: this.candPredicateReads,
+          // 方向五：引擎 VALID 候选（handPolicy / 预算闸之前）供 cand.exists.* 只读求值。
+          publicCandidates: rawValidActions.map(({ action }) => action),
           ...this.sequenceFieldContext(),
         })
         layerPhaseIds.push(activePhase?.phaseId ?? null)
@@ -2046,6 +2175,10 @@ export class PlanPlayerIO implements PlayerIO {
       const originalShadow = wantsShadow ? this.forkShadow() : null
       const shadowRoot = originalShadow?.forkShadow() ?? null
       intentBundle = this.runIntentStep(layers, layerCtxs)
+      // Arm 2（pre-fallback/1）试选必须基于**未经过当前活跃意图 handPolicy 过滤**的合法
+      // 候选池重新按目标意图自身 handPolicy 过滤；缺省模式不新增任何变量读取（下方 hand
+      // 过滤逻辑保持不变）。
+      const preHandValidActions = validActions
       // Apply the same hard exclusions to rule, script, search and fallback candidates.
       const hand = this.hasHandPolicy ? resolveHandPolicy(layers.map((layer, i) => ({
         global: layer.plan.handPolicy, ctx: layerCtxs[i],
@@ -2257,19 +2390,101 @@ export class PlanPlayerIO implements PlayerIO {
       // `diceBudgetGateOf` 的口径（未声明 `budget` / 无配额命中 / 打满但无可滤候选 ⇒ 与入参
       // 同一数组引用）⇒ 无闸的计划恒 false，本读数零额外开销、且不可能凭空产生。
       const budgetFilteredPool = budgetGate.pool !== rawValidActions
+      // 方向一（`thenFallbacks`）：整链失败时的逐项归因（仅带 `thenFallbacks` 的规则写入；
+      // 无 `thenFallbacks` 的计划恒空 ⇒ fallback 条目形状逐字节不变）。
+      const thenChainMisses: NonNullable<PlanTraceEntry["thenChainMisses"]> = []
+      // Arm 2（pre-fallback/1）：仅在即将回落到 phase/global/fallback 层（即 Tier 0
+      // reflexRules 与当前活跃意图的脚本/局部规则均未产出可执行动作）时，按每组
+      // `entryOrder` 逐层试选其他就绪意图的局部可执行动作。缺省模式恒不触发。
+      let preFallbackConsidered = false
+      const tryPreFallbackOnce = (): { chosenActionIndex: number; usedDice: PbDiceType[] } | null => {
+        if (this.intentExecutionPolicy !== "pre-fallback/1" || preFallbackConsidered) return null
+        preFallbackConsidered = true
+        const borrow = this.tryPreFallbackBorrow({
+          layers,
+          layerCtxs,
+          layerPhaseIds,
+          intentBundle: intentBundle!,
+          matchCtx,
+          pool: preHandValidActions,
+          state,
+          actionsSoFar,
+        })
+        if (borrow === null) return null
+        return this.commitPreFallbackBorrow({
+          borrow,
+          state,
+          phaseId: layerPhaseIds[borrow.layerIndex] ?? null,
+          actionsSoFar,
+          intentBundle: intentBundle!,
+          thenMiss,
+          thenMissAvailability,
+          thenMissPreviewFiltered,
+          thenMissDisabled,
+          thenMissBudget,
+          budgetGate,
+        })
+      }
       for (const orderedItem of ordered) {
         const { rule, ctx, layerIndex } = orderedItem
+        // Arm 2 边界：首条非意图头规则（phase/global 层）之前触发一次试选；若此前已有
+        // 意图头规则命中会提前 return，因此到达这里即"头未产出可执行动作"。
+        if (!preFallbackConsidered && this.intentExecutionPolicy === "pre-fallback/1"
+          && !(rule.scope === "reflex" || rule.scope === "script" || rule.layer === "intent" || rule.intentId !== undefined)) {
+          const borrowed = tryPreFallbackOnce()
+          if (borrowed !== null) return borrowed
+        }
         // WP1：归因层标注（V3 下意图局部规则取其归属层，键因此带层前缀）——单一来源
         // = rule-chain.ts 的 attributionOfOrdered（与 plan-replay 同源，不各推一份）
         const attribution = attributionOfOrdered(orderedItem)
         // 中止后本决策点不再尝试该层的后续脚本步（同拍序列语义：abort 立即对后续脚本步生效）
         if (rule.scope === "script" && scriptDead[layerIndex] === true) continue
         if (!evaluateWhenAll(rule.when, ctx)) continue
-        const matches = validActions.filter(({ action }) =>
-          candidateMatchesSpec(rule.then, action, matchCtx, this.skillTypeIndex))
+        // 方向一（`thenFallbacks`）：选项 0 = 首选 `rule.then`（连同规则自身的 sets/setsTurn），
+        // 其后按数组序依次是备选项；`sets` / `setsTurn` 严格绑定到获选项。
+        const hasThenChain = Array.isArray(rule.thenFallbacks) && rule.thenFallbacks.length > 0
+        const thenOptions: Array<Pick<ThenFallbackOptionV1, "then" | "sets" | "setsTurn">> = [
+          {
+            then: rule.then,
+            ...(rule.sets !== undefined ? { sets: rule.sets } : {}),
+            ...(rule.setsTurn !== undefined ? { setsTurn: rule.setsTurn } : {}),
+          },
+          ...(hasThenChain ? rule.thenFallbacks! : []),
+        ]
+        let matchedOptionIndex = 0
+        let matches: typeof validActions = []
+        const optionFailures: NonNullable<PlanTraceEntry["thenChain"]>["optionFailures"] = []
+        for (let optionIndex = 0; optionIndex < thenOptions.length; optionIndex++) {
+          const option = thenOptions[optionIndex]!
+          const optionMatches = validActions.filter(({ action }) =>
+            candidateMatchesSpec(option.then, action, matchCtx, this.skillTypeIndex))
+          if (optionMatches.length > 0) {
+            matchedOptionIndex = optionIndex
+            matches = optionMatches
+            break
+          }
+          if (hasThenChain) {
+            let kind: NonNullable<PlanTraceEntry["thenChain"]>["optionFailures"][number]["kind"]
+            if (blocked.size && [...blocked].some(i => candidateMatchesSpec(option.then, actions[i], matchCtx, this.skillTypeIndex))) {
+              kind = "veto"
+            } else if (budgetFilteredPool
+              && rawValidActions.some(({ action }) => candidateMatchesSpec(option.then, action, matchCtx, this.skillTypeIndex))) {
+              kind = "budget"
+            } else {
+              kind = classifyThenMissKind(option.then, validActionList, this.skillTypeIndex, matchCtx, allActionList)
+            }
+            optionFailures.push({ optionIndex, kind })
+          }
+        }
         if (matches.length === 0) {
+          // 方向一：整条链全部被战术否决 ⇒ 沿用既有 veto 语义（不记 thenMiss、不消费/中止脚本步）。
+          const allVeto = hasThenChain && optionFailures.length > 0 && optionFailures.every((failure) => failure.kind === "veto")
+          if (allVeto) {
+            if (rule.scope === "script") scriptDead[layerIndex] = true
+            continue
+          }
           // A proven tactical veto is not a missed rule condition, and does not consume/abort a script step.
-          if (blocked.size && [...blocked].some(i => candidateMatchesSpec(rule.then, actions[i], matchCtx, this.skillTypeIndex))) {
+          if (!hasThenChain && blocked.size && [...blocked].some(i => candidateMatchesSpec(rule.then, actions[i], matchCtx, this.skillTypeIndex))) {
             // Keep the persistent script cursor at this step; do not jump ahead to later steps this beat.
             if (rule.scope === "script") scriptDead[layerIndex] = true
             continue
@@ -2289,6 +2504,9 @@ export class PlanPlayerIO implements PlayerIO {
           if (budgetFilteredPool
             && rawValidActions.some(({ action }) => candidateMatchesSpec(rule.then, action, matchCtx, this.skillTypeIndex))) {
             thenMissBudget.push(key)
+          }
+          if (hasThenChain) {
+            thenChainMisses.push({ ruleKey: key, totalOptions: thenOptions.length, optionFailures })
           }
           if (rule.scope === "script") {
             // 脚本步 then 零命中（§4.2 主循环脚本分支 / §4.4）：**照常**记 thenMiss（上面已记），
@@ -2321,8 +2539,10 @@ export class PlanPlayerIO implements PlayerIO {
           }
           continue
         }
+        const winningOption = thenOptions[matchedOptionIndex]!
+        const winningThen = winningOption.then
         const best = matches
-          .map((m) => ({ m, score: candidateTieBreakScore(rule.then, m.action, matchCtx) }))
+          .map((m) => ({ m, score: candidateTieBreakScore(winningThen, m.action, matchCtx) }))
           .sort((a, b) => (hand?.compare(a.m.action, b.m.action) ?? 0) || b.score - a.score || a.m.index - b.m.index)[0].m
         // 剩余回合资源规划器（spend-planner P2）：**先于**门控搜索（§5.1 优先级）。
         // 规划器只在"树选了零值收尾动作（declareEnd / elementalTuning）而本拍另有**正值可付**
@@ -2402,7 +2622,7 @@ export class PlanPlayerIO implements PlayerIO {
         // spend-planner P2：规划器改写同理——`sets` / `setsTurn` **只在动作真的被执行时置位**
         // （§6 末条），两条改写路径共用同一判据。
         const flagsSet = spend.override === null && gated.override === null && localSearchOverride === null
-          ? this.applyRuleFlags(rule)
+          ? this.applyRuleFlags(rule, winningOption)
           : undefined
         const intentFields = this.intentFieldsOf(intentBundle, layerIndex)
         // 方案 B P1：本条目所属层的脚本事件（无事件 ⇒ {}，键省略）
@@ -2412,6 +2632,21 @@ export class PlanPlayerIO implements PlayerIO {
         // 上下文 = **本规则所属层**的求值上下文（与规则 `when` 同一份：phaseId 是该层
         // activePhase，序列字段是本拍集合）——分支条件因此能用与规则完全一致的词表求值。
         const chanceIndex = this.chanceOverrideOf(validActions, ctx)
+        const matchedRule = {
+          scope: rule.scope,
+          priority: rule.priority,
+          reason: rule.reason,
+          // WP1：V3 下意图局部规则记录**归属层**（general / single:<label>）⇒ 下游
+          // 全部经 formatRuleKey 的消费侧自动拼出分层意图键；缺省逐字节等于旧实现。
+          ...(attribution.layer !== undefined ? { layer: attribution.layer } : {}),
+          ...(attribution.layerLabel !== undefined ? { layerLabel: attribution.layerLabel } : {}),
+          // intent 局部规则（§4.4）：V3 下 layer = 归属层 + intentId ⇒ 键
+          // `general:intent:<id>:global:<p>`；旧口径 layer = "intent" ⇒ `intent:<id>:global:<p>`
+          ...(rule.intentId !== undefined ? { intentId: rule.intentId } : {}),
+          // 方案 B P1：脚本步 ⇒ 同键面上的步序（键 = `intent:<id>:script:<k>`）
+          ...(rule.scope === "script" && rule.scriptStep !== undefined ? { scriptStep: rule.scriptStep } : {}),
+          // PlanTraceEntry 的历史联合尚未包含 reflex；运行时键面在此扩展，旧 scope 形状不变。
+        } as unknown as PlanTraceEntry["matchedRule"]
         this.addTrace({
           round: state.roundNumber,
           turn: state.currentTurn,
@@ -2420,27 +2655,14 @@ export class PlanPlayerIO implements PlayerIO {
           // 命中 global 规则时 = 该规则所属层的 activePhase
           phaseId: rule.scope === "phase" ? (rule.phaseId ?? null) : ctx.phaseId,
           candidateCount: validActions.length,
-          matchedRule: {
-            scope: rule.scope,
-            priority: rule.priority,
-            reason: rule.reason,
-            // WP1：V3 下意图局部规则记录**归属层**（general / single:<label>）⇒ 下游
-            // 全部经 formatRuleKey 的消费侧自动拼出分层意图键；缺省逐字节等于旧实现。
-            ...(attribution.layer !== undefined ? { layer: attribution.layer } : {}),
-            ...(attribution.layerLabel !== undefined ? { layerLabel: attribution.layerLabel } : {}),
-            // intent 局部规则（§4.4）：V3 下 layer = 归属层 + intentId ⇒ 键
-            // `general:intent:<id>:global:<p>`；旧口径 layer = "intent" ⇒ `intent:<id>:global:<p>`
-            ...(rule.intentId !== undefined ? { intentId: rule.intentId } : {}),
-            // 方案 B P1：脚本步 ⇒ 同键面上的步序（键 = `intent:<id>:script:<k>`）
-            ...(rule.scope === "script" && rule.scriptStep !== undefined ? { scriptStep: rule.scriptStep } : {}),
-          },
+          matchedRule,
           fallbackUsed: false,
           // L1-3/L1-5 K1b：命中规则声明 `scoreWeights` 时落逐特征分数分解（未声明 ⇒ undefined
           // ⇒ summarizeAction 不落键，chosen 形状逐字节不变）。注意分解描述的是**实际执行**的
           // 动作（spend/search 改写路径下 = 被改写后的动作，不是 tie-break 胜者）——这正是
           // 归因需要的读数（"这一拍执行的动作按本规则的权重值多少"）。
           chosen: {
-            ...summarizeAction(chosenAction, matchCtx, candidateTieBreakBreakdown(rule.then, chosenAction, matchCtx)),
+            ...summarizeAction(chosenAction, matchCtx, candidateTieBreakBreakdown(winningThen, chosenAction, matchCtx)),
             // L1-9 收尾批：本拍实际支付的净骰数（恒落键，含 0；见 trace.ts 的同名字段注记）
             diceSpent,
             // 增量可选键：仅当本拍求值前计数非 0 且已被窗口切换清零时落键（回放侧显式归零点）
@@ -2451,6 +2673,17 @@ export class PlanPlayerIO implements PlayerIO {
           thenMissPreviewFiltered,
           thenMissDisabled,
           thenMissBudget,
+          ...(thenChainMisses.length > 0 ? { thenChainMisses } : {}),
+          // 方向一：仅带 `thenFallbacks` 的规则落 thenChain（缺省 ⇒ 条目形状逐字节不变）
+          ...(hasThenChain
+            ? {
+              thenChain: {
+                optionIndex: matchedOptionIndex,
+                totalOptions: thenOptions.length,
+                optionFailures,
+              },
+            }
+            : {}),
           // F1：仅该规则置了 flag 才落该字段（旧条目形状不变）
           ...(flagsSet !== undefined ? { flagsSet } : {}),
           // 方案 B P1：本条目所属层的脚本事件（无事件 ⇒ 键省略）
@@ -2492,6 +2725,13 @@ export class PlanPlayerIO implements PlayerIO {
             : localSearchOverride !== null
               ? { chosenActionIndex: localSearchOverride.index, usedDice }
               : { chosenActionIndex: chanceIndex ?? best.index, usedDice }
+      }
+
+      // 无任何 phase/global 规则可走（或仅有意图头规则且全部未命中）：在真正落到
+      // fallback 之前同样给 Arm 2 一次试选机会。
+      if (!preFallbackConsidered && this.intentExecutionPolicy === "pre-fallback/1") {
+        const borrowed = tryPreFallbackOnce()
+        if (borrowed !== null) return borrowed
       }
 
       this.actionsTakenThisTurn = actionsSoFar
@@ -2566,6 +2806,7 @@ export class PlanPlayerIO implements PlayerIO {
         spendFallback,
         nativeFallback,
         localSearchFallbackOverride,
+        thenChainMisses,
       )
     } catch (e) {
       return this.applyActionFallback(method, allActions, validActions, null, [
@@ -2848,6 +3089,8 @@ export class PlanPlayerIO implements PlayerIO {
      */
     nativeChoice?: { selected: IndexedAction; pool: IndexedAction[] },
     localSearchOverride: LocalSearchActionCandidate | null = null,
+    /** 方向一（`thenFallbacks`）：整链失败归因（缺省 [] ⇒ 键省略，旧条目形状不变） */
+    thenChainMisses: PlanTraceEntry["thenChainMisses"] = [],
   ): { chosenActionIndex: number; usedDice: PbDiceType[] } {
     const policy = this.fallbackPlan().fallback.policy
     // c4（2026-09-19 P1）：无效化避让——第二腿排序与 validActions[0] 兜底只看"可用池"，
@@ -2915,6 +3158,7 @@ export class PlanPlayerIO implements PlayerIO {
       thenMissPreviewFiltered,
       thenMissDisabled,
       thenMissBudget,
+      ...(thenChainMisses !== undefined && thenChainMisses.length > 0 ? { thenChainMisses } : {}),
       ...intentFields,
       // 方案 B P1：fallback 条目同样落脚本事件键（无事件 ⇒ 键省略，旧形状不变）
       ...(scriptFields !== undefined ? { script: scriptFields } : {}),
@@ -3379,6 +3623,219 @@ export class PlanPlayerIO implements PlayerIO {
   }
 
   /**
+   * Arm 2（`pre-fallback/1`）：在独立只读副本上按 `index.entryOrder` 试选同层其他
+   * `entry_when` 成立的就绪意图。每个候选意图使用其自身 `handPolicy`（叠合全局
+   * `handPolicy`）重新过滤**未经过当前活跃意图 handPolicy** 的合法候选池；只考察其
+   * 脚本步（`resolveScriptSteps` 作用于复制的槽位，绝不改写原槽位）与局部规则。
+   * 返回首个产出非空可执行动作的提议；无候选或全部为空 ⇒ null。
+   *
+   * 绝不修改 `this.intentSlots`、`this.gameFlags`/`turnFlags` 或任何计划对象。
+   */
+  private tryPreFallbackBorrow(input: {
+    layers: readonly IntentLayerDef[]
+    layerCtxs: readonly PlanFieldContext[]
+    layerPhaseIds: readonly (string | null)[]
+    intentBundle: IntentStepBundle
+    matchCtx: ActionMatchContext
+    pool: readonly IndexedAction[]
+    state: PbViewState
+    actionsSoFar: number
+  }): PreFallbackBorrow | null {
+    const { layers, layerCtxs, intentBundle, matchCtx, pool, state } = input
+    try {
+      for (let layerIndex = 0; layerIndex < layers.length; layerIndex++) {
+        const spec = layers[layerIndex]
+        const ctx = layerCtxs[layerIndex]
+        const index = buildIntentIndex(intentsOf(spec.plan))
+        if (index === null) continue
+        const slot = this.intentSlots.get(spec.slotKey) ?? emptyIntentSlot()
+        const currentId = intentBundle.refs[layerIndex]?.intent?.id ?? slot.currentIntentId
+        const intentAttribution: { layer?: RuleLayer; layerLabel?: string } = this.evolutionV3 && spec.layer !== undefined
+          ? { layer: spec.layer, ...(spec.layerLabel !== undefined ? { layerLabel: spec.layerLabel } : {}) }
+          : { layer: "intent" }
+        // 必须使用该层当前活跃意图 handPolicy 之外的原始合法池（预算闸已滤、blocked 已滤）
+        for (const candidate of index.entryOrder) {
+          if (candidate.id === currentId) continue
+          if (!evaluateWhenAll(candidate.entry_when, ctx)) continue
+          const trialHand = this.hasHandPolicy
+            ? resolveHandPolicy(layers.map((layer, j) => ({
+              global: layer.plan.handPolicy,
+              ctx: layerCtxs[j],
+              active: j === layerIndex
+                ? candidate.handPolicy
+                : intentsOf(layer.plan)?.find(node => node.id === (intentBundle.refs[j]?.intent?.id ?? this.intentSlots.get(layer.slotKey)?.currentIntentId))?.handPolicy,
+            })), matchCtx)
+            : null
+          const trialActions = trialHand === null ? [...pool] : pool.filter(({ action }) => trialHand.allows(action))
+          if (trialActions.length === 0) continue
+          const bestOf = (then: DecisionRuleV1["then"]): IndexedAction | null => {
+            const matches = trialActions.filter(({ action }) =>
+              candidateMatchesSpec(then, action, matchCtx, this.skillTypeIndex))
+            if (matches.length === 0) return null
+            return matches
+              .map((m) => ({ m, score: candidateTieBreakScore(then, m.action, matchCtx) }))
+              .sort((a, b) => (trialHand?.compare(a.m.action, b.m.action) ?? 0) || b.score - a.score || a.m.index - b.m.index)[0].m
+          }
+          // ① 脚本步（只读复制槽位：全新激活态 = 游标 0、未作废）
+          const steps = candidate.script?.steps
+          if (Array.isArray(steps) && steps.length > 0) {
+            const trialSlot: IntentSlotState = {
+              currentIntentId: candidate.id,
+              actionsSinceEntry: 0,
+              scriptStepIndex: 0,
+              scriptAborted: false,
+            }
+            const resolution = resolveScriptSteps({
+              intent: candidate,
+              slot: trialSlot,
+              evalAll: (when) => evaluateWhenAll(when, ctx),
+            })
+            if (resolution.step !== null) {
+              const { index: stepIndex, step } = resolution.step
+              const chosen = bestOf(step.then)
+              if (chosen !== null) {
+                const rule = {
+                  priority: stepIndex,
+                  ...(step.checkpoint !== undefined ? { when: step.checkpoint } : {}),
+                  then: step.then,
+                  reason: step.reason,
+                  scope: "script" as const,
+                  layer: "intent" as const,
+                  intentId: candidate.id,
+                  scriptStep: stepIndex,
+                  ...(step.on_step_miss !== undefined ? { onStepMiss: step.on_step_miss } : {}),
+                } as unknown as ScopedRule
+                return {
+                  layerIndex,
+                  fromIntentId: currentId,
+                  intentId: candidate.id,
+                  rule,
+                  attribution: intentAttribution,
+                  chosen,
+                  poolSize: trialActions.length,
+                  ruleKey: ruleKeyOf(rule, intentAttribution),
+                }
+              }
+              // 与生产主循环一致：本拍脚本步 then 零命中后不再同拍重试后续步，交回局部规则。
+            }
+          }
+          // ② 局部规则（与 combinedChain 相同排序：priority 升序、稳定）
+          const localRules = [...(candidate.rules ?? [])]
+            .map((rule, order) => ({ rule, order }))
+            .sort((a, b) => a.rule.priority - b.rule.priority || a.order - b.order)
+            .map((x) => x.rule)
+          for (const localRule of localRules) {
+            if (!evaluateWhenAll(localRule.when, ctx)) continue
+            const chosen = bestOf(localRule.then)
+            if (chosen === null) continue
+            const rule = {
+              ...localRule,
+              scope: "global" as const,
+              layer: "intent" as const,
+              intentId: candidate.id,
+            } as unknown as ScopedRule
+            return {
+              layerIndex,
+              fromIntentId: currentId,
+              intentId: candidate.id,
+              rule,
+              attribution: intentAttribution,
+              chosen,
+              poolSize: trialActions.length,
+              ruleKey: ruleKeyOf(rule, intentAttribution),
+            }
+          }
+        }
+      }
+      return null
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Arm 2：提交一次回落前借用（单拍语义）。
+   *
+   * - 保持原活跃意图指针 / `actionsSinceEntry` / 脚本游标不变（不调用
+   *   `noteIntentActionConsumed`，不调用 `noteScriptExhausted`，不写 `intentSlots`）；
+   * - 仅获选规则提交 `sets` / `setsTurn`（`applyRuleFlags`）与动作消费簿记
+   *   （`actionsTakenThisTurn` / `recordChosenAction` 的净骰数与 `lastActionCase`）；
+   * - 不推进游戏引擎；trace 条目 `matchedRule` = 获选局部规则，`intentPolicy` 记录借用来源。
+   */
+  private commitPreFallbackBorrow(input: {
+    borrow: PreFallbackBorrow
+    state: PbViewState
+    phaseId: string | null
+    actionsSoFar: number
+    intentBundle: IntentStepBundle
+    thenMiss: string[]
+    thenMissAvailability: string[]
+    thenMissPreviewFiltered: string[]
+    thenMissDisabled: string[]
+    thenMissBudget: string[]
+    budgetGate: DiceBudgetGateOutcome
+  }): { chosenActionIndex: number; usedDice: PbDiceType[] } {
+    const { borrow, state, phaseId, actionsSoFar, intentBundle, budgetGate } = input
+    const { chosen, rule, attribution, layerIndex } = borrow
+    const usedDice = [...chosen.action.autoSelectedDice] as PbDiceType[]
+    this.actionsTakenThisTurn = actionsSoFar
+    const { diceSpent, diceSpentReset } = this.recordChosenAction(chosen.action, usedDice)
+    const flagsSet = this.applyRuleFlags(rule)
+    const borrowMatchCtx = this.buildMatchContext(state)
+    const matchedRule = {
+      scope: rule.scope,
+      priority: rule.priority,
+      reason: rule.reason,
+      ...(attribution.layer !== undefined ? { layer: attribution.layer } : {}),
+      ...(attribution.layerLabel !== undefined ? { layerLabel: attribution.layerLabel } : {}),
+      ...(rule.intentId !== undefined ? { intentId: rule.intentId } : {}),
+      ...(rule.scope === "script" && rule.scriptStep !== undefined ? { scriptStep: rule.scriptStep } : {}),
+    } as unknown as PlanTraceEntry["matchedRule"]
+    const intentFields = this.intentFieldsOf(intentBundle, layerIndex)
+    const policy: IntentPolicyTrace = {
+      policy: "pre-fallback/1" as const,
+      preFallbackBorrow: {
+        fromIntentId: borrow.fromIntentId,
+        intentId: borrow.intentId,
+        ruleKey: borrow.ruleKey,
+        ruleScope: rule.scope,
+        priority: rule.priority,
+        ...(rule.scriptStep !== undefined ? { scriptStep: rule.scriptStep } : {}),
+        ...(attribution.layer !== undefined ? { layer: attribution.layer } : {}),
+        candidateCount: borrow.poolSize,
+      },
+    }
+    this.addTrace({
+      round: state.roundNumber,
+      turn: state.currentTurn,
+      method: "action",
+      phaseId,
+      candidateCount: borrow.poolSize,
+      matchedRule,
+      fallbackUsed: false,
+      chosen: {
+        ...summarizeAction(chosen.action, borrowMatchCtx, candidateTieBreakBreakdown(rule.then, chosen.action, borrowMatchCtx)),
+        diceSpent,
+        ...(diceSpentReset ? { diceSpentReset: true as const } : {}),
+      },
+      thenMiss: input.thenMiss,
+      thenMissAvailability: input.thenMissAvailability,
+      thenMissPreviewFiltered: input.thenMissPreviewFiltered,
+      thenMissDisabled: input.thenMissDisabled,
+      thenMissBudget: input.thenMissBudget,
+      ...(flagsSet !== undefined ? { flagsSet } : {}),
+      ...(intentBundle.notes.length > 0 ? { notes: [...intentBundle.notes] } : {}),
+      ...intentFields,
+      intentPolicy: policy,
+      ...budgetGate.traceFields,
+      threat: this.threatSnapshot(),
+      ...this.oppEstimateTraceFields(),
+    })
+    this.noteChanceFinalRuleKey(borrow.ruleKey)
+    return { chosenActionIndex: chosen.index, usedDice }
+  }
+
+  /**
    * A) 判定 → B) 边 → C) 多入口恢复（§4.2，逐层）+ D) 脚本解析（方案 B P1）。状态机
    * 与脚本解析实现在 intent-machine.ts（与 plan-replay 静态回放**同一构造点**，§4.5 要点 3）。
    *
@@ -3432,6 +3889,9 @@ export class PlanPlayerIO implements PlayerIO {
           slot,
           evalAll: (when) => evaluateWhenAll(when, ctx),
           evalAny: (when) => evaluateWhenAny(when, ctx),
+          // Arm 1 入口重评只作用于"进入规则链"的决策点；no_valid_action 早退
+          // （resolveScripts=false）只跑既有 A–C，不重评。
+          executionPolicy: resolveScripts ? this.intentExecutionPolicy : "default",
         })
         const intent = {
           id: step.activeIntentId,
@@ -3447,6 +3907,9 @@ export class PlanPlayerIO implements PlayerIO {
         refs.push({
           intent,
           ...(step.verdict !== null ? { intentVerdict: step.verdict } : {}),
+          ...(step.reeval !== undefined && this.intentExecutionPolicy === "entry-reeval/1"
+            ? { intentPolicy: { policy: "entry-reeval/1" as const, reevalSwitch: { from: step.reeval.from, to: step.reeval.to } } }
+            : {}),
         })
         const active = step.activeIntentId === null ? null : index.byId.get(step.activeIntentId) ?? null
         localRules.push(
@@ -4051,13 +4514,19 @@ export class PlanPlayerIO implements PlayerIO {
    * 标注（形如 `game:foo` / `turn:bar`），无 flag 时返回 undefined（条目省略该字段）。
    * fallback 路径不调用本函数（fallback 不置任何 flag）。
    */
-  private applyRuleFlags(rule: ScopedRule): string[] | undefined {
+  private applyRuleFlags(
+    rule: ScopedRule,
+    option?: Pick<ThenFallbackOptionV1, "sets" | "setsTurn">,
+  ): string[] | undefined {
     const flags: string[] = []
-    for (const name of rule.sets ?? []) {
+    // 方向一：`sets` / `setsTurn` 严格绑定获选项（次选获选时绝不写首选规则的旗标）。
+    const sets = option !== undefined ? option.sets : rule.sets
+    const setsTurn = option !== undefined ? option.setsTurn : rule.setsTurn
+    for (const name of sets ?? []) {
       this.gameFlags.add(name)
       flags.push(`game:${name}`)
     }
-    for (const name of rule.setsTurn ?? []) {
+    for (const name of setsTurn ?? []) {
       this.turnFlags.add(name)
       flags.push(`turn:${name}`)
     }

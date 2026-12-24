@@ -32,6 +32,33 @@ import type { TieBreakBreakdown } from "./action-match.js"
 import type { PlanExprLayerKey } from "./expression/types.js"
 
 /**
+ * 执行策略（`intentExecutionPolicy`）的增量 trace 记录。
+ *
+ * **仅当**调用方显式选择了 `entry-reeval/1` 或 `pre-fallback/1` 且本决策点真的发生
+ * 重评切换 / 回落前借用时才落键；缺省 `default` 模式**整个键省略**（旧 trace 逐字节
+ * 不变）。字段只作诊断读数，不参与回放状态机。
+ */
+export interface IntentPolicyTrace {
+  policy: "entry-reeval/1" | "pre-fallback/1"
+  /** Arm 1：进入规则链前按 `entryOrder` 重评入口并切换了意图 */
+  reevalSwitch?: { from: string; to: string }
+  /** Arm 2：回落前在独立副本上从其他就绪意图借用一个可执行局部动作 */
+  preFallbackBorrow?: {
+    /** 借用发生前本层活跃意图（可能为 null） */
+    fromIntentId: string | null
+    /** 产出该动作的就绪意图 */
+    intentId: string
+    /** 获选规则键（与 matchedRule 同源） */
+    ruleKey: string
+    ruleScope: string
+    priority: number
+    scriptStep?: number
+    layer?: string
+    candidateCount: number
+  }
+}
+
+/**
  * lean 模式（traceSignatures="lean"）的签名指针算法：整份 stateSignature 的
  * sha256 前 16 hex（64 位）。同 seed 确定性对局下签名内容唯一，碰撞概率可忽略；
  * 反查（sig-backfill.ts）按 state log 暂停点重算签名后以同算法匹配。
@@ -47,7 +74,7 @@ export function sigHashOf(sig: string): string {
  * P2-7（mutation 流折叠归因）事件类（见 `PlanTraceEntry.infoFlow` 的口径注释）：
  * - `create`：createEntity（含造牌入手）；
  * - `remove`：removeEntity（弃置/打出/调和/溢出/顶替… 全套因果，reason 非 UNSPECIFIED）；
- * - `move`：moveEntity 的白名单归因（draw / steal / swap / undraw / switch）；
+ * - `move`：moveEntity 的白名单归因（draw / steal / swap / undraw / switch / equip / createSupport）；
  * - `var`：modifyEntityVar（digest 状态行未逐点渲染的变量）；
  * - `more`：**渲染用溢出标记**（不是引擎事件）：本段被 12 项护栏丢弃的事件数。
  */
@@ -69,9 +96,9 @@ export type InfoFlowArea = "character" | "status" | "summon" | "support" | "hand
  *   `0` = 引擎脱敏（对手手牌/牌堆 hidden，core/src/io.ts:485-486 把 definitionId 置 0）
  *   ⇒ 渲染 `?`；`more` 项无；
  * - `area`：事件所在区域（`create`/`remove` = 所在区；`move` = **来源区**）；UNSPECIFIED 不落键；
- * - `reason`：因果短名。`move` = draw｜steal｜swap｜undraw｜switch；`remove` = disposed｜
- *   played｜played-no-effect｜drawn｜tuning｜overflow｜equip-overridden｜support-overridden｜
- *   target-of-support（英文短名与枚举的逐项映射见 plan-player-io.ts 的两张表）；
+ * - `reason`：因果短名。`move` = draw｜steal｜swap｜undraw｜switch｜equip｜createSupport；
+ *   `remove` = disposed｜played｜played-no-effect｜drawn｜tuning｜overflow｜equip-overridden｜
+ *   support-overridden｜target-of-support（英文短名与枚举的逐项映射见 plan-player-io.ts 的两张表）；
  * - `toArea` / `toWho`：仅 `move`（落点区 / 落点玩家侧）；
  * - `count`：连续同键事件折叠计数（**缺省 = 1**，JSON 不落 1）；
  * - `varName` / `from` / `to` / `dir`：仅 `var`——变量名、折叠段**首值**（段前已知值；
@@ -94,7 +121,7 @@ export interface InfoFlowItem {
 }
 
 /**
- * L1-10（整局计数 `opp.cardPlayedThisGame.<defId>`）的**唯一口径**：对手**可见**的
+ * L1-10（整局计数 `opp.cardPlayedThisGame.<defId>`）**唯一口径**之一：对手**可见**的
  * "打出 / 弃置" `removeEntity` 原因短名集合（名字域见 {@link InfoFlowItem.reason}）。
  *
  * - `played` / `played-no-effect`（`eventCardPlayed` / `eventCardPlayNoEffect`）：事件牌
@@ -105,30 +132,48 @@ export interface InfoFlowItem {
  *
  * **不收**：`drawn`（抽牌：牌库 → 手牌的流出，不是打出也不是弃置）、`tuning` /
  * `overflow`（core/src/io.ts:354-357 对**对手**的手牌/牌堆这两种原因把 `definitionId`
- * 置 0 ⇒ 物理不可见，恒 defId = 0）。
+ * 置 0 ⇒ 物理不可见，恒 defId = 0；装备顶替的旧装备也走 `overflow`，同属替换废件）。
  *
- * 口径纪律：本集合是"可见性"的判据，**不是**"对手所有打出"的判据——装备 / 支援 / 天赋
- * 牌的打出走 `moveEntity`（reason equip / createSupport），不在本通道里；本字段因此是
- * 对手打出面的**可见子集**（宁少不错，方向 = 下界）。
+ * 口径纪律：本集合只覆盖 `removeEntity` 通道；装备 / 支援 / 天赋牌从手牌公开上场走
+ * `moveEntity`（见 {@link OPP_REVEALED_PLAY_MOVE_REASONS}），两条通道合起来才是"对手
+ * 公开打出 / 弃置"的完整口径（宁少不错：不可见的事件不猜）。
  */
 export const OPP_REVEALED_PLAY_REASONS: ReadonlySet<string> = new Set([
   "played", "played-no-effect", "disposed", "support-overridden", "equip-overridden", "target-of-support",
 ])
 
 /**
- * 单条 infoFlow 项是否为"对手**可见**打出/弃置"（L1-10）。三条同时成立：
- * ① 事件类 = `remove`；② `who` = 对手侧；③ reason ∈ {@link OPP_REVEALED_PLAY_REASONS}
- * 且 `defId > 0`（引擎已按可见性把不可见的 defId 置 0 ⇒ `> 0` 即"真被揭示"）。
+ * L1-10（整局计数 `opp.cardPlayedThisGame.<defId>`）**唯一口径**之二：对手从手牌**公开
+ * 上场**的 `moveEntity` 原因短名集合（core 的 `MoveEntityM.reason` = equip / createSupport，
+ * 与 core/src/io.ts 的 `REASON_MAP` 逐项对应；短名见 plan-player-io.ts 的 move 表）。
+ * 装备 / 支援 / 天赋牌打出时由「手牌 → 角色区 / 支援区」的 `moveEntity` 完成（不是
+ * `removeEntity`），此前这一通道未被计入 ⇒ 公开信息漏计（任务 6）。
+ *
+ * **来源区必须是 hand**（判据见 {@link isOppRevealedPlay}）：牌库 / 牌堆 / 场上流转与
+ * 衍生附着（`createEntity` 造出的装备 / 支援）不是"从手牌打出"。
+ */
+export const OPP_REVEALED_PLAY_MOVE_REASONS: ReadonlySet<string> = new Set(["equip", "createSupport"])
+
+/**
+ * 单条 infoFlow 项是否为"对手**可见**打出/弃置"（L1-10）。共同前提：`who` = 对手侧且
+ * `defId > 0`（引擎已按可见性把不可见的 defId 置 0 ⇒ `> 0` 即"真被揭示"）。事件类分两条通道：
+ * ① `remove`：reason ∈ {@link OPP_REVEALED_PLAY_REASONS}（事件牌打出 / 可见弃置 / 顶替）；
+ * ② `move`：reason ∈ {@link OPP_REVEALED_PLAY_MOVE_REASONS}、**来源区 = hand** 且落点区 =
+ *    character / support（装备 / 支援 / 天赋牌从手牌公开上场）。
  *
  * **单一实现**：执行期计数（plan-player-io 的 mutation 捕获，构造同形项后喂本函数）与
- * 静态回放（plan-replay 从 trace 条目的 `infoFlow` 取数）共用本判据，不各写一套。
+ * 静态回放（新 trace 消费执行期落盘的 `oppCardPlayedDefIds` 精确增量；旧 trace 无该键时
+ * 回退从 `infoFlow` 取数）共用本判据，不各写一套。
  */
 export function isOppRevealedPlay(item: InfoFlowItem, oppSide: 0 | 1): boolean {
-  return item.kind === "remove"
-    && item.who === oppSide
-    && item.reason !== undefined
-    && OPP_REVEALED_PLAY_REASONS.has(item.reason)
-    && (item.defId ?? 0) > 0
+  if (item.who !== oppSide || (item.defId ?? 0) <= 0 || item.reason === undefined) return false
+  if (item.kind === "remove") return OPP_REVEALED_PLAY_REASONS.has(item.reason)
+  if (item.kind === "move") {
+    return item.area === "hand"
+      && OPP_REVEALED_PLAY_MOVE_REASONS.has(item.reason)
+      && (item.toArea === "character" || item.toArea === "support")
+  }
+  return false
 }
 
 /**
@@ -273,6 +318,20 @@ export interface TacticalSolverTrace {
 }
 
 export interface PlanTraceEntry {
+  /**
+   * 方向一（`thenFallbacks`）**增量可选键**：仅当命中/尝试的规则声明了 `thenFallbacks`
+   * 时落键。`optionIndex` = 获选项序号（0 = 首选 `rule.then`，>=1 = 真实备选恢复）；
+   * `optionFailures` = 获选前每个失败选项的失败原因（`veto` 战术否决 / `budget` 预算拦截 /
+   * `availability` / `preview-filtered` / `disabled` / `constraint` 四类 `classifyThenMissKind`
+   * 未匹配）。未声明 `thenFallbacks` 的规则完全省略。
+   */
+  thenChain?: ThenChainTraceV1
+  /**
+   * 方向一（`thenFallbacks`）**增量可选键**：整条链全部失败时记录各失败链的父规则键与逐项
+   * 失败原因（供漏斗统计）。所有选项均因 `veto` 被挡时不记（沿用 veto 不落 thenMiss 语义）。
+   * 未声明 `thenFallbacks` 的规则完全省略。
+   */
+  thenChainMisses?: ThenChainMissV1[]
   endPhaseSnapshot?: import("./end-phase-engine.js").EndPhaseEngineSnapshot
   seq: number
   round: number
@@ -291,6 +350,17 @@ export interface PlanTraceEntry {
   /** Bounded zero-omniscience local search reading (`GamePlanV1.localSearch`). */
   localSearch?: import("./local-search.js").LocalSearchTrace
   method: "action" | "chooseActive" | "switchHands" | "rerollDice" | "selectCard"
+  /**
+   * 方向五 opt-in 读数：本决策点里 `cand.exists.*` 原子条件的实际评估次数
+   * （truthy/falsy/notEvaluable 与逐字段分布）。仅当计划引用 `cand.exists.*`
+   * 且求值发生在该点时落键（旧计划 trace 逐字节不变）。
+   */
+  candPredicateReads?: {
+    evaluated: number
+    truthy: number
+    notEvaluable: number
+    byField: Record<string, { evaluated: number; truthy: number; notEvaluable: number }>
+  }
   /** 预留：与 game_state_log 暂停点下标的对齐位，执行期恒为 null */
   stateLogIndex: number | null
   /** 决策时刻本玩家视角 state 的 JSON 签名；oracle 侧用 exposeState(side, state) 重算匹配。
@@ -637,7 +707,8 @@ export interface PlanTraceEntry {
    * **捕获白名单**（其余 $case 一律忽略：damage / applyAura / resetDice / handleEvent / …）：
    * - `createEntity` 全部（含造牌入手）；
    * - `removeEntity` 且 reason ≠ UNSPECIFIED（disposed / played / tuning / overflow / 顶替…）；
-   * - `moveEntity` 且 reason ∈ {draw, steal, swap, undraw, switch}（装备/支援流转由 create/remove 覆盖）；
+   * - `moveEntity` 且 reason ∈ {draw, steal, swap, undraw, switch, equip, createSupport}
+   *   （equip / createSupport = 装备 / 支援 / 天赋牌从手牌公开上场，同时是 L1-10 对手出牌计数的 move 通道）；
    * - `modifyEntityVar` 除 digest 状态行已逐点渲染的 `health` / `aura` / `alive` 外的全部变量
    *   （重复记录这三者会把真正缺归因的条目挤出 12 项护栏）。
    *
@@ -650,6 +721,22 @@ export interface PlanTraceEntry {
    * （JSON 形状与旧产物一致）。纯增量：**不进 finalize 统计**、不进 planStateSignature。
    */
   infoFlow?: InfoFlowItem[]
+  /**
+   * L1-10（F6）**精确增量键**（任务 6）：上一决策点之后、本决策点之前，对手**新计入**
+   * `opp.cardPlayedThisGame.<defId>` 的卡 defId 清单（逐副本）。
+   *
+   * 本键是执行期计数的**权威增量**（单一来源 = plan-player-io 的 mutation 捕获），与从
+   * `infoFlow` 派生的 `revealedOppCardDefIdsOf` 的区别（也是本键存在的原因）：
+   * - 已按**实体实例**去重：同一张牌从手牌 `moveEntity` 上场（equip / createSupport）计入
+   *   之后，之后同实体被 `removeEntity`（target-of-support / 弃置 / support-overridden…）
+   *   不再重复计入；没有本键、只看 infoFlow 的回放没有实体身份可比，会把同一张牌计两次；
+   * - 不受 infoFlow 折叠 / 12 项护栏影响（折叠与护栏只作用于证据渲染面）；
+   * - 为保持条目键面冻结，空数组**省略不落键**；由顶层 {@link PlanTraceFile.oppCardPlayedExact}
+   *   区分"新 trace 精确通道已启用（缺键 = 本段无新计入）"与"旧 trace（回退 `infoFlow`）"。
+   *
+   * 旧 trace 无此键 ⇒ 消费侧按可选处理；纯增量：不进 finalize 统计、不进 planStateSignature。
+   */
+  oppCardPlayedDefIds?: number[]
   /**
    * 决策侧**可见**读数（2026-10-26 证据可读性批）：本人骰面短名 + 本人手牌 definitionId
    * + 对手可见计数（载荷与可见性口径见 {@link DecisionView}）。
@@ -719,6 +806,10 @@ export interface PlanTraceEntry {
    * （success/fail/interrupt/max_actions_reached），否则聚合侧静默不计。
    */
   intentVerdict?: { id: string; verdict: IntentVerdictV2 }
+  /**
+   * 执行策略增量记录（缺省模式省略，旧 trace 逐字节不变）。
+   */
+  intentPolicy?: IntentPolicyTrace
   /**
    * 方案 B P1（§5.1）：本决策点的**脚本事件**（增量可选键，达到条件才落键）。
    * 与 `intent?{}` / `intentVerdict?{}` 同族：纯增量、**不进计数字段集合**（§5.2 的
@@ -867,6 +958,34 @@ export interface PlanTraceEntry {
      */
     layer?: PlanExprLayerKey
   }
+}
+
+/** 方向一（`thenFallbacks`）单个选项的失败原因（封闭集）。 */
+export type ThenChainFailureKindV1 =
+  | "veto"
+  | "budget"
+  | "availability"
+  | "preview-filtered"
+  | "disabled"
+  | "constraint"
+
+export interface ThenChainOptionFailureV1 {
+  optionIndex: number
+  kind: ThenChainFailureKindV1
+}
+
+/** 命中带 `thenFallbacks` 的规则时的选项选择读数。 */
+export interface ThenChainTraceV1 {
+  optionIndex: number
+  totalOptions: number
+  optionFailures: ThenChainOptionFailureV1[]
+}
+
+/** 带 `thenFallbacks` 的规则整链失败时的归因读数。 */
+export interface ThenChainMissV1 {
+  ruleKey: string
+  totalOptions: number
+  optionFailures: ThenChainOptionFailureV1[]
 }
 
 export interface PlanDecisionMethodCounts {
@@ -1081,6 +1200,12 @@ export interface PlanTraceFile {
   traceSignatures?: "lean"
   /** lean 模式的指针算法（与 SIG_HASH_ALGO 一致；仅在 traceSignatures="lean" 时携带） */
   sigHashAlgo?: typeof SIG_HASH_ALGO
+  /**
+   * L1-10（F6）精确增量通道启用标记：仅在构造了 `takeOppCardPlayedDefIds` 供给器时为 `true`。
+   * 条目上的空 `oppCardPlayedDefIds` 会省略不落键（保持条目键面冻结）；回放据此区分
+   * "新 trace（缺键 = 本段无新计入，不回退 `infoFlow`）"与"旧 trace（回退 `infoFlow`）"。
+   */
+  oppCardPlayedExact?: true
   entries: PlanTraceEntry[]
   summary: PlanTraceSummary
   /**
@@ -1201,6 +1326,13 @@ export class PlanTraceCollector {
      * chooseCard 等路径也不必改动。不传 = 旧行为（无 infoFlow 键）。
      */
     private readonly takeInfoFlow?: () => InfoFlowItem[] | undefined,
+    /**
+     * L1-10 对手出牌计数（精确增量）供给器（任务 6，可选）：每次 `add` 写入前调用一次，
+     * 返回**非空**数组时以增量可选键 `oppCardPlayedDefIds` 落盘；空数组或 undefined 时省略
+     * 条目键（保持条目键面冻结），由 `finalize()` 写入顶层 `oppCardPlayedExact: true` 区分
+     * 新旧 trace。执行期 = PlanPlayerIO 的去重后计数增量缓冲（唯一装配点）。
+     */
+    private readonly takeOppCardPlayedDefIds?: () => number[] | undefined,
   ) {}
 
   /**
@@ -1211,14 +1343,16 @@ export class PlanTraceCollector {
    * 返回引用让回写落在真正入库的对象上（`add` 会重建对象，改入参副本是无效的）。
    * 既有调用点忽略返回值 ⇒ 行为逐字节不变（纯增量）。
    */
-  add(entry: Omit<PlanTraceEntry, "seq" | "stateLogIndex" | "notes" | "thenMiss" | "thenMissAvailability" | "thenMissPreviewFiltered" | "thenMissDisabled" | "thenMissBudget" | "flagsSet" | "infoFlow" | "intent" | "intentVerdict" | "script" | "search" | "spend"> & { notes?: string[]; thenMiss?: string[]; thenMissAvailability?: string[]; thenMissPreviewFiltered?: string[]; thenMissDisabled?: string[]; thenMissBudget?: string[]; flagsSet?: string[]; infoFlow?: InfoFlowItem[]; intent?: PlanTraceEntry["intent"]; intentVerdict?: PlanTraceEntry["intentVerdict"]; script?: PlanTraceEntry["script"]; search?: PlanTraceEntry["search"]; spend?: PlanTraceEntry["spend"] }): PlanTraceEntry {
+  add(entry: Omit<PlanTraceEntry, "seq" | "stateLogIndex" | "notes" | "thenMiss" | "thenMissAvailability" | "thenMissPreviewFiltered" | "thenMissDisabled" | "thenMissBudget" | "thenChain" | "thenChainMisses" | "flagsSet" | "infoFlow" | "oppCardPlayedDefIds" | "intent" | "intentVerdict" | "intentPolicy" | "script" | "search" | "spend" | "candPredicateReads"> & { notes?: string[]; thenMiss?: string[]; thenMissAvailability?: string[]; thenMissPreviewFiltered?: string[]; thenMissDisabled?: string[]; thenMissBudget?: string[]; thenChain?: PlanTraceEntry["thenChain"]; thenChainMisses?: PlanTraceEntry["thenChainMisses"]; flagsSet?: string[]; infoFlow?: InfoFlowItem[]; oppCardPlayedDefIds?: number[]; intent?: PlanTraceEntry["intent"]; intentVerdict?: PlanTraceEntry["intentVerdict"]; intentPolicy?: PlanTraceEntry["intentPolicy"]; script?: PlanTraceEntry["script"]; search?: PlanTraceEntry["search"]; spend?: PlanTraceEntry["spend"]; candPredicateReads?: PlanTraceEntry["candPredicateReads"] }): PlanTraceEntry {
     // thenMissAvailability / thenMissPreviewFiltered / thenMissDisabled / flagsSet / infoFlow /
     // intent / intentVerdict / script / search / spend 为增量可选字段：空数组/undefined 不落盘
     // （全 constraint 的条目、未置 flag 的条目、无归因的条目、无意图层的条目、无脚本事件
     // 的条目、未接管的搜索/规划器条目与旧产物同形态）
-    const { thenMissAvailability = [], thenMissPreviewFiltered = [], thenMissDisabled = [], thenMissBudget = [], flagsSet = [], infoFlow: explicitInfoFlow, intent, intentVerdict, script, search, spend, ...rest } = entry
+    const { thenMissAvailability = [], thenMissPreviewFiltered = [], thenMissDisabled = [], thenMissBudget = [], thenChain, thenChainMisses = [], flagsSet = [], infoFlow: explicitInfoFlow, oppCardPlayedDefIds: explicitOppCardPlayedDefIds, intent, intentVerdict, intentPolicy, script, search, spend, candPredicateReads, ...rest } = entry
     // infoFlow 唯一取数点：显式传入优先（测试/旁路），否则问供给器（执行期 = PlanPlayerIO 缓冲）
     const infoFlow = explicitInfoFlow ?? this.takeInfoFlow?.()
+    // L1-10 精确增量唯一取数点：显式传入优先（测试/旁路），否则问供给器（执行期 = PlanPlayerIO）
+    const oppCardPlayedDefIds = explicitOppCardPlayedDefIds ?? this.takeOppCardPlayedDefIds?.()
     const stored: PlanTraceEntry = {
       seq: this.seq++,
       stateLogIndex: null,
@@ -1227,9 +1361,13 @@ export class PlanTraceCollector {
       ...rest,
       ...(intent !== undefined ? { intent } : {}),
       ...(intentVerdict !== undefined ? { intentVerdict } : {}),
+      ...(intentPolicy !== undefined ? { intentPolicy } : {}),
       ...(script !== undefined ? { script } : {}),
       ...(search !== undefined ? { search } : {}),
       ...(spend !== undefined ? { spend } : {}),
+      ...(candPredicateReads !== undefined ? { candPredicateReads } : {}),
+      ...(thenChain !== undefined ? { thenChain } : {}),
+      ...(thenChainMisses !== undefined && thenChainMisses.length > 0 ? { thenChainMisses } : {}),
       ...(thenMissAvailability.length > 0 ? { thenMissAvailability } : {}),
       ...(thenMissPreviewFiltered.length > 0 ? { thenMissPreviewFiltered } : {}),
       ...(thenMissDisabled.length > 0 ? { thenMissDisabled } : {}),
@@ -1237,6 +1375,8 @@ export class PlanTraceCollector {
       ...(thenMissBudget.length > 0 ? { thenMissBudget } : {}),
       ...(flagsSet.length > 0 ? { flagsSet } : {}),
       ...(infoFlow !== undefined && infoFlow.length > 0 ? { infoFlow } : {}),
+      // 任务 6：空数组省略以保持条目键面冻结；顶层 oppCardPlayedExact: true 区分新旧 trace
+      ...(oppCardPlayedDefIds !== undefined && oppCardPlayedDefIds.length > 0 ? { oppCardPlayedDefIds } : {}),
     }
     this.entries.push(stored)
     return stored
@@ -1367,6 +1507,8 @@ export class PlanTraceCollector {
       ...(this.meta.gameVersion !== undefined ? { gameVersion: this.meta.gameVersion } : {}),
       // lean 签名模式（锦标赛产物瘦身）：缺省 full 不落任何新字段（旧格式逐字节不变）
       ...(this.meta.traceSignatures === "lean" ? { traceSignatures: "lean" as const, sigHashAlgo: SIG_HASH_ALGO } : {}),
+      // 任务 6：供给器存在时写入顶层精确通道标记（条目空数组省略，保持条目键面冻结）
+      ...(this.takeOppCardPlayedDefIds !== undefined ? { oppCardPlayedExact: true as const } : {}),
       entries: this.entries,
       summary: {
         result,

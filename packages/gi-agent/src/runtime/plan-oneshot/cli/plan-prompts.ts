@@ -155,6 +155,49 @@ function loadFragment(name: string): string {
   return loadPrompt(name).replace(/\n$/, "")
 }
 
+/** Remove the 2B marked blocks for legacy arms, or only their marker lines for opt-in arms. */
+function telemetryFragment(text: string, enabled: boolean): string {
+  if (enabled) return text.replace(/^<!-- v3-telemetry:(?:start|end) -->\n/gm, "")
+  return text.replace(/<!-- v3-telemetry:start -->\n[\s\S]*?<!-- v3-telemetry:end -->\n/g, "")
+}
+
+const TASK9_NEUTRAL_TO_LEGACY: ReadonlyArray<readonly [string, string]> = [
+  [
+    "- **Check every card class against the deck list** (ask \"when should I play this\" for each; write a rule if you have an answer): finishers (`kills`), the deck's own win-condition and resource-conversion lines, applying elements / triggering reactions, **support setup and draw (early-round economic investment)**, **equipment (weapon/artifact/talent)**, **food healing/buffs**, secret arts and key event card timing, switching to save a character, and **offensive rotation** (`switchActive` target uses a character defId).",
+    "- **Check every card class against the deck list** (ask \"when should I play this\" for each; write a rule if you have an answer): finishers (`kills`), full-energy burst, applying elements / triggering reactions, **support setup and draw (early-round economic investment)**, **equipment (weapon/artifact/talent)**, **food healing/buffs**, secret arts and key event card timing, switching to save a character, and **offensive rotation** (`switchActive` target uses a character defId).",
+  ],
+  [
+    "- Priority ordering advice: kill the opponent > avoid being killed > convert the deck's current win-condition or tempo advantage > reaction damage > resource development (draw/supports) > general offensive fallback. This is an audit order, not a prescribed archetype: summons, equipment, defensive attrition and burst decks should each judge conversion by their own card faces.",
+    "- Priority ordering advice: kill the opponent > avoid being killed > full-energy burst > reaction damage > resource development (draw/supports) > general offensive fallback.",
+  ],
+  [
+    "An intent is a **strategic situation you can re-enter**, for example \"convert this deck's prepared resources or board position\", \"cash the reaction window while the opponent's active carries this aura\", \"finish the kill line\", \"survive this round\".",
+    "An intent is a **strategic situation you can re-enter**, for example \"ramp this character's energy toward its burst\", \"cash the reaction window while the opponent's active carries this aura\", \"finish the kill line\", \"survive this round\".",
+  ],
+  [
+    "how would rounds 1–3 elemental application, resource conversion and board-development timing, summon/equipment uptime, damage output, and survival change?",
+    "how would rounds 1–3 elemental application, energy/burst timing, summon uptime, damage output, and survival change?",
+  ],
+  [
+    "matchup lethal and key-resource conversion timings",
+    "matchup lethal/burst timings",
+  ],
+  [
+    "protect key carries from real lethal and other high-impact threats",
+    "protect key carries from real lethal/burst threats",
+  ],
+  [
+    "- `expectedOpeningLedger`: the opening-window ledger the change is supposed to buy (resources committed or left on whom, which key win-condition or tempo milestone becomes reachable sooner);",
+    "- `expectedOpeningLedger`: the rounds-1–2 ledger the change is supposed to buy (dice spent, energy on whom, which burst lands one turn earlier);",
+  ],
+]
+
+/** Keep legacy prompt bytes while allowing the neutral task-9 wording as an opt-in surface. */
+export function task9PromptText(text: string, neutralized: boolean): string {
+  if (neutralized) return text
+  return TASK9_NEUTRAL_TO_LEGACY.reduce((out, [neutral, legacy]) => out.split(neutral).join(legacy), text)
+}
+
 /** 压缩提示词开关（`--compression-prompt on|off`；默认 on = 现行压缩行为） */
 export type CompressionPromptMode = "on" | "off"
 
@@ -867,6 +910,7 @@ function buildVariant(
   strategyForm: StrategyFormMode = "v1",
   decisionClauses: readonly DecisionClause[] = [],
   optionSequences: OptionSequencesMode = "off",
+  telemetryPrompt = false,
 ): string {
   const on = mode === "on"
   const seqOn = sequenceFields === "on"
@@ -890,8 +934,14 @@ function buildVariant(
     on ? COMPRESSION_PATCH_OPS : null,
   )
   // 序列设施写作纪律（author-system.md 的 Planning advice 列表续写；off = 占位行删除）
-  const withAdvice = fillSequenceSection(
+  const withTelemetryPatchOps = fillSequenceSection(
     filled,
+    "@@TELEMETRY_PATCH_OPS@@",
+    telemetryPrompt ? loadFragment("patch-composite-ops") : null,
+    "",
+  )
+  const withAdvice = fillSequenceSection(
+    withTelemetryPatchOps,
     "@@SEQUENCE_ADVICE@@",
     seqOn ? SEQUENCE_ADVICE : null,
     "",
@@ -931,11 +981,12 @@ function buildVariant(
     "@@DECISION_DISCIPLINE_REFLECT@@",
     reflectDisciplineFor(decisionClauses),
   )
-  return substPlaceholder(
-    substPlaceholder(withDecisionDiscipline, "{{PLAN_SCHEMA_SPEC}}", planSchemaSpec(sequenceFields, strategyForm, optionSequences)),
+  const completed = substPlaceholder(
+    substPlaceholder(withDecisionDiscipline, "{{PLAN_SCHEMA_SPEC}}", planSchemaSpec(sequenceFields, strategyForm, optionSequences, telemetryPrompt)),
     "{{GAME_RULES}}",
     GAME_RULES,
   )
+  return task9PromptText(completed, telemetryPrompt)
 }
 
 /**
@@ -952,7 +1003,7 @@ function buildVariant(
  * 时才填充；v2+off 时该占位行连同行尾删除 ⇒ v2 臂的系统提示词逐字节等于改动前
  * （`(v2, off)` 的四条 sha 基线与 `V2_BASELINE` 同值即为机械证明）。
  */
-export function planSchemaSpec(sequenceFields: SequenceFieldsMode = "on", strategyForm: StrategyFormMode = "v1", optionSequences: OptionSequencesMode = "off"): string {
+export function planSchemaSpec(sequenceFields: SequenceFieldsMode = "on", strategyForm: StrategyFormMode = "v1", optionSequences: OptionSequencesMode = "off", telemetryPrompt = false): string {
   const meshV2 = strategyForm === "v2"
     ? fillSequenceSection(
       MESH_V2_SPEC,
@@ -964,7 +1015,7 @@ export function planSchemaSpec(sequenceFields: SequenceFieldsMode = "on", strate
     fillSequenceSection(
       PLAN_SCHEMA_SPEC_TEMPLATE,
       "@@SEQUENCE_FIELDS@@",
-      sequenceFields === "on" ? SEQUENCE_FIELDS : null,
+      sequenceFields === "on" ? telemetryFragment(SEQUENCE_FIELDS, telemetryPrompt) : null,
     ),
     "@@V2_INTENT_SPEC@@",
     meshV2,
@@ -980,6 +1031,12 @@ export const GAME_RULES = loadPrompt("game-rules")
 const AUTHOR_TEMPLATE = loadPrompt("author-system")
 const REFLECT_TEMPLATE = loadPrompt("reflect-system")
 const REFLECT_ENGINE_ONLY_TEMPLATE = loadPrompt("reflect-system-engine-only")
+const REFLEX_RULES = loadFragment("reflex-rules")
+
+/** Opt-in read-only public candidate predicate docs (`--v3-cand-predicates`). */
+const CANDIDATE_PREDICATES = loadFragment("candidate-predicates")
+/** Opt-in in-rule fallback action chain docs (`--v3-then-fallbacks`). */
+const THEN_FALLBACKS = loadFragment("then-fallbacks")
 
 /** author 系统提示词（内含 {{PLAN_SCHEMA_SPEC}} / {{GAME_RULES}} 占位；on 态 = 压缩改造后 + 序列设施章节） */
 export const AUTHOR_SYSTEM_PROMPT = buildVariant(AUTHOR_TEMPLATE, "on", "on")
@@ -1003,11 +1060,20 @@ export function authorSystemPrompt(
   decisionClauses: readonly DecisionClause[] = [],
   optionSequences: OptionSequencesMode = "off",
   evolutionV3 = false,
+  telemetryPrompt = false,
+  /**
+   * `--v3-cand-predicates`（opt-in；缺省 false）：在成品系统提示词末尾追加
+   * `candidate-predicates.md`（只读 `cand.exists.*` 7 形态）。false 时返回与改动前
+   * 逐字节相同的字符串。
+   */
+  candPredicates = false,
 ): string {
-  const cached = !evolutionV3 && mode === "on" && sequenceFields === "on" && strategyForm === "v1" && decisionClauses.length === 0 && optionSequences === "off"
+  const cached = !telemetryPrompt && !candPredicates && !evolutionV3 && mode === "on" && sequenceFields === "on" && strategyForm === "v1" && decisionClauses.length === 0 && optionSequences === "off"
   if (cached) return AUTHOR_SYSTEM_PROMPT
-  const built = buildVariant(AUTHOR_TEMPLATE, mode, sequenceFields, strategyForm, decisionClauses, optionSequences)
-  return evolutionV3 ? applyV3Clauses(built, "author") : built
+  const built = buildVariant(AUTHOR_TEMPLATE, mode, sequenceFields, strategyForm, decisionClauses, optionSequences, telemetryPrompt)
+  const result = evolutionV3 ? applyV3Clauses(built, "author") : built
+  const withTelemetry = telemetryPrompt ? `${result}\n\n${REFLEX_RULES}` : result
+  return candPredicates ? `${withTelemetry}\n\n${CANDIDATE_PREDICATES}` : withTelemetry
 }
 
 /**
@@ -1033,17 +1099,33 @@ export function reflectSystemPrompt(
    * 缺省 false ⇒ 返回与改动前**同一个字符串**（逐字节不变）。
    */
   evolutionV4 = false,
+  telemetryPrompt = false,
+  /**
+   * `--v3-cand-predicates`（opt-in；缺省 false）：在成品系统提示词末尾追加
+   * `candidate-predicates.md`（只读 `cand.exists.*` 7 形态）。false 时返回与改动前
+   * 逐字节相同的字符串。
+   */
+  candPredicates = false,
+  /**
+   * `--v3-then-fallbacks`（opt-in；缺省 false）：在成品系统提示词末尾追加
+   * `then-fallbacks.md`（规则内 `thenFallbacks` 动作备选链）。false 时返回与改动前
+   * 逐字节相同的字符串。
+   */
+  thenFallbacks = false,
 ): string {
-  const cached = !evolutionV4 && !evolutionV3 && mode === "on" && sequenceFields === "on" && decisionClauses.length === 0 && optionSequences === "off"
+  const cached = !telemetryPrompt && !candPredicates && !thenFallbacks && !evolutionV4 && !evolutionV3 && mode === "on" && sequenceFields === "on" && decisionClauses.length === 0 && optionSequences === "off"
   const engineOnly = evidence === "engine-only"
   const template = engineOnly ? REFLECT_ENGINE_ONLY_TEMPLATE : REFLECT_TEMPLATE
   if (cached) return engineOnly ? REFLECT_SYSTEM_PROMPT_ENGINE_ONLY : REFLECT_SYSTEM_PROMPT
   // V3：reflect 恒 v2（完整 mesh spec）+ script 面关闭；非 V3：原口径（恒 v1）
   const form: StrategyFormMode = evolutionV3 ? "v2" : "v1"
   const optionSeq: OptionSequencesMode = evolutionV3 ? "off" : optionSequences
-  const built = buildVariant(template, mode, sequenceFields, form, decisionClauses, optionSeq)
+  const built = buildVariant(template, mode, sequenceFields, form, decisionClauses, optionSeq, telemetryPrompt)
   const v3 = evolutionV3 ? applyV3Clauses(built, "reflect") : built
-  return applyV4ReflectOverlay(v3, evolutionV4)
+  const result = applyV4ReflectOverlay(v3, evolutionV4)
+  const withTelemetry = telemetryPrompt ? `${result}\n\n${REFLEX_RULES}` : result
+  const withCand = candPredicates ? `${withTelemetry}\n\n${CANDIDATE_PREDICATES}` : withTelemetry
+  return thenFallbacks ? `${withCand}\n\n${THEN_FALLBACKS}` : withCand
 }
 
 /** 策略锚点分析系统提示词（plan:author --anchor 的第一阶段） */
@@ -1112,18 +1194,18 @@ function fillProtocol(template: string, p: HarnessProtocolParams): string {
  * 双层纪律必须与基础段一致）；false 时逐字节不变。
  */
 export function buildAuthorSystemPrompt(agentic: false, protocol?: undefined, compressionPrompt?: CompressionPromptMode, sequenceFields?: SequenceFieldsMode): string
-export function buildAuthorSystemPrompt(agentic: false, protocol?: undefined, compressionPrompt?: CompressionPromptMode, sequenceFields?: SequenceFieldsMode, strategyForm?: StrategyFormMode, decisionClauses?: readonly DecisionClause[], optionSequences?: OptionSequencesMode, evolutionV3?: boolean): string
-export function buildAuthorSystemPrompt(agentic: true, protocol: HarnessProtocolParams, compressionPrompt?: CompressionPromptMode, sequenceFields?: SequenceFieldsMode, strategyForm?: StrategyFormMode, decisionClauses?: readonly DecisionClause[], optionSequences?: OptionSequencesMode, evolutionV3?: boolean): string
-export function buildAuthorSystemPrompt(agentic: boolean, protocol?: HarnessProtocolParams, compressionPrompt: CompressionPromptMode = "on", sequenceFields: SequenceFieldsMode = "on", strategyForm: StrategyFormMode = "v1", decisionClauses: readonly DecisionClause[] = [], optionSequences: OptionSequencesMode = "off", evolutionV3 = false): string {
-  const base = authorSystemPrompt(compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3)
+export function buildAuthorSystemPrompt(agentic: false, protocol?: undefined, compressionPrompt?: CompressionPromptMode, sequenceFields?: SequenceFieldsMode, strategyForm?: StrategyFormMode, decisionClauses?: readonly DecisionClause[], optionSequences?: OptionSequencesMode, evolutionV3?: boolean, telemetryPrompt?: boolean, candPredicates?: boolean): string
+export function buildAuthorSystemPrompt(agentic: true, protocol: HarnessProtocolParams, compressionPrompt?: CompressionPromptMode, sequenceFields?: SequenceFieldsMode, strategyForm?: StrategyFormMode, decisionClauses?: readonly DecisionClause[], optionSequences?: OptionSequencesMode, evolutionV3?: boolean, telemetryPrompt?: boolean, candPredicates?: boolean): string
+export function buildAuthorSystemPrompt(agentic: boolean, protocol?: HarnessProtocolParams, compressionPrompt: CompressionPromptMode = "on", sequenceFields: SequenceFieldsMode = "on", strategyForm: StrategyFormMode = "v1", decisionClauses: readonly DecisionClause[] = [], optionSequences: OptionSequencesMode = "off", evolutionV3 = false, telemetryPrompt = false, candPredicates = false): string {
+  const base = authorSystemPrompt(compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3, telemetryPrompt, candPredicates)
   if (!agentic || !protocol) return base
   const protocolText = fillProtocol(HARNESS_PROTOCOL_AUTHOR, protocol)
   return `${base}\n\n${evolutionV3 ? applyV3Clauses(protocolText, "author") : protocolText}`
 }
 
 /** 多候选起草系统提示词（--candidates N）：author 系统提示词 + 候选模式章节（单对话多轮） */
-export function buildCandidatesSystemPrompt(count: number, compressionPrompt: CompressionPromptMode = "on", sequenceFields: SequenceFieldsMode = "on", strategyForm: StrategyFormMode = "v1", decisionClauses: readonly DecisionClause[] = [], optionSequences: OptionSequencesMode = "off", evolutionV3 = false): string {
-  return `${authorSystemPrompt(compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3)}\n\n${substNumber(CANDIDATES_AUTHOR, "{{CANDIDATE_COUNT}}", count)}`
+export function buildCandidatesSystemPrompt(count: number, compressionPrompt: CompressionPromptMode = "on", sequenceFields: SequenceFieldsMode = "on", strategyForm: StrategyFormMode = "v1", decisionClauses: readonly DecisionClause[] = [], optionSequences: OptionSequencesMode = "off", evolutionV3 = false, telemetryPrompt = false, candPredicates = false): string {
+  return `${authorSystemPrompt(compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3, telemetryPrompt, candPredicates)}\n\n${substNumber(CANDIDATES_AUTHOR, "{{CANDIDATE_COUNT}}", count)}`
 }
 
 /** 候选评审系统提示词（--candidates N 的即时评审调用） */
@@ -1166,6 +1248,10 @@ export function authorSystemPromptFor(opts: {
    * 系统提示词都叠一层 V4 条款（`applyV4AuthorOverlay`）。缺省 false ⇒ 逐字节不变。
    */
   evolutionV4?: boolean
+  /** Opt-in 2B fields and Tier 0 / composite-op documentation; false preserves legacy bytes. */
+  telemetryPrompt?: boolean
+  /** Opt-in read-only candidate predicates (`--v3-cand-predicates`); false preserves legacy bytes. */
+  candPredicates?: boolean
 }): string {
   const sequenceFields = opts.sequenceFields ?? "on"
   const strategyForm = opts.strategyForm ?? "v1"
@@ -1173,17 +1259,19 @@ export function authorSystemPromptFor(opts: {
   const optionSequences = opts.optionSequences ?? "off"
   const evolutionV3 = opts.evolutionV3 ?? false
   const evolutionV4 = opts.evolutionV4 ?? false
+  const telemetryPrompt = opts.telemetryPrompt ?? false
+  const candPredicates = opts.candPredicates ?? false
   // V4 覆盖**作用在成品系统提示词上**（三条路径的统一收口）：这样候选章节 / harness 协议
   // 章节与基座一起只过一次覆盖，且 `evolutionV4 = false` 时是同一个字符串引用（逐字节不变）。
   const drafted = opts.candidates !== undefined
-    ? buildCandidatesSystemPrompt(opts.candidates, opts.compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3)
+    ? buildCandidatesSystemPrompt(opts.candidates, opts.compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3, telemetryPrompt, candPredicates)
     : opts.turns > 1
       ? buildAuthorSystemPrompt(true, {
         maxTurns: opts.turns,
         moduleBudget: opts.moduleBudget,
         perTurnModules: opts.perTurnModules,
-      }, opts.compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3)
-      : authorSystemPrompt(opts.compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3)
+      }, opts.compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3, telemetryPrompt, candPredicates)
+      : authorSystemPrompt(opts.compressionPrompt, sequenceFields, strategyForm, decisionClauses, optionSequences, evolutionV3, telemetryPrompt, candPredicates)
   const prompt = applyV4AuthorOverlay(drafted, evolutionV4)
   if (!evolutionV4 || opts.candidates !== undefined || opts.turns <= 1) return prompt
   return `${prompt}\n\nWhen sending a full draft/final, close the plan AFTER fallback. Envelope example (shape only): {"action":"draft","plan":{"intents":[],"rules":[],"fallback":{"policy":"conservative"}}}. Fill the complete tree. Never put fallback beside action or append an extra closing brace.`
@@ -1212,17 +1300,17 @@ export function formatPromptSidecar(system: string, user: string): string {
  *  `patch` 作用面覆盖（解除组合模式下意图局部规则不可单条 revise/remove 的禁令）。
  *  false 时逐字节不变（patch 臂的 `routeAudit` 位置与文案不动）。 */
 export function buildReflectSystemPrompt(agentic: false, protocol?: undefined, patch?: boolean, evidence?: EvidenceMode, compressionPrompt?: CompressionPromptMode, sequenceFields?: SequenceFieldsMode, decisionClauses?: readonly DecisionClause[], optionSequences?: OptionSequencesMode, routeAudit?: RouteAuditPromptMode, evolutionV3?: boolean, evolutionV4?: boolean): string
-export function buildReflectSystemPrompt(agentic: true, protocol: HarnessProtocolParams, patch?: boolean, evidence?: EvidenceMode, compressionPrompt?: CompressionPromptMode, sequenceFields?: SequenceFieldsMode, decisionClauses?: readonly DecisionClause[], optionSequences?: OptionSequencesMode, routeAudit?: RouteAuditPromptMode, evolutionV3?: boolean, evolutionV4?: boolean): string
-export function buildReflectSystemPrompt(agentic: boolean, protocol?: HarnessProtocolParams, patch?: boolean, evidence: EvidenceMode = "oracle", compressionPrompt: CompressionPromptMode = "on", sequenceFields: SequenceFieldsMode = "on", decisionClauses: readonly DecisionClause[] = [], optionSequences: OptionSequencesMode = "off", routeAudit: RouteAuditPromptMode = "off", evolutionV3 = false, evolutionV4 = false): string {
+export function buildReflectSystemPrompt(agentic: true, protocol: HarnessProtocolParams, patch?: boolean, evidence?: EvidenceMode, compressionPrompt?: CompressionPromptMode, sequenceFields?: SequenceFieldsMode, decisionClauses?: readonly DecisionClause[], optionSequences?: OptionSequencesMode, routeAudit?: RouteAuditPromptMode, evolutionV3?: boolean, evolutionV4?: boolean, telemetryPrompt?: boolean, candPredicates?: boolean, thenFallbacks?: boolean): string
+export function buildReflectSystemPrompt(agentic: boolean, protocol?: HarnessProtocolParams, patch?: boolean, evidence: EvidenceMode = "oracle", compressionPrompt: CompressionPromptMode = "on", sequenceFields: SequenceFieldsMode = "on", decisionClauses: readonly DecisionClause[] = [], optionSequences: OptionSequencesMode = "off", routeAudit: RouteAuditPromptMode = "off", evolutionV3 = false, evolutionV4 = false, telemetryPrompt = false, candPredicates = false, thenFallbacks = false): string {
   // V4 覆盖在 `reflectSystemPrompt` 内部完成（V4 的 shared 条款 + 末尾诊断段）⇒ 这里只透传
-  const sysBase = reflectSystemPrompt(evidence, compressionPrompt, sequenceFields, decisionClauses, optionSequences, evolutionV3, evolutionV4)
+  const sysBase = reflectSystemPrompt(evidence, compressionPrompt, sequenceFields, decisionClauses, optionSequences, evolutionV3, evolutionV4, telemetryPrompt, candPredicates, thenFallbacks)
   if (!agentic || !protocol) return sysBase
   const proto = evidence === "engine-only" ? HARNESS_PROTOCOL_REFLECT_ENGINE_ONLY : HARNESS_PROTOCOL_REFLECT
   const base = `${sysBase}\n\n${fillProtocol(proto, protocol)}`
   if (!patch) return base
   // V3：patch 协议章节也不带 script 面（`revise_script` 的 op 文档在 ⑫，而 ⑫ 由 optionSequences 门控）
   const patchOptionSequences: OptionSequencesMode = evolutionV3 ? "off" : optionSequences
-  const patchTemplateRaw = buildVariant(HARNESS_PATCH_REFLECT_TEMPLATE, compressionPrompt, sequenceFields, "v1", decisionClauses, patchOptionSequences)
+  const patchTemplateRaw = buildVariant(HARNESS_PATCH_REFLECT_TEMPLATE, compressionPrompt, sequenceFields, "v1", decisionClauses, patchOptionSequences, telemetryPrompt)
   const patchTemplate = evolutionV3 ? applyV3Clauses(patchTemplateRaw, "patch") : patchTemplateRaw
   const patched = `${base}\n\n${fillProtocol(patchTemplate, protocol)}${evolutionV4 ? `\n\n${loadFragment("v4-patch-ops")}` : ""}`
   const withEngineOnlyNote = evidence === "engine-only" ? `${patched}\n\n${PATCH_ENGINE_ONLY_NOTE}` : patched

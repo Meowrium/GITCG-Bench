@@ -40,6 +40,7 @@ import { createHash } from "node:crypto"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { V3_SMOKE_DEFAULT_MODEL, V3_SMOKE_OUR_DECK } from "../../../../scripts/ops/v3-smoke-inputs.js"
+import { buildCardFaceTable } from "../card-face-table.js"
 import type { ActionSpecV1 } from "../game-plan-v1.js"
 import {
   deckFactsOf,
@@ -144,6 +145,10 @@ export function buildSandboxDraft(input: {
   const pivotCharacter = facts.openers[(openerIndex + 1) % facts.openers.length]!
   const pivotSkill = facts.initiativeSkills[pivotCharacter]![0]!
   const keyCardField = `hand.hasCard.${facts.keyCard}`
+  const diceGate = input.diceGate ?? 3
+  const face = buildCardFaceTable({ gameVersion: facts.gameVersion }).get(skills[0]!)
+  const totalCost = face?.costs?.filter((c) => c.element !== "energy").reduce((sum, c) => sum + c.count, 0) ?? 3
+  const elemCost = face?.costs?.find((c) => c.element !== "unaligned" && c.element !== "same" && c.element !== "energy")
   return {
     version: "GamePlanV2",
     parentPlanId: null,
@@ -166,7 +171,12 @@ export function buildSandboxDraft(input: {
     rules: [
       {
         priority: 10,
-        when: [{ field: "dice.total", op: ">=", value: input.diceGate ?? 3 }],
+        when: [
+          { field: "dice.total", op: ">=", value: diceGate },
+          ...(diceGate > totalCost && elemCost !== undefined
+            ? [{ field: `dice.${elemCost.element}+omni`, op: ">=", value: elemCost.count }]
+            : []),
+        ],
         then: { action_case: "useSkill", skill_def_id: skills[0]! },
         reason: "开局用元素技能挂附着",
       },

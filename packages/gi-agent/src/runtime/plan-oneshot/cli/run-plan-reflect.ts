@@ -191,14 +191,24 @@ import type { EvidenceMode, ReflectEvidenceMode } from "./evidence-extract.js"
 import { recountArtifactCounters, runAgentLoop, verdictRuleRefWarnings } from "./agent-loop.js"
 import type { AgentLoopTurnPosition, PayloadCheck, RouteSwitchCommand, VerdictRuleRefScope } from "./agent-loop.js"
 import {
-  V3_SANDBOX_COR_MAX,
+  V3_SANDBOX_EXTENDED_RULE_COR_MAX,
+  assertV3ProbToolGate,
   assertV3SandboxGate,
+  assertV3TelemetryGate,
   createV3SandboxCorrection,
+  v3ProbToolSystemSection,
+  v3ProbCheckpointSection,
+  v3TelemetryToolSystemSection,
+  v3TelemetryCheckpointSection,
+  v3TelemetryPushGuidanceSection,
   v3SandboxCorrectionEnabled,
   v3SandboxSystemSection,
   v4SandboxScenarioSection,
   layeredDraftOf,
 } from "./v3-sandbox-correction.js"
+import { formatV3TelemetryPush } from "../v3-telemetry.js"
+import { loadTemporalTelemetryGames } from "../temporal-telemetry-io.js"
+import type { TemporalTelemetryGame } from "../temporal-telemetry.js"
 import { parseP1Flags } from "./reflect-p1-options.js"
 import { parseP2Flags } from "./reflect-p2-options.js"
 import {
@@ -494,6 +504,20 @@ interface ReflectArgs extends ReturnType<typeof parseP2Flags>, ReturnType<typeof
    * harness 无 sandbox 键）；Mental 臂因此拿不到任何沙盒读数。
    */
   v3Sandbox?: boolean
+  /** `--v3-prob-tool`（需要 `--evolution-v3` + `--v3-sandbox`）：开放拆池精确概率计算工具 */
+  v3ProbTool?: boolean
+  /** `--v3-cand-predicates`（opt-in，需 `--evolution-v3`）：系统提示词追加只读 `cand.exists.*` 谓词文档 */
+  v3CandPredicates?: boolean
+  /** `--v3-then-fallbacks`（opt-in，需 `--evolution-v3`）：系统提示词追加规则内 `thenFallbacks` 动作备选链文档 */
+  v3ThenFallbacks?: boolean
+  /** `--v3-telemetry-tool`：E_r 只读 Pull 查询池（独立 telemetryCalls<=2） */
+  v3TelemetryTool?: boolean
+  /** `--v3-telemetry-push`：首轮注入经显著性过滤的 E_r 摘要（<6000 chars） */
+  v3TelemetryPush?: boolean
+  /** `--v3-telemetry-require-query`（opt-in，需 `--v3-telemetry-tool`）：首次 `final` 且 telemetryCallsUsed===0 时退回一次要求先跑 query_* */
+  v3TelemetryRequireQuery?: boolean
+  /** `--v3-sandbox-max-calls <1..4>`（需要 `--evolution-v3` + `--v3-sandbox`）：匹配对照臂放宽 ruleCOR 上限 */
+  v3SandboxMaxCalls?: number
   /** 臂 B/C/D opt-in：定向修复 V3 系统提示词自相矛盾条款 */
   v3PromptFix?: boolean
   /** 臂 C opt-in：允许 Single 层 `opening.chooseActive` 无 `when` 默认首发覆盖 */
@@ -652,6 +676,12 @@ const KNOWN_REFLECT_FLAGS: ReadonlySet<string> = new Set([
   "--seed-pools", "--metric-set", "--metric-ids",
   // WP4 修错回合沙盒（V3-only、布尔；缺省不出现 ⇒ 协议/提示词/产物逐字节不变）
   "--v3-sandbox",
+  "--v3-prob-tool",
+  "--v3-telemetry-tool", "--v3-telemetry-push",
+  "--v3-telemetry-require-query",
+  "--v3-sandbox-max-calls",
+  "--v3-cand-predicates",
+  "--v3-then-fallbacks",
   // V3 策略改进消融实验旗标（V3-only、布尔）
   "--v3-prompt-fix", "--v3-default-opener",
   // WP3 mutation 面（V3-only；见 ReflectArgs.populationMutationNote）
@@ -685,8 +715,36 @@ function parseArgs(): ReflectArgs {
   // --v3-sandbox（WP4）：生产 Tool 臂的修错回合沙盒。只在 --evolution-v3 下成立——
   // 没有 Mental 对照臂时静默降级会让四臂对照的归因作废，所以启动即拒（不静默忽略）。
   const v3Sandbox = args.includes("--v3-sandbox")
+  const v3ProbTool = args.includes("--v3-prob-tool")
+  const v3CandPredicates = args.includes("--v3-cand-predicates")
+  if (v3CandPredicates && !evolutionV3) {
+    console.error("--v3-cand-predicates requires --evolution-v3")
+    process.exit(1)
+  }
+  const v3ThenFallbacks = args.includes("--v3-then-fallbacks")
+  if (v3ThenFallbacks && !evolutionV3) {
+    console.error("--v3-then-fallbacks requires --evolution-v3")
+    process.exit(1)
+  }
+  const v3TelemetryTool = args.includes("--v3-telemetry-tool")
+  const v3TelemetryPush = args.includes("--v3-telemetry-push")
+  const v3TelemetryRequireQuery = args.includes("--v3-telemetry-require-query")
+  const v3SandboxMaxCallsRaw = get("v3-sandbox-max-calls")
+  let v3SandboxMaxCalls: number | undefined
   try {
     assertV3SandboxGate({ v3Sandbox, evolutionV3 })
+    assertV3ProbToolGate({ v3ProbTool, v3Sandbox, evolutionV3 })
+    assertV3TelemetryGate({ v3TelemetryTool, v3TelemetryPush, v3TelemetryRequireQuery, v3Sandbox, evolutionV3 })
+    if (v3SandboxMaxCallsRaw !== undefined) {
+      if (!v3Sandbox || !evolutionV3) {
+        throw new Error("--v3-sandbox-max-calls requires --evolution-v3 and --v3-sandbox")
+      }
+      const parsedMax = Number(v3SandboxMaxCallsRaw)
+      if (!Number.isInteger(parsedMax) || parsedMax < 1 || parsedMax > V3_SANDBOX_EXTENDED_RULE_COR_MAX) {
+        throw new Error(`--v3-sandbox-max-calls must be an integer in 1..${V3_SANDBOX_EXTENDED_RULE_COR_MAX} (got ${JSON.stringify(v3SandboxMaxCallsRaw)})`)
+      }
+      v3SandboxMaxCalls = parsedMax
+    }
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error))
     process.exit(1)
@@ -1015,6 +1073,13 @@ function parseArgs(): ReflectArgs {
     metricRecordsPath,
     populationMutationNote,
     ...(v3Sandbox ? { v3Sandbox } : {}),
+    ...(v3ProbTool ? { v3ProbTool } : {}),
+    ...(v3CandPredicates ? { v3CandPredicates } : {}),
+    ...(v3ThenFallbacks ? { v3ThenFallbacks } : {}),
+    ...(v3TelemetryTool ? { v3TelemetryTool } : {}),
+    ...(v3TelemetryPush ? { v3TelemetryPush } : {}),
+    ...(v3TelemetryRequireQuery ? { v3TelemetryRequireQuery } : {}),
+    ...(v3SandboxMaxCalls !== undefined ? { v3SandboxMaxCalls } : {}),
     ...(v3PromptFix ? { v3PromptFix } : {}),
     ...(v3DefaultOpener ? { v3DefaultOpener } : {}),
   }
@@ -1030,8 +1095,8 @@ function parseArgs(): ReflectArgs {
 const DEFAULT_REFLECT_MAX_TOKENS = 65536
 
 /** one-shot 路径的系统提示词按证据口径 + 压缩提示词 / 序列设施 / intent script 开关选取（harness 路径走 buildReflectSystemPrompt） */
-function oneShotSystemPrompt(evidence: EvidenceMode, compressionPrompt: CompressionPromptMode, sequenceFields: SequenceFieldsMode, decisionClauses: readonly DecisionClause[] = [], optionSequences: OptionSequencesMode = "off", evolutionV3 = false, evolutionV4 = false): string {
-  return reflectSystemPrompt(evidence, compressionPrompt, sequenceFields, decisionClauses, optionSequences, evolutionV3, evolutionV4)
+function oneShotSystemPrompt(evidence: EvidenceMode, compressionPrompt: CompressionPromptMode, sequenceFields: SequenceFieldsMode, decisionClauses: readonly DecisionClause[] = [], optionSequences: OptionSequencesMode = "off", evolutionV3 = false, evolutionV4 = false, telemetryPrompt = false, candPredicates = false, thenFallbacks = false): string {
+  return reflectSystemPrompt(evidence, compressionPrompt, sequenceFields, decisionClauses, optionSequences, evolutionV3, evolutionV4, telemetryPrompt, candPredicates, thenFallbacks)
 }
 
 /**
@@ -1615,6 +1680,8 @@ async function main() {
     : {}
   let metricReportEvidence: LoadedMetricReportEvidence | null = null
   let metricReportSection = ""
+  let telemetryGames: TemporalTelemetryGame[] = []
+  let telemetryPushSection = ""
   if (args.metricReportPath !== undefined) {
     try {
       metricReportEvidence = await loadMetricReportEvidenceForReflect({
@@ -2028,6 +2095,31 @@ async function main() {
   let corpusPromise: Promise<ReplayCorpus> | null = null
   // 多对手证据包：语料为各组并集（loadMergedCorpus 内部给 game 名加组名前缀）
   const ensureCorpus = (): Promise<ReplayCorpus> => (corpusPromise ??= loadMergedCorpus(moduleCtxBase()))
+
+  if (args.v3TelemetryTool === true || args.v3TelemetryPush === true) {
+    const loaded = await loadTemporalTelemetryGames({
+      groups: groups.map((group) => ({
+        dir: group.dir,
+        label: group.label,
+        plan: group.plan,
+        summary: group.summary,
+        allowedGameDirs: new Set(v3Evidence?.groups.find((reading) => reading.label === group.label)?.gameIdentities.map((identity) => identity.gameDir) ?? []),
+      })),
+      side: args.side,
+      gameData: await ensureGameData(),
+    })
+    if (loaded.errors.length > 0) {
+      console.error(`[v3-telemetry] E_r replay loading failed (${loaded.errors.length} problem(s)):`)
+      for (const issue of loaded.errors) console.error(`  - ${issue}`)
+      process.exitCode = 1
+      return
+    }
+    telemetryGames = loaded.games
+    if (args.v3TelemetryPush === true) {
+      telemetryPushSection = `# Temporal telemetry (filtered E_r summary; read-only, no search or E_test)\n\n${formatV3TelemetryPush(telemetryGames)}\n${v3TelemetryPushGuidanceSection(true)}`
+    }
+    console.log(`[v3-telemetry] loaded ${telemetryGames.length} audited E_r games; pull=${args.v3TelemetryTool === true}; push=${args.v3TelemetryPush === true}`)
+  }
   // portfolio 模式：逐组语料（分层矩阵 / 跨组断言需要 per-group corpus）
   let groupCorporaPromise: Promise<Map<string, ReplayCorpus>> | null = null
   const ensureGroupCorpora = (): Promise<Map<string, ReplayCorpus>> =>
@@ -2928,7 +3020,7 @@ async function main() {
   // 意图网段恒注入（恒非空）：有 `# Repetition stats` 时紧随其后，否则紧随 `# Card-face checks`。
   const user = args.v4Stage1Patch
     ? `${planSection}\n\nObserved evidence: ${JSON.stringify(groups.map((g, i) => ({ group: g.label, games: g.summary.games, wins: g.summary.wins, avgRounds: g.summary.avgRounds, fallbackExamples: evidences[i]!.fallbackLines.slice(0, 2), threatExamples: evidences[i]!.threatLines.slice(0, 2) })))}\nInclude a short predictionPostmortem with your patch. After a successful patch reply with {"action":"final"}; if the harness requests outstanding reviews, put ruleVerdicts in final.result. Never resend a plan.`
-    : `${planSection}\n\n${deckContextSection !== "" ? `${deckContextSection}\n\n` : ""}# Battle stats (authoritative; treat these as ground truth)\n\n${statsText}\n\n${oracleLiteSection !== "" ? `${oracleLiteSection}\n\n` : ""}${evidenceText ? `# Decision-point evidence (position-level diagnostic material${args.reflectContext === "on" && traceRetentions.length > 0 ? `; trace-scoped — ${formatTraceRetentionLines(traceRetentions)}` : ""})\n\n${evidenceText}\n\n` : ""}${cardFaceSection}\n\n${repetitionSection !== "" ? `${repetitionSection}\n\n` : ""}${intentMeshSection}\n\n${openingProbeSection !== "" ? `${openingProbeSection}\n\n` : ""}${branchQScanSection !== "" ? `${branchQScanSection}\n\n` : ""}${latePlaySection !== "" ? `${latePlaySection}\n\n` : ""}${decisionValueSection !== "" ? `${decisionValueSection}\n\n` : ""}${metricReportSection !== "" ? `${metricReportSection}\n\n` : ""}${anchorAssertionSection !== "" ? `${anchorAssertionSection}\n\n` : ""}${alternatesSection !== "" ? `${alternatesSection}\n\n` : ""}${routeAuditEvidenceSection !== "" ? `${routeAuditEvidenceSection}\n\n` : ""}${noteSection !== "" ? `${noteSection}\n\n` : ""}${defaultModulesText}${patchIntro ? `${patchIntro}\n\n` : ""}Output ${args.patch ? `the first JSON command (${args.routeAudit === "on" ? "route_audit" : "patch"} / request_modules${alternatesSection !== "" && args.routeAudit !== "on" ? " / switch_route" : ""})` : "the ReflectPlanResultV1 JSON"}.`
+    : `${planSection}\n\n${deckContextSection !== "" ? `${deckContextSection}\n\n` : ""}# Battle stats (authoritative; treat these as ground truth)\n\n${statsText}\n\n${oracleLiteSection !== "" ? `${oracleLiteSection}\n\n` : ""}${evidenceText ? `# Decision-point evidence (position-level diagnostic material${args.reflectContext === "on" && traceRetentions.length > 0 ? `; trace-scoped — ${formatTraceRetentionLines(traceRetentions)}` : ""})\n\n${evidenceText}\n\n` : ""}${cardFaceSection}\n\n${repetitionSection !== "" ? `${repetitionSection}\n\n` : ""}${intentMeshSection}\n\n${openingProbeSection !== "" ? `${openingProbeSection}\n\n` : ""}${branchQScanSection !== "" ? `${branchQScanSection}\n\n` : ""}${latePlaySection !== "" ? `${latePlaySection}\n\n` : ""}${decisionValueSection !== "" ? `${decisionValueSection}\n\n` : ""}${metricReportSection !== "" ? `${metricReportSection}\n\n` : ""}${telemetryPushSection !== "" ? `${telemetryPushSection}\n\n` : ""}${anchorAssertionSection !== "" ? `${anchorAssertionSection}\n\n` : ""}${alternatesSection !== "" ? `${alternatesSection}\n\n` : ""}${routeAuditEvidenceSection !== "" ? `${routeAuditEvidenceSection}\n\n` : ""}${noteSection !== "" ? `${noteSection}\n\n` : ""}${defaultModulesText}${patchIntro ? `${patchIntro}\n\n` : ""}Output ${args.patch ? `the first JSON command (${args.routeAudit === "on" ? "route_audit" : "patch"} / request_modules${alternatesSection !== "" && args.routeAudit !== "on" ? " / switch_route" : ""})` : "the ReflectPlanResultV1 JSON"}.`
 
   const totalN = groups.reduce((s, g) => s + ((g.summary.games as number) ?? 0), 0)
   const totalBlunders = evidences.reduce((s, e) => s + e.blunderLines.length, 0)
@@ -3153,7 +3245,7 @@ async function main() {
       moduleBudget: args.moduleBudget,
       perTurnModules: args.perTurnModules,
       maxPatchOps: args.maxPatchOps,
-    }, args.patch, promptVariantMode(args.evidence), args.compressionPrompt, args.sequenceFields, args.decisionClauses, args.optionSequences, args.routeAudit, args.evolutionV3, args.evolutionV4 === true)
+    }, args.patch, promptVariantMode(args.evidence), args.compressionPrompt, args.sequenceFields, args.decisionClauses, args.optionSequences, args.routeAudit, args.evolutionV3, args.evolutionV4 === true, args.v3TelemetryTool === true || args.v3TelemetryPush === true, args.v3CandPredicates === true, args.v3ThenFallbacks === true)
 
     // WP3 mutation 面：只在本旗标在场时把自述要求段拼到系统提示词**末尾**。
     // 为什么不改 `prompts/*.md`：那些模板有 sha 基线，且不传本旗标的旧臂必须逐字节不变
@@ -3207,7 +3299,31 @@ async function main() {
       }
     }
 
+    const patchOperatorAudit = {
+      splitRuleCalls: 0,
+      splitRuleValidated: 0,
+      demoteToIntentCalls: 0,
+      demoteToIntentValidated: 0,
+    }
+    const notePatchOperators = (cmd: unknown, validated: boolean): void => {
+      if (cmd === null || typeof cmd !== "object" || Array.isArray(cmd)) return
+      const ops = (cmd as { ops?: unknown }).ops
+      if (!Array.isArray(ops)) return
+      for (const op of ops) {
+        if (op === null || typeof op !== "object" || Array.isArray(op)) continue
+        const name = (op as { op?: unknown }).op
+        if (name === "split_rule") {
+          patchOperatorAudit.splitRuleCalls += 1
+          if (validated) patchOperatorAudit.splitRuleValidated += 1
+        } else if (name === "demote_to_intent") {
+          patchOperatorAudit.demoteToIntentCalls += 1
+          if (validated) patchOperatorAudit.demoteToIntentValidated += 1
+        }
+      }
+    }
+
     const applyPatchCmd = async (cmd: unknown, pos?: AgentLoopTurnPosition): Promise<{ ok: boolean; issues: string[]; freeRetry?: boolean; statsNote?: string; advisoryIssues?: string[]; lintFindings?: PlanLintFinding[] }> => {
+      notePatchOperators(cmd, false)
       /**
        * t1：**当前 general/single 工作树的有效引用索引**（`patchAnchorIndexOf`）。
        *
@@ -3485,6 +3601,7 @@ async function main() {
         if (routeAuditState !== null) routeAuditState.firstChangeDone = true
         patchVerdicts.push(...applied.verdicts)
         appliedPatchOps += applied.appliedOps.length
+        notePatchOperators({ ops: applied.appliedOps }, true)
         // B3：本条 patch 是最近一次塑造工作树的操作 ⇒ 落盘来源记 patches（覆盖后重 patch 亦然）
         finalSource = "patches"
         if (parsed.cmd.predictionPostmortem) postmortem = parsed.cmd.predictionPostmortem
@@ -3589,6 +3706,7 @@ async function main() {
       if (routeAuditState !== null) routeAuditState.firstChangeDone = true
       patchVerdicts.push(...applied.verdicts)
       appliedPatchOps += applied.appliedOps.length
+      notePatchOperators({ ops: applied.appliedOps }, true)
       // B3：本条 patch 是最近一次塑造工作树的操作 ⇒ 落盘来源记 patches（覆盖后重 patch 亦然）
       finalSource = "patches"
       if (parsed.cmd.predictionPostmortem) postmortem = parsed.cmd.predictionPostmortem
@@ -3893,6 +4011,10 @@ async function main() {
         gameVersion: workingPlan.context.gameVersion ?? "",
         // V4 声明盘面（中盘转换 / 斩杀）：只有 `--evolution-v4` 才放行 `scenario` 命令键
         v4Scenarios: args.evolutionV4 === true,
+        ...(args.v3ProbTool === true ? { probTools: true } : {}),
+        ...(args.v3TelemetryTool === true ? { telemetryTools: true, telemetryGames } : {}),
+        ...(args.v3SandboxMaxCalls !== undefined ? { maxCalls: args.v3SandboxMaxCalls, allowExtendedRuleMax: true } : {}),
+        ...(workingPlan.context.opponent.kind === "known_deck" ? { opponentDeckCode: workingPlan.context.opponent.deckCode } : {}),
         draft: () => workingPlan,
         // portfolio（两层）模式：reflect 的**当前目标**若是 Single 层，喂有效组合
         // General + 该层 Single（`opening.chooseActive: []` 继承 General 首发才是真语义）。
@@ -3909,19 +4031,29 @@ async function main() {
       })
       : null
     if (sandboxHandler !== null) {
-      console.log(`[reflect harness] 修错回合沙盒已启用（COR<=${V3_SANDBOX_COR_MAX}：每次受理的调用追加 1 轮，总预算 ${sandboxHandler.maxCalls}）`)
+      console.log(`[reflect harness] 修错回合沙盒已启用（COR<=${sandboxHandler.maxCalls}：每次受理的调用追加 1 轮${sandboxHandler.probMaxCalls > 0 ? `，概率池 <= ${sandboxHandler.probMaxCalls}` : ""}）`)
     }
+    let telemetryFinalRedirects = 0
     const outcome = await runAgentLoop<ReflectCandidate>({
       label: "reflect",
       ...(args.v4Stage1Patch ? { commandEnvelopeIssue: (raw: unknown) => frozenPatchEnvelopeIssue(raw, true) } : {}),
       ...(strict ? { strictCandidate: { repairOnce: args.reflectRepairOnce, claimRepair: () => strict.claimRepair() }, maxFreeRetries: 0 } : {}),
       // Tool 臂：沙盒段只在这里追加（Mental 臂根本不会走到这一行）
-      system: sandboxHandler === null ? reflectSystem : `${reflectSystem}\n\n${v3SandboxSystemSection()}${v4SandboxScenarioSection(args.evolutionV4 === true)}`,
+      system: sandboxHandler === null ? reflectSystem : `${reflectSystem}\n\n${v3SandboxSystemSection()}${v4SandboxScenarioSection(args.evolutionV4 === true)}${v3ProbToolSystemSection(args.v3ProbTool === true)}${v3ProbCheckpointSection(args.v3ProbTool === true)}${v3TelemetryToolSystemSection(args.v3TelemetryTool === true)}${v3TelemetryCheckpointSection(args.v3TelemetryTool === true, args.v3TelemetryRequireQuery === true)}`,
       ...(sandboxHandler === null
         ? {}
         : {
             applySandbox: (payload: unknown, pos?: AgentLoopTurnPosition) => sandboxHandler.apply(payload, pos),
-            sandboxCorrection: { max: sandboxHandler.maxCalls },
+            ...(args.v3ProbTool === true || args.v3TelemetryTool === true || args.v3SandboxMaxCalls !== undefined
+              ? {
+                  sandboxCorrection: {
+                    max: sandboxHandler.maxCalls,
+                    ...(sandboxHandler.probMaxCalls > 0 ? { probMax: sandboxHandler.probMaxCalls } : {}),
+                    ...(sandboxHandler.telemetryMaxCalls > 0 ? { telemetryMax: sandboxHandler.telemetryMaxCalls } : {}),
+                    ...(args.v3SandboxMaxCalls !== undefined ? { allowExtendedRuleMax: true } : {}),
+                  },
+                }
+              : { sandboxCorrection: { max: sandboxHandler.maxCalls } }),
           }),
       initialUser: user,
       maxTurns: args.turns,
@@ -4291,7 +4423,23 @@ async function main() {
         return { ok: true, issues: [], result: { result, revised: prepared.revised, warnings }, statsNote, lintFindings: lint }
       })),
       finalGate: args.patch
-        ? async (candidate) => {
+        ? async (candidate, pos) => {
+            // Opt-in `--v3-telemetry-require-query`: bounce the first final exactly once when no
+            // telemetry query has been executed yet and turns remain (the query buys +1 turn).
+            if (
+              args.v3TelemetryTool === true
+              && args.v3TelemetryRequireQuery === true
+              && telemetryFinalRedirects === 0
+              && (sandboxHandler?.snapshot().telemetryCallsUsed ?? 0) === 0
+              && (pos?.remaining ?? 0) >= 1
+            ) {
+              telemetryFinalRedirects += 1
+              return {
+                passed: false,
+                report: "telemetry query required once before finalizing (telemetryCallsUsed=0)",
+                redirectMessage: "Finalization paused once: no E_r telemetry query has been executed yet (telemetryCallsUsed=0/2). Before finalizing, run at least one read-only telemetry query (`query_temporal_aliasing`, `query_shadowing_and_oscillation`, or `query_subtree_conflicts`) via `{\"action\":\"sandbox\",\"tool\":\"...\"}` — each accepted call grants +1 extra turn and does not spend `ruleCOR` or `probCalls`. If the query reveals temporal aliasing or priority shadowing on an existing rule, consider `split_rule` or `demote_to_intent` before submitting `final`.",
+              }
+            }
             if (workingPortfolio !== null) {
               // portfolio 模式零修订判断：workingPortfolio 重算 portfolioId vs 初始
               const current = candidate.workingPortfolio ?? workingPortfolio
@@ -4425,6 +4573,14 @@ async function main() {
     })
 
     if (strict) await strict.finish(outcome.status === "final", outcome.stats.error)
+
+    if (args.v3TelemetryTool === true || args.v3TelemetryPush === true) {
+      outcome.stats.telemetry = {
+        calls: sandboxHandler?.snapshot().telemetryCallsUsed ?? 0,
+        ...patchOperatorAudit,
+        ...(args.v3TelemetryRequireQuery === true ? { finalRedirects: telemetryFinalRedirects } : {}),
+      }
+    }
 
     // cf 计数族（§4.1）：把本次 run 已裁决的反事实断言一次性写进 HarnessStats.counters
     // （cfClaims = cfHit + cfMiss + cfNoTarget + cfUnparsable；无断言 ⇒ 全 0，旧产物形状不变）
@@ -4733,7 +4889,7 @@ async function main() {
 
   // 一次 LLM 反思 + 至多一次携校验错误的修复重试（与 author 同策略）
   // prompt 落盘：泄漏审计可机检（S-M1 验收：engine-only 全程无 oracle 字样进入 prompt）
-  const rawOneShotSystem = oneShotSystemPrompt(promptVariantMode(args.evidence), args.compressionPrompt, args.sequenceFields, args.decisionClauses, args.optionSequences, args.evolutionV3, args.evolutionV4 === true)
+  const rawOneShotSystem = oneShotSystemPrompt(promptVariantMode(args.evidence), args.compressionPrompt, args.sequenceFields, args.decisionClauses, args.optionSequences, args.evolutionV3, args.evolutionV4 === true, args.v3TelemetryTool === true || args.v3TelemetryPush === true, args.v3CandPredicates === true, args.v3ThenFallbacks === true)
   const oneShotAllIndependent = portfolio !== null && portfolio.singles.length > 0 && portfolio.singles.every((s) => s.mode === "independent")
   const oneShotSystem = args.v3PromptFix || args.v3DefaultOpener || oneShotAllIndependent
     ? applyV3PromptFixes(rawOneShotSystem, {

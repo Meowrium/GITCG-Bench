@@ -778,6 +778,59 @@ describe("Tool 臂生产接线（createV3PopulationOperatorPorts）", () => {
     expect(llm.seen[1]).toContain("draft")
   })
 
+  it("crossover telemetry：E_r 查询与 push 都走已审核父代语料并留下独立计数", async () => {
+    const outDir = await makeDir()
+    const parentA = await makeParent(outDir, "parent-a", makeGeneral("setup", 50))
+    const parentB = await makeParent(outDir, "parent-b", makeGeneral("pressure", 70))
+    const child = makeGeneral("pressure", 45)
+    const childUnits = [...planUnitIndex(child).keys()]
+    const aUnits = planUnitIndex(parentA.plan)
+    const bUnits = planUnitIndex(parentB.plan)
+    const childIndex = planUnitIndex(child)
+    const novelPath = childUnits.find((path) => aUnits.get(path) !== childIndex.get(path) && bUnits.get(path) !== childIndex.get(path)) ?? "rule:45"
+    const payload = JSON.stringify({
+      schema: V3_CROSSOVER_RESULT_SCHEMA,
+      thoughtSummary: TH,
+      plan: child,
+      provenance: {
+        units: childUnits.map((path) => ({ path, from: path === "intent:pressure" ? "parentB" : path === "opening" ? "parentA" : "novel" })),
+        improvements: [{ path: novelPath, rationale: "temporal telemetry separates the two parent windows", expectedEffect: "hp_adv_r1 improves" }],
+      },
+    })
+    const evidenceLoader = async (input: { runDirs: readonly string[] }) => {
+      const planId = input.runDirs[0]!.includes("a-run") ? parentA.plan.planId! : parentB.plan.planId!
+      return { records: [{ planId }], report: { metrics: [] }, errors: [], poolId: "E2" } as never
+    }
+    let telemetryLoads = 0
+    const llm = scriptedLlm([JSON.stringify({ action: "sandbox", tool: "query_temporal_aliasing", maxChars: 80 }), payload])
+    const artifact = await createV3PopulationOperatorPorts({
+      config: { ...toolConfig(), telemetryTool: true, telemetryPush: true },
+      workspaceRoot: outDir,
+      ledger,
+      ownCardFaces: "卡面",
+      llm,
+      evidenceLoader: evidenceLoader as never,
+      telemetryGamesLoader: async () => {
+        telemetryLoads += 1
+        return { games: [], errors: [] }
+      },
+    }).crossover({
+      generation: 3,
+      neRound: 1,
+      parents: [parentA, parentB],
+      parentTrainingDirs: [["/ev/a-run"], ["/ev/b-run"]],
+      outDir,
+    })
+    expect(telemetryLoads).toBe(2)
+    expect(llm.seen[0]).toContain("# Temporal telemetry (filtered E_r summary)")
+    expect(llm.seen[1]).toContain("Telemetry calls used: 1/2")
+    expect(llm.seen[1]).toContain("training games=0")
+    const correction = JSON.parse(await readFile(join(artifact.dir, "correction.json"), "utf8")) as { telemetryCalls: number }
+    expect(correction.telemetryCalls).toBe(1)
+    const audit = JSON.parse(await readFile(join(artifact.dir, "sandbox-audit.json"), "utf8")) as { records: Array<{ pool: string }> }
+    expect(audit.records[0]?.pool).toBe("telemetry")
+  })
+
   it("Mental 臂（v3-me-mental）不构造沙盒端口：请求被拒，且从不调引擎", async () => {
     const outDir = await makeDir()
     let engineCalls = 0
@@ -1017,5 +1070,85 @@ describe("旁档可被 auditV3ToolArm 读（不另造 schema）", () => {
     })
     const artifacts = await ports.metaInject({ generation: 1, insight: INSIGHT, ownFaces: ["雷神"], best: null, count: 1, outDir })
     expect(existsSync(join(artifacts[0]!.dir, "sandbox-audit.json"))).toBe(false)
+  })
+
+  it("v3-me-tool-prob：支持草稿前拆池概率计算（probCalls<=2）并在系统提示词写入状态空间提醒", async () => {
+    const outDir = await makeDir()
+    const seenSystems: string[] = []
+    const seenUsers: string[] = []
+    const probCmd = JSON.stringify({
+      action: "sandbox",
+      tool: "calc_dice_feasibility",
+      diceCount: 8,
+      rerolls: 1,
+      requirements: [{ kind: "aligned", count: 3 }],
+    })
+    const finalJson = JSON.stringify({
+      schema: V3_INSIGHT_MAPPING_SCHEMA,
+      variants: [{
+        fromInsight: ["D1"],
+        variantNote: "依据概率计算保留同色3费卡的结构变体",
+        thoughtSummary: TH,
+        plan: makeGeneral("prob"),
+      }],
+    })
+    let callIdx = 0
+    const replies = [probCmd, probCmd, probCmd, finalJson]
+    const llm = async (req: { system: string; user: string; model: string; maxTokens: number; temperature: number; role: string }) => {
+      seenSystems.push(req.system)
+      seenUsers.push(req.user)
+      const content = replies[Math.min(callIdx++, replies.length - 1)]!
+      return { content }
+    }
+    const ports = createV3PopulationOperatorPorts({
+      config: { ...makeConfig(), arm: "v3-me-tool-prob" },
+      workspaceRoot: outDir,
+      ledger,
+      ownCardFaces: "卡面",
+      llm,
+    })
+    const artifacts = await ports.metaInject({ generation: 1, insight: INSIGHT, ownFaces: ["雷神"], best: null, count: 1, outDir })
+    expect(artifacts).toHaveLength(1)
+    expect(seenSystems[0]).toContain("注意，每一个事件的概率都可能会被庞大的状态空间稀释")
+    expect(seenSystems[0]).toContain("calc_dice_feasibility")
+    expect(seenSystems[0]).toContain("## Probability checkpoint (prob-tool arm only)")
+    expect(seenUsers[1]).toContain("## Probability checkpoint (prob-tool arm only)")
+    expect(seenUsers[1]).toContain("Before changing opening, mulligan, tuning, or opponent-threshold gates")
+    // 2 prob calls accepted, 3rd rejected, then final succeeded on 4th call!
+    expect(callIdx).toBe(4)
+  })
+
+  it("v3-me-tool 与 v3-me-tool-matched：拒绝概率工具；matched 放宽规则池到 4", async () => {
+    const outDir = await makeDir()
+    const probCmd = JSON.stringify({
+      action: "sandbox",
+      tool: "calc_dice_feasibility",
+      requirements: [{ kind: "aligned", count: 3 }],
+    })
+    const finalJson = JSON.stringify({
+      schema: V3_INSIGHT_MAPPING_SCHEMA,
+      variants: [{
+        fromInsight: ["D1"],
+        variantNote: "对照臂：按匹配预算放宽规则工具上限的结构变体",
+        thoughtSummary: TH,
+        plan: makeGeneral("matched"),
+      }],
+    })
+    const users: string[] = []
+    let idx = 0
+    const llm = async (req: { system: string; user: string }) => {
+      users.push(req.user)
+      return { content: idx++ === 0 ? probCmd : finalJson }
+    }
+    const ports = createV3PopulationOperatorPorts({
+      config: { ...makeConfig(), arm: "v3-me-tool-matched" },
+      workspaceRoot: outDir,
+      ledger,
+      ownCardFaces: "卡面",
+      llm,
+    })
+    const artifacts = await ports.metaInject({ generation: 1, insight: INSIGHT, ownFaces: ["雷神"], best: null, count: 1, outDir })
+    expect(artifacts).toHaveLength(1)
+    expect(users[1]).toContain("沙盒请求被拒")
   })
 })

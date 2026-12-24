@@ -1512,6 +1512,40 @@ describe("运行目录完整性：篡改与不完整一律 fail closed", () => {
     })
   }, 180_000)
 
+  it("Me 周期末 CRN 拒绝 Singles ⇒ 有审计事件时接受纯 General 回退，无事件仍拒", async () => {
+    await withFixture(async (fixture) => {
+      const run = fixture.runs.find((entry) => entry.arm === "v3-me-mental")!
+      const generation = FIXTURE_PERIOD
+      const checkpointPath = join(run.runDir, `checkpoint-g${generation}.json`)
+      const summaryPath = join(run.runDir, "training-summary.json")
+      const checkpoint = JSON.parse(await readFile(checkpointPath, "utf-8")) as Record<string, unknown>
+      const summary = JSON.parse(await readFile(summaryPath, "utf-8")) as {
+        checkpoints: Record<string, unknown>[]
+        history: { events: Record<string, unknown>[] }
+      }
+      const draft = join(run.runDir, `g${generation}`, "draft", `portfolio.g${generation}.json`)
+      const summaryRow = summary.checkpoints.find((row) => row.generation === generation)!
+      for (const row of [checkpoint, summaryRow]) {
+        row.ratedPortfolio = draft
+        row.ratedPhase = "general"
+        row.ratedHash = row.behaviorId
+      }
+      summary.history.events = [{ kind: "error", code: "singles-rejected-keep-general", generation }]
+      await writeFile(checkpointPath, `${JSON.stringify(checkpoint, null, 2)}\n`)
+      await writeFile(summaryPath, `${JSON.stringify(summary, null, 2)}\n`)
+
+      const accepted = await loadFixture(fixture)
+      expect(accepted.integrity.errors).toEqual([])
+      expect(accepted.integrity.ok).toBe(true)
+
+      summary.history.events = []
+      await writeFile(summaryPath, `${JSON.stringify(summary, null, 2)}\n`)
+      const rejected = await loadFixture(fixture)
+      expect(rejected.integrity.ok).toBe(false)
+      expect(rejected.integrity.errors.join("\n")).toContain(`g${generation}: ratedPhase=general`)
+    })
+  }, 180_000)
+
   it("只删指针、保留 tag 版 ⇒ 仍算已发布（tag 版才是不可变记录）", async () => {
     await withFixture(async (fixture) => {
       const run = fixture.runs.find((entry) => entry.arm === "v3-me-mental")!

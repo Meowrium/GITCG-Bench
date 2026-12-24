@@ -30,25 +30,39 @@ import { describe, expect, it } from "vitest"
 
 import {
   V3_SANDBOX_COR_MAX,
+  V3_SANDBOX_EXTENDED_RULE_COR_MAX,
   V3_SANDBOX_MAX_PUBLIC_STEPS,
   V3_SANDBOX_MAX_STEPS,
+  V3_SANDBOX_PROB_COR_MAX,
   V3SandboxGateError,
+  assertV3ProbToolGate,
   assertV3SandboxGate,
+  assertV3TelemetryGate,
   createV3SandboxCorrection,
   digestOf,
+  formatV3ProbFeedback,
   formatV3SandboxFeedback,
   auditV3SandboxRepairs,
   formatV3SandboxRefusal,
   layeredDraftOf,
+  parseV3ProbCommand,
   parseV3SandboxCommand,
   projectV3SandboxResult,
   redactSandboxDetail,
+  v3ProbCheckpointSection,
+  v3ProbToolSystemSection,
+  v3TelemetryCheckpointSection,
+  v3TelemetryPushGuidanceSection,
   v3SandboxCorrectionBudget,
   v3SandboxCorrectionEnabled,
+  v3SandboxProbBudget,
   v3SandboxSystemSection,
   type V3RuleSandboxEngine,
   type V3RuleSandboxResult,
 } from "./v3-sandbox-correction.js"
+import { parseArgs as parseAuthorArgs } from "./run-plan-author.js"
+import { parseRewriteArgs } from "./run-plan-rewrite.js"
+import { calcDiceFeasibility } from "../v3-prob-calc.js"
 
 /** 一条最小合法动作规格（dry_run_opening 的一拍） */
 const STEP = { action_case: "useSkill", skill_type: "elemental_skill" } as const
@@ -852,5 +866,198 @@ describe("⑧ 抢占四格 / 未执行 / 位置保真缺口", () => {
     const text = formatV3SandboxFeedback(projected, { used: 1, max: 2 })
     expect(text).toMatch(/dice 8\/8\/3\/3\/3->3\/3/)
     expect(text).toContain("paid [8,8,3]")
+  })
+})
+
+describe("v3-prob-tool split-pool, prompt gating & CLI flags", () => {
+  const LEILANG_DECK = "AVCw5QQOAWDg5kAPBEAA9JcPCVBw9b0PDGGQAsoQDDGgA9YQDbFgDNkQDcGQENsRDgAA"
+  const SHUIZHAI_DECK = "BJFRyhsQBCFx9XQQCkFR9pYQDFEx97QQDIGB/rkQDNKhC7wRDKLBDL0RDbJxD8gRDeEB"
+
+  it("缺省 probTools=false 时系统提示词段为空且工具调用被拒", async () => {
+    expect(v3ProbToolSystemSection(false)).toBe("")
+    expect(v3ProbCheckpointSection(false)).toBe("")
+    const section = v3ProbToolSystemSection(true)
+    expect(section).toContain("calc_dice_feasibility")
+    expect(section).toContain("calc_draw_feasibility")
+    expect(section).toContain("calc_opp_hold_prob")
+    expect(section).toContain("注意，每一个事件的概率都可能会被庞大的状态空间稀释")
+    const checkpoint = v3ProbCheckpointSection(true)
+    expect(checkpoint).toContain("## Probability checkpoint (prob-tool arm only)")
+    expect(checkpoint).toContain("calc_opp_hold_prob")
+    expect(checkpoint).not.toMatch(/333002|211041|331401|331402/)
+    expect(v3TelemetryCheckpointSection(false)).toBe("")
+    const telCheckpoint = v3TelemetryCheckpointSection(true)
+    expect(telCheckpoint).toContain("telemetryCalls <= 2")
+    expect(telCheckpoint).toContain("split_rule")
+    expect(telCheckpoint).toContain("demote_to_intent")
+    expect(v3TelemetryPushGuidanceSection(false)).toBe("")
+    const pushGuidance = v3TelemetryPushGuidanceSection(true)
+    expect(pushGuidance).toContain("split_rule")
+    expect(pushGuidance).toContain("demote_to_intent")
+
+    expect(() => assertV3ProbToolGate({ v3ProbTool: true, v3Sandbox: false, evolutionV3: true })).toThrow(V3SandboxGateError)
+    expect(() => assertV3ProbToolGate({ v3ProbTool: true, v3Sandbox: true, evolutionV3: false })).toThrow(V3SandboxGateError)
+
+    const handler = createV3SandboxCorrection({
+      deckCode: LEILANG_DECK,
+      gameVersion: "v4.0.0",
+      draft: () => null,
+    })
+    const refused = await handler.apply({
+      action: "sandbox",
+      tool: "calc_dice_feasibility",
+      requirements: [{ kind: "aligned", count: 3 }],
+    })
+    expect(refused.ok).toBe(false)
+    expect(refused.feedback).toMatch(/unknown|dry_run_opening/)
+  })
+
+  it("probTools=true 支持起草前（draft===null）执行三类精确概率工具且与 ruleCOR 拆池记账", async () => {
+    const handler = createV3SandboxCorrection({
+      deckCode: LEILANG_DECK,
+      gameVersion: "v4.0.0",
+      opponentDeckCode: SHUIZHAI_DECK,
+      probTools: true,
+      draft: () => null,
+    })
+    expect(handler.maxCalls).toBe(V3_SANDBOX_COR_MAX)
+    expect(handler.probMaxCalls).toBe(V3_SANDBOX_PROB_COR_MAX)
+
+    const r1 = await handler.apply({
+      action: "sandbox",
+      tool: "calc_dice_feasibility",
+      requirements: [{ kind: "aligned", count: 3 }],
+    })
+    expect(r1.ok).toBe(true)
+    expect(r1.pool).toBe("prob")
+    expect(r1.feedback).toContain("calc_dice_feasibility")
+    expect(r1.feedback).toContain("pAfterReroll")
+    expect(r1.feedback).toContain("98.42%")
+
+    const r2 = await handler.apply({
+      action: "sandbox",
+      tool: "calc_opp_hold_prob",
+      targets: [{ kind: "card", defId: 333002 }, { kind: "bucket", bucket: "diceFix" }],
+    })
+    expect(r2.ok).toBe(true)
+    expect(r2.pool).toBe("prob")
+    expect(r2.feedback).toContain("333002")
+
+    // Prob pool (2/2) exhausted -> 3rd prob call rejected without touching rule COR
+    const r3 = await handler.apply({
+      action: "sandbox",
+      tool: "calc_draw_feasibility",
+      groups: [{ name: "talent", defIds: [211041], need: 1 }],
+    })
+    expect(r3.ok).toBe(false)
+    expect(r3.pool).toBe("prob")
+    expect(r3.feedback).toMatch(/exhausted/)
+
+    // Rule COR remains full (2 calls available) once draft appears, though rule requires draft
+    const ruleBeforeDraft = await handler.apply(commandOf())
+    expect(ruleBeforeDraft.ok).toBe(false)
+
+    // Prob pool records never count toward rule repair audit
+    const audit = auditV3SandboxRepairs(handler.snapshot().records)
+    expect(audit.executed).toBe(0)
+  })
+
+  it("allowExtendedRuleMax 仅在显式放行时允许 ruleCOR 扩展到 4（matched 控制臂）", () => {
+    expect(v3SandboxCorrectionBudget(4)).toBe(V3_SANDBOX_COR_MAX)
+    expect(v3SandboxCorrectionBudget(4, true)).toBe(V3_SANDBOX_EXTENDED_RULE_COR_MAX)
+    expect(v3SandboxProbBudget(undefined)).toBe(V3_SANDBOX_PROB_COR_MAX)
+    const parsed = parseV3ProbCommand({
+      action: "sandbox",
+      tool: "calc_draw_feasibility",
+      groups: [{ name: "talent", defIds: [211041], need: 1 }],
+    })
+    expect(parsed.ok).toBe(true)
+    const okRes = calcDiceFeasibility({ diceCount: 8, rerolls: 1, requirements: [{ kind: "aligned", count: 3 }] })
+    expect(okRes.ok).toBe(true)
+    if (okRes.ok) {
+      expect(formatV3ProbFeedback(okRes, { probUsed: 1, probMax: 2, ruleUsed: 0, ruleMax: 2 })).toContain("calc_dice_feasibility")
+    }
+  })
+
+  it("plan:author / plan:rewrite 均识别 --v3-prob-tool 与 --v3-sandbox-max-calls 并校验门控", () => {
+    const a = parseAuthorArgs([
+      "--deck", LEILANG_DECK, "--unknown", "--out", "tmp/a.json",
+      "--evolution-v3", "--v3-sandbox", "--v3-prob-tool", "--v3-sandbox-max-calls", "4",
+    ])
+    expect(a.v3ProbTool).toBe(true)
+    expect(a.v3SandboxMaxCalls).toBe(4)
+    expect(() => parseAuthorArgs(["--deck", LEILANG_DECK, "--unknown", "--out", "tmp/a.json", "--v3-prob-tool"])).toThrow()
+
+    const rw = parseRewriteArgs([
+      "--portfolio", "p.json", "--run-dir", "d1", "--out", "tmp/rw",
+      "--evolution-v3", "--v3-sandbox", "--v3-prob-tool", "--v3-sandbox-max-calls", "4",
+    ])
+    expect(rw.v3ProbTool).toBe(true)
+    expect(rw.v3SandboxMaxCalls).toBe(4)
+    expect(() => parseRewriteArgs([
+      "--portfolio", "p.json", "--run-dir", "d1", "--out", "tmp/rw",
+      "--evolution-v3", "--v3-sandbox", "--v3-sandbox-max-calls", "5",
+    ])).toThrow()
+  })
+})
+
+describe("--v3-telemetry-require-query：旗标门控与提示词逐字节兼容", () => {
+  const base = { v3Sandbox: true, evolutionV3: true } as const
+
+  it("require-query 必须搭配 --v3-telemetry-tool（否则启动即拒，不静默退化）", () => {
+    expect(() => assertV3TelemetryGate({
+      ...base,
+      v3TelemetryTool: false,
+      v3TelemetryPush: false,
+      v3TelemetryRequireQuery: true,
+    })).toThrow(V3SandboxGateError)
+    expect(() => assertV3TelemetryGate({
+      ...base,
+      v3TelemetryTool: false,
+      v3TelemetryPush: false,
+      v3TelemetryRequireQuery: true,
+    })).toThrow("--v3-telemetry-require-query requires --v3-telemetry-tool (which requires --evolution-v3 and --v3-sandbox).")
+    // 有 --v3-telemetry-tool 且沙盒齐全 ⇒ 放行
+    expect(() => assertV3TelemetryGate({
+      ...base,
+      v3TelemetryTool: true,
+      v3TelemetryPush: false,
+      v3TelemetryRequireQuery: true,
+    })).not.toThrow()
+  })
+
+  it("原有 --v3-telemetry-tool / --v3-telemetry-push 门控不变", () => {
+    expect(() => assertV3TelemetryGate({
+      v3Sandbox: false,
+      evolutionV3: true,
+      v3TelemetryTool: true,
+      v3TelemetryPush: false,
+    })).toThrow(/--v3-telemetry-tool requires --evolution-v3 and --v3-sandbox/)
+    expect(() => assertV3TelemetryGate({
+      v3Sandbox: true,
+      evolutionV3: false,
+      v3TelemetryTool: false,
+      v3TelemetryPush: true,
+    })).toThrow(/--v3-telemetry-push requires --evolution-v3/)
+  })
+
+  it("checkpoint 提示词缺省逐字节不变；requireQuery 才在末尾追加一句通用英文说明", () => {
+    const legacy = v3TelemetryCheckpointSection(true)
+    expect(v3TelemetryCheckpointSection(true, false)).toBe(legacy)
+    expect(v3TelemetryCheckpointSection(false)).toBe("")
+    expect(v3TelemetryCheckpointSection(false, false)).toBe("")
+    expect(v3TelemetryCheckpointSection(false, true)).toBe("")
+
+    const strict = v3TelemetryCheckpointSection(true, true)
+    expect(strict.startsWith(legacy)).toBe(true)
+    const appended = strict.slice(legacy.length)
+    expect(appended.startsWith("\n")).toBe(true)
+    expect(appended).toContain("telemetryCallsUsed === 0")
+    expect(appended).toContain("query_*")
+    expect(appended.trim().endsWith(".")).toBe(true)
+    // 通用、去卡组化：不得混入任何卡组 / 对手名
+    expect(appended).not.toMatch(/leilang|leihe|雷狼|雷合|shuizhai/i)
+    // 恰好一句：只允许一个句末句号
+    expect((appended.match(/\./g) ?? []).length).toBe(1)
   })
 })

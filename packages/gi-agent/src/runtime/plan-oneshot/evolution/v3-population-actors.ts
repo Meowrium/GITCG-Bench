@@ -51,6 +51,8 @@ import {
   v3AuthorCliArgs,
   v3AuthorTurnsOf,
   v3FastTurnsOf,
+  v3SandboxFlagsForArm,
+  v3TelemetryFlagsForConfig,
   V3_ACTOR_DEFAULT_MAX_TOKENS,
   V3_ACTOR_SIDE,
   V3_DEFAULT_TIMEOUTS,
@@ -61,7 +63,7 @@ import {
   type V3CommandTransport,
 } from "./v3-actors.js"
 import { populationExpressionIssues } from "./v4-population-gate.js"
-import { v3ArmPartsOf, v3ConfigRunIdentityOf, type V3ConfigV1 } from "./v3-config.js"
+import { v3ConfigRunIdentityOf, type V3ConfigV1 } from "./v3-config.js"
 import { v4ExpressibilityFlagsOf } from "./v4-launch-plan.js"
 import { behaviorIdOf, type V4RunConfigV1 } from "./v4-behavior-id.js"
 import {
@@ -165,8 +167,11 @@ export interface V3PopRefreshSinglesInput {
 export interface V3PopulationActors {
   authorGeneral(input: V3PopAuthorInput): Promise<V3PopArtifact>
   mutate(input: V3PopMutateInput): Promise<V3PopArtifact>
-  refreshSingles(input: V3PopRefreshSinglesInput): Promise<V3PopArtifact>
+  /** 自描述 path + hash 让 cycle 缺省复用生产 evaluate 做发布前同种子验证。 */
+  refreshSingles(input: V3PopRefreshSinglesInput): Promise<V3PopPublishedArtifact>
 }
+
+export type V3PopPublishedArtifact = V3PopArtifact & { readonly path: string; readonly hash: string }
 
 // ── 结构指纹（机制 = 可机械比较的结构轴）─────────────────────────────────────
 
@@ -422,7 +427,13 @@ async function runCommand(
     rejectionSidecars?: readonly string[]
   },
 ): Promise<void> {
-  const args = [ctx.gnxPath, input.cli, "--", ...input.flags, ...(ctx.config.arm && v3ArmPartsOf(ctx.config.arm).tool === "tool" ? ["--v3-sandbox"] : [])]
+  const telemetryEnabled = ctx.config.telemetryTool === true || ctx.config.telemetryPush === true
+  const telemetryFlags = input.stage === "reflect"
+    ? v3TelemetryFlagsForConfig(ctx.config)
+    : (input.stage === "author-general" || input.stage === "author-single") && telemetryEnabled
+      ? ["--v3-telemetry-prompt"]
+      : []
+  const args = [ctx.gnxPath, input.cli, "--", ...input.flags, ...v3SandboxFlagsForArm(ctx.config.arm), ...telemetryFlags]
   const command: V3Command = {
     stage: input.stage,
     file: process.execPath,
@@ -802,6 +813,8 @@ async function runMutate(ctx: V3PopContext, input: V3PopMutateInput): Promise<V3
     throw new V3ActorError("invalid-input", "config.metrics.metricIds 不能为空")
   }
   const tag = `r${generation}` // reflect portfolio mode names the accepted manifest by --round
+  // mutate 复用 run-plan-reflect：概率检查点由 reflect 在 `--v3-prob-tool` 下从
+  // 系统提示词注入（`v3ProbCheckpointSection`），不再走 V3 永久关闭的 `--note-file`。
   const flags = [
     "--run-dir", runDirs.join(","),
     "--side", String(V3_ACTOR_SIDE),
@@ -999,7 +1012,7 @@ function generalPlanPathOf(manifestPath: string, manifest: { generalPlan: string
  * - **父子谱系**：发布树的 general 层必须仍是父代那一棵（planId 相同），刷新不改变
  *   General 身份，只补 Singles。
  */
-async function runRefreshSingles(ctx: V3PopContext, input: V3PopRefreshSinglesInput): Promise<V3PopArtifact> {
+async function runRefreshSingles(ctx: V3PopContext, input: V3PopRefreshSinglesInput): Promise<V3PopPublishedArtifact> {
   if (input === null || typeof input !== "object") {
     throw new V3ActorError("invalid-input", "refreshSingles 需要 { generation, general, outDir }")
   }
@@ -1117,5 +1130,5 @@ async function runRefreshSingles(ctx: V3PopContext, input: V3PopRefreshSinglesIn
       { stage: "author-single" },
     )
   }
-  return published
+  return { ...published, path: published.portfolio, hash: published.behaviorId }
 }

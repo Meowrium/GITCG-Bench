@@ -91,6 +91,20 @@
  * - **开关面**：索引由调用方传入（`cli/run-plan-reflect.ts` 的
  *   `--decision-value-adoption on`，即 treatment 臂）。缺省 `undefined` ⇒ 全部错误文案
  *   逐字节等于旧实现（control 臂零变化），轮次与 patch 原子性均不变。
+ *
+ * **复合编辑 op（Phase 2，时间分桶遥测方案：`split_rule` / `demote_to_intent`）**：
+ * - `split_rule`：把 `ruleRef` 指向的规则由 ≥2 条 `children` **原位替换**（每条独立
+ *   priority/when/then，`reason` 缺省继承 op.reason；允许 sets/setsTurn/insertBefore 等
+ *   DecisionRule 合法字段）。目标不存在、children 不足 2 条、子优先级彼此撞号或与同链
+ *   其它规则撞号、intent 局部子规则带 insertBefore 一律整批拒绝；配额只计 1 个 op。
+ * - `demote_to_intent`：把顶层全局 `rules[]` 规则迁移（缺省）或复制（`copy: true`）到
+ *   一个或多个 `intents[].rules[]`；仅 GamePlanV2 且所有目标意图存在；可给 priority
+ *   覆盖与额外 when（与原 when 合取追加）；目标 intent 内 priority 撞号显式拒绝。
+ * - 两个 op 的 verdict 仍是一条 op 一条 verdict（`ruleRef` = 目标键），另在 `op` /
+ *   `targetRef` / `producedRefs` 里记录 op 名、目标与产出键（PatchVerdict 的**增量可选**
+ *   字段，旧 op 的 verdict 逐字节不变）；`appliedOps` 原样保留整个 op（不展开子规则）。
+ *   目标在 portfolio 下的层定位与 revise/remove 相同：ruleRef 自带 `general:` /
+ *   `single:<label>:` 前缀。
  */
 
 import type {
@@ -103,9 +117,11 @@ import type {
   PlanBudgetEntryV1,
   PlanFallbackPolicyKind,
   PlanValuesV1,
+  ThenFallbackOptionV1,
   WhenConditionV1,
 } from "./game-plan-v1.js"
 import type { GamePlanV2, IntentKindV2, PlanIntentV2 } from "./game-plan-v2.js"
+import { PLAN_FLAG_NAME_RE } from "./fields.js"
 import { collectRuleKeys, formatRuleKey, intentLocalRulesOf, parseRuleKey, parsedIntentIdOf, parsedLayerOf, type RuleKeyParts } from "./rule-key.js"
 import { V4_STAGE_CLASSES } from "./v4-stage-gate.js"
 import { deriveV4RunConfigFromLayers, type V4PlanFeature } from "./evolution/v4-behavior-id.js"
@@ -202,9 +218,47 @@ interface PatchOpBase {
   falsifiableClaim?: string | null
 }
 
+/**
+ * `split_rule` 的子规则：`DecisionRuleV1` 的合法字段（`reason` 省略时由 apply 继承
+ * op.reason）。不向 DecisionRule 写任何 split 专有元数据——审计只在 PatchVerdict 侧。
+ */
+export interface PatchRuleChild {
+  priority: number
+  when?: WhenConditionV1[]
+  then: ActionSpecV1
+  thenFallbacks?: ThenFallbackOptionV1[]
+  reason?: string
+  sets?: string[]
+  setsTurn?: string[]
+  insertBefore?: string
+}
+
 export type PlanPatchOp =
-  | ({ op: "revise"; ruleRef: string; when?: WhenConditionV1[]; then?: ActionSpecV1; insertBefore?: string | null; sets?: null; setsTurn?: null } & PatchOpBase)
+  | ({ op: "revise"; ruleRef: string; when?: WhenConditionV1[]; then?: ActionSpecV1; thenFallbacks?: ThenFallbackOptionV1[] | null; insertBefore?: string | null; sets?: null; setsTurn?: null } & PatchOpBase)
   | ({ op: "remove"; ruleRef: string } & PatchOpBase)
+  // ── Phase 2 复合编辑 op（时间分桶遥测方案）──
+  | ({
+      op: "split_rule"
+      /** 目标规则键（单树 global:<p> / phase:<id>:<p> / intent:<id>:global:<p>；portfolio 带层前缀） */
+      ruleRef: string
+      /** ≥2 条子规则：各独立 priority/when/then；reason 缺省继承 op.reason */
+      children: PatchRuleChild[]
+    } & PatchOpBase)
+  | ({
+      op: "demote_to_intent"
+      /** 目标全局规则键（只接受 rules[] 的 global 作用域；portfolio 带层前缀） */
+      ruleRef: string
+      /** 目标意图 id 列表（≥1；与 intentRef 二选一） */
+      intentRefs?: string[]
+      /** 单目标别名（等价于 intentRefs:[intentRef]） */
+      intentRef?: string
+      /** true = 复制（全局规则保留）；缺省 false = 迁移 */
+      copy?: boolean
+      /** 下沉后规则 priority 覆盖（缺省沿用原 priority）；目标 intent 内不得撞号 */
+      priority?: number
+      /** 额外 when（与原 when 合取追加） */
+      when?: WhenConditionV1[]
+    } & PatchOpBase)
   | ({
       op: "add"
       /** "global"（默认）或已存在的 phaseId；`intentRef` 给定时只能是 "global"（意图内单作用域） */
@@ -224,6 +278,7 @@ export type PlanPatchOp =
       position?: PatchPosition
       when?: WhenConditionV1[]
       then: ActionSpecV1
+      thenFallbacks?: ThenFallbackOptionV1[]
       insertBefore?: string
     } & PatchOpBase)
   | ({
@@ -469,6 +524,15 @@ export interface PatchVerdict {
   falsifiableClaim?: string | null
   /** 机械来源：patch = patch 合成；draft = 全量稿 verdicts 的规范化快照 */
   source: "patch" | "draft"
+  /**
+   * 产生该 verdict 的 patch op 名（增量可选；仅 split_rule / demote_to_intent 设置——
+   * 旧 op 的 verdict 对象形状逐字节不变）
+   */
+  op?: string
+  /** 该 op 的目标引用（目标规则键；仅 split_rule / demote_to_intent 设置） */
+  targetRef?: string
+  /** 该 op 产出的规则键（split 子规则键 / demote 下沉后的意图局部规则键；仅新复合 op 设置） */
+  producedRefs?: string[]
 }
 
 export type PlanPatchApplyResult =
@@ -502,9 +566,12 @@ export type PlanPatchPortfolioApplyResult =
   | { ok: false; errors: string[] }
 
 const OP_KEYS: Record<string, ReadonlySet<string>> = {
-  revise: new Set(["op", "ruleRef", "when", "then", "insertBefore", "sets", "setsTurn", "reason", "falsifiableClaim"]),
+  revise: new Set(["op", "ruleRef", "when", "then", "thenFallbacks", "insertBefore", "sets", "setsTurn", "reason", "falsifiableClaim"]),
   remove: new Set(["op", "ruleRef", "reason", "falsifiableClaim"]),
-  add: new Set(["op", "layer", "intentRef", "scope", "position", "when", "then", "insertBefore", "reason", "falsifiableClaim"]),
+  // ── Phase 2 复合编辑 op ──
+  split_rule: new Set(["op", "ruleRef", "children", "reason", "falsifiableClaim"]),
+  demote_to_intent: new Set(["op", "ruleRef", "intentRefs", "intentRef", "copy", "priority", "when", "reason", "falsifiableClaim"]),
+  add: new Set(["op", "layer", "intentRef", "scope", "position", "when", "then", "thenFallbacks", "insertBefore", "reason", "falsifiableClaim"]),
   set_fallback: new Set(["op", "layer", "policy", "reason", "falsifiableClaim"]),
   // ── opening 解冻（2026-09-21 B 线）──
   revise_opening: new Set(["op", "layer", "section", "entries", "reason", "falsifiableClaim"]),
@@ -530,13 +597,13 @@ const V4_OP_KEYS: Record<string, ReadonlySet<string>> = {
   revise_on_defeat_choose_active: new Set(["op", "layer", "entries", "reason", "falsifiableClaim"]),
 }
 const LOCAL_SEARCH_OP_KEYS = new Set(["op", "layer", "localSearch", "reason", "falsifiableClaim"])
-const OP_NAMES = "revise / remove / add / set_fallback / revise_opening / revise_budget / revise_values / revise_roles / revise_intent / add_intent / remove_intent / revise_edge / revise_script"
+const OP_NAMES = "revise / remove / add / set_fallback / revise_opening / revise_budget / revise_values / revise_roles / revise_intent / add_intent / remove_intent / revise_edge / revise_script / split_rule / demote_to_intent"
 
 /** Explicit paired protocol; absence preserves ordinary V3 and full V4 patch behavior. */
 export type FrozenPatchMode = "v3" | "stage1"
 export const STAGE1_PATCH_FEATURES = ["handPolicy", "onDefeatChooseActive", "rerollBuckets", "tacticalPredicates"] as const satisfies readonly V4PlanFeature[]
 const FROZEN_V3_OP_KEYS = Object.fromEntries(Object.entries(OP_KEYS).filter(([op]) =>
-  !["revise_intent", "add_intent", "remove_intent", "revise_edge", "revise_script"].includes(op)))
+  !["revise_intent", "add_intent", "remove_intent", "revise_edge", "revise_script", "split_rule", "demote_to_intent"].includes(op)))
 const FROZEN_STAGE1_OP_KEYS = {
   ...FROZEN_V3_OP_KEYS,
   revise_intent: new Set(["op", "layer", "intentRef", "handPolicy", "reason", "falsifiableClaim"]),
@@ -1179,6 +1246,248 @@ export function parsePlanPatchAtomicSet(raw: unknown): { ok: true; atomicSet: Pl
   }
 }
 
+// ── Phase 2 复合编辑 op 的解析与预检辅助 ─────────────────────────────────────
+
+/** `split_rule.children[]` 的字段闭集（= DecisionRuleV1 合法字段） */
+const SPLIT_CHILD_KEYS: ReadonlySet<string> = new Set(["priority", "when", "then", "thenFallbacks", "reason", "sets", "setsTurn", "insertBefore"])
+
+/** `sets` / `setsTurn` 的形状（旗名词表与语义由合并后的 validateGamePlan / lintPlan 兜） */
+function flagNameListIssueOf(raw: unknown, key: string, where: string): string | null {
+  if (raw === undefined) return null
+  if (!Array.isArray(raw)) return `${where}.${key} must be an array of flag names (got ${typeof raw})`
+  for (const [i, name] of raw.entries()) {
+    if (typeof name !== "string" || name.length === 0) {
+      return `${where}.${key}[${i}] must be a non-empty flag-name string (got ${JSON.stringify(name)})`
+    }
+  }
+  return null
+}
+
+/**
+ * 方向一（`thenFallbacks`）patch 载荷的形状级校验与克隆。
+ * 语义（`then` 规格、defId 归属、旗名词表）由合并后的 `validateGamePlan` 兜底；
+ * 本模块只拒收明显畸形（非数组 / 空 / 超过 4 项 / 未知键 / 非对象 then / 非法旗标数组）。
+ */
+function parseThenFallbacksOf(raw: unknown, where: string): { ok: true; value?: ThenFallbackOptionV1[] } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true }
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: `${where}.thenFallbacks must be an array of fallback options {then, sets?, setsTurn?, reason?} (got ${typeof raw})` }
+  }
+  if (raw.length === 0 || raw.length > 4) {
+    return { ok: false, error: `${where}.thenFallbacks must contain 1..4 options (got ${raw.length})` }
+  }
+  const out: ThenFallbackOptionV1[] = []
+  for (let i = 0; i < raw.length; i++) {
+    const itemPath = `${where}.thenFallbacks[${i}]`
+    const item = raw[i]
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      return { ok: false, error: `${itemPath} must be an object {then, sets?, setsTurn?, reason?} (got ${typeof item})` }
+    }
+    const o = item as Record<string, unknown>
+    const extra = Object.keys(o).filter((key) => !["then", "sets", "setsTurn", "reason"].includes(key))
+    if (extra.length > 0) {
+      return { ok: false, error: `${itemPath} has unknown keys: ${extra.join(", ")} (allowed: then / sets / setsTurn / reason)` }
+    }
+    if (o.then === null || typeof o.then !== "object" || Array.isArray(o.then)) {
+      return { ok: false, error: `${itemPath}.then is required (an ActionSpecV1 object)` }
+    }
+    for (const key of ["sets", "setsTurn"] as const) {
+      const issue = flagNameListIssueOf(o[key], key, itemPath)
+      if (issue !== null) return { ok: false, error: issue }
+      const list = o[key]
+      if (Array.isArray(list)) {
+        for (const [j, name] of list.entries()) {
+          if (typeof name !== "string" || !PLAN_FLAG_NAME_RE.test(name)) {
+            return { ok: false, error: `${itemPath}.${key}[${j}] must be a flag name matching ^[A-Za-z][A-Za-z0-9_]{0,31}$ (got ${JSON.stringify(name)})` }
+          }
+        }
+      }
+    }
+    if (o.reason !== undefined && (typeof o.reason !== "string" || o.reason.length === 0)) {
+      return { ok: false, error: `${itemPath}.reason must be a non-empty string when provided` }
+    }
+    out.push({
+      then: structuredClone(o.then) as ActionSpecV1,
+      ...(o.sets !== undefined ? { sets: [...(o.sets as string[])] } : {}),
+      ...(o.setsTurn !== undefined ? { setsTurn: [...(o.setsTurn as string[])] } : {}),
+      ...(o.reason !== undefined ? { reason: o.reason as string } : {}),
+    })
+  }
+  return { ok: true, value: out }
+}
+
+/** 解析并校验一条 `split_rule` 子规则（形状级；语义由 validateGamePlan 兜） */
+function parseSplitChild(raw: unknown, path: string): { ok: true; child: PatchRuleChild } | { ok: false; error: string } {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: `${path} must be an object {priority, then, when?, reason?, sets?, setsTurn?, insertBefore?}` }
+  }
+  const c = raw as Record<string, unknown>
+  const extra = Object.keys(c).filter((k) => !SPLIT_CHILD_KEYS.has(k))
+  if (extra.length > 0) {
+    return { ok: false, error: `${path} has unknown keys: ${extra.join(", ")} (allowed: priority / when / then / reason / sets / setsTurn / insertBefore)` }
+  }
+  if (typeof c.priority !== "number" || !Number.isFinite(c.priority)) {
+    return { ok: false, error: `${path}.priority is required (a finite number — each child is located by its own priority in the chain)` }
+  }
+  if (c.then === null || typeof c.then !== "object" || Array.isArray(c.then)) {
+    return { ok: false, error: `${path}.then is required (an ActionSpecV1 object)` }
+  }
+  if (c.when !== undefined && !Array.isArray(c.when)) {
+    return { ok: false, error: `${path}.when must be an array of conditions (outer array = conjunction; omit or [] for always true)` }
+  }
+  if (c.reason !== undefined && (typeof c.reason !== "string" || c.reason.length === 0)) {
+    return { ok: false, error: `${path}.reason must be a non-empty string when provided (omit it to inherit the split op's reason)` }
+  }
+  for (const key of ["sets", "setsTurn"] as const) {
+    const issue = flagNameListIssueOf(c[key], key, path)
+    if (issue !== null) return { ok: false, error: issue }
+  }
+  const fallbacks = parseThenFallbacksOf(c.thenFallbacks, path)
+  if (!fallbacks.ok) return fallbacks
+  if (c.insertBefore !== undefined && (typeof c.insertBefore !== "string" || !INSERT_BEFORE_RE.test(c.insertBefore))) {
+    return { ok: false, error: `${path}.insertBefore is invalid: ${JSON.stringify(c.insertBefore)} (expected "global:<priority>", "phase:<phaseId>:<priority>", or "intent:<intentId>:<priority>")` }
+  }
+  return {
+    ok: true,
+    child: {
+      priority: c.priority,
+      ...(c.when !== undefined ? { when: structuredClone(c.when) as WhenConditionV1[] } : {}),
+      then: structuredClone(c.then) as ActionSpecV1,
+      ...(fallbacks.value !== undefined ? { thenFallbacks: fallbacks.value } : {}),
+      ...(c.reason !== undefined ? { reason: c.reason as string } : {}),
+      ...(c.sets !== undefined ? { sets: [...(c.sets as string[])] } : {}),
+      ...(c.setsTurn !== undefined ? { setsTurn: [...(c.setsTurn as string[])] } : {}),
+      ...(c.insertBefore !== undefined ? { insertBefore: c.insertBefore as string } : {}),
+    },
+  }
+}
+
+/**
+ * `split_rule` 子规则的优先级唯一性：彼此不重复，且不与同链**剩余**规则撞号。
+ * 目标自身被原位替换，因此它的旧 priority 可被子规则复用。
+ */
+function splitChildPriorityIssuesOf(
+  chain: readonly DecisionRuleV1[],
+  targetPriority: number,
+  children: readonly PatchRuleChild[],
+  where: string,
+): string[] {
+  const out: string[] = []
+  const seen = new Map<number, number>()
+  children.forEach((child, j) => {
+    const prev = seen.get(child.priority)
+    if (prev !== undefined) {
+      out.push(`${where}.children[${j}].priority ${child.priority} duplicates ${where}.children[${prev}].priority — each replacement branch needs its own priority`)
+    } else {
+      seen.set(child.priority, j)
+    }
+  })
+  children.forEach((child, j) => {
+    const collision = chain.find((r) => r.priority === child.priority && r.priority !== targetPriority)
+    if (collision !== undefined) {
+      out.push(`${where}.children[${j}].priority ${child.priority} collides with an existing rule in the same chain — rule keys are keyed by priority, so the replacement must take a free priority (the target's old priority ${targetPriority} is free because the target is replaced in place)`)
+    }
+  })
+  return out
+}
+
+/** `split_rule` 的预检 issue（优先级唯一性 + intent 局部规则不接受 insertBefore） */
+function splitRuleIssuesOf(
+  chain: readonly DecisionRuleV1[],
+  targetPriority: number,
+  children: readonly PatchRuleChild[],
+  intentLocal: boolean,
+  where: string,
+): string[] {
+  const out = splitChildPriorityIssuesOf(chain, targetPriority, children, where)
+  if (intentLocal) {
+    children.forEach((child, j) => {
+      if (child.insertBefore !== undefined) {
+        out.push(`${where}.children[${j}].insertBefore is only supported on floor rules (rules[] / phases[].rules[]), not on intent local rules — intent-local rules already run local-first`)
+      }
+    })
+  }
+  return out
+}
+
+/** `demote_to_intent` 的目标意图 id 列表（intentRefs 优先；兼容单目标别名 intentRef） */
+function demoteIntentIdsOf(op: Extract<PlanPatchOp, { op: "demote_to_intent" }>): string[] {
+  if (Array.isArray(op.intentRefs)) return op.intentRefs
+  if (typeof op.intentRef === "string") return [op.intentRef]
+  return []
+}
+
+/** `demote_to_intent` 的预检 issue（目标意图存在性 / 重复 / 目标 priority 撞号 / insertBefore 不可下沉） */
+function demoteTargetIssuesOf(
+  plan: GamePlanV1,
+  op: Extract<PlanPatchOp, { op: "demote_to_intent" }>,
+  target: DecisionRuleV1,
+  where: string,
+): string[] {
+  const out: string[] = []
+  const ids = demoteIntentIdsOf(op)
+  if (ids.length === 0) {
+    out.push(`${where}: demote_to_intent requires at least one target intent — pass intentRefs: ["<intent id>", …] (or intentRef: "<intent id>" for a single target)`)
+    return out
+  }
+  const destPriority = op.priority ?? target.priority
+  const seen = new Set<string>()
+  for (const [j, id] of ids.entries()) {
+    if (typeof id !== "string" || id.length === 0) {
+      out.push(`${where}: intentRefs[${j}] must be a non-empty intent id`)
+      continue
+    }
+    if (seen.has(id)) {
+      out.push(`${where}: demote_to_intent lists intent "${id}" more than once — a rule key must stay unique inside the destination chain`)
+      continue
+    }
+    seen.add(id)
+    const intent = findIntent(plan, id)
+    if (intent === undefined) {
+      out.push(`${where}: demote_to_intent target intent "${id}" does not exist in the current tree (closed set; declare it with add_intent first or pick an existing intent)`)
+      continue
+    }
+    if ((intent.rules ?? []).some((r) => r.priority === destPriority)) {
+      out.push(`${where}: demote_to_intent would write intent:${id}:global:${destPriority}, which already exists in intent "${id}" — pass a free priority override or remove the colliding local rule first`)
+    }
+  }
+  if (target.insertBefore !== undefined) {
+    out.push(`${where}: demote_to_intent target rule carries insertBefore (${JSON.stringify(target.insertBefore)}), which is only supported on floor rules and cannot be written into intents[].rules[] — clear it first (revise insertBefore: null) or choose another rule`)
+  }
+  return out
+}
+
+/**
+ * 产出规则的归因键：intent 局部规则按 canonical `intent:<id>:global:<p>`（WP1 的
+ * evolutionV3 分层模式带层前缀，与 collectRuleKeys / trace 键面同源）；global/phase 走
+ * ruleRefOf（层化 portfolio 带层前缀）。
+ */
+function producedRuleRefOf(
+  scope: "global" | "phase",
+  priority: number,
+  layer: PatchLayerSpec | undefined,
+  phaseId: string | undefined,
+  intentId: string | undefined,
+  evolutionV3: boolean,
+): string {
+  if (intentId !== undefined) {
+    const canonical = formatRuleKey({ scope: "global", priority, layer: "intent", intentId })
+    return evolutionV3 && layer !== undefined ? `${layerKeyOf(layer)}:${canonical}` : canonical
+  }
+  return ruleRefOf(scope === "global" ? "global" : phaseId!, priority, layer)
+}
+
+/** 构造一条 split 子规则的 DecisionRule（reason 缺省继承 op.reason；字段顺序确定） */
+function splitChildRuleOf(child: PatchRuleChild, fallbackReason: string): DecisionRuleV1 {
+  const rule: DecisionRuleV1 = { priority: child.priority, then: structuredClone(child.then), reason: child.reason ?? fallbackReason }
+  if (child.when !== undefined) rule.when = structuredClone(child.when)
+  if (child.thenFallbacks !== undefined) rule.thenFallbacks = structuredClone(child.thenFallbacks)
+  if (child.sets !== undefined) rule.sets = [...child.sets]
+  if (child.setsTurn !== undefined) rule.setsTurn = [...child.setsTurn]
+  if (child.insertBefore !== undefined) rule.insertBefore = child.insertBefore
+  return rule
+}
+
 /**
  * 纯函数：解析 patch 命令载荷（结构级，不查封闭集合）。
  * 未知 op 类型 / 未知键 → 报错（防静默丢弃越界意图）。
@@ -1302,8 +1611,21 @@ export function parsePlanPatchCommand(
           errors.push(`ops[${i}] (revise): ${badFlagKeys.join(" / ")} cannot be set in a patch op (only null is allowed on revise to clear a dead flag writer; to add or rewrite flag writers, submit a full draft/final with "overwritePatches": true)`)
           return
         }
-        if (ro.when === undefined && ro.then === undefined && ro.insertBefore === undefined && ro.sets !== null && ro.setsTurn !== null) {
-          errors.push(`ops[${i}]: revise must provide at least one of when, then, insertBefore, sets: null, or setsTurn: null`)
+        let thenFallbacks: ThenFallbackOptionV1[] | null | undefined
+        if (ro.thenFallbacks !== undefined) {
+          if (ro.thenFallbacks === null) {
+            thenFallbacks = null
+          } else {
+            const parsedFallbacks = parseThenFallbacksOf(ro.thenFallbacks, `ops[${i}]`)
+            if (!parsedFallbacks.ok) {
+              errors.push(parsedFallbacks.error)
+              return
+            }
+            thenFallbacks = parsedFallbacks.value
+          }
+        }
+        if (ro.when === undefined && ro.then === undefined && ro.thenFallbacks === undefined && ro.insertBefore === undefined && ro.sets !== null && ro.setsTurn !== null) {
+          errors.push(`ops[${i}]: revise must provide at least one of when, then, thenFallbacks, insertBefore, sets: null, or setsTurn: null`)
           return
         }
         if (ro.insertBefore !== undefined && ro.insertBefore !== null) {
@@ -1323,6 +1645,7 @@ export function parsePlanPatchCommand(
           ruleRef: ro.ruleRef as string,
           when: ro.when as WhenConditionV1[] | undefined,
           then: ro.then as ActionSpecV1 | undefined,
+          ...(thenFallbacks !== undefined ? { thenFallbacks } : {}),
           ...(ro.insertBefore !== undefined ? { insertBefore: ro.insertBefore as string | null } : {}),
           ...(ro.sets === null ? { sets: null } : {}),
           ...(ro.setsTurn === null ? { setsTurn: null } : {}),
@@ -1426,6 +1749,11 @@ export function parsePlanPatchCommand(
           return
         }
       }
+      const parsedAddFallbacks = parseThenFallbacksOf(ro.thenFallbacks, `ops[${i}]`)
+      if (!parsedAddFallbacks.ok) {
+        errors.push(parsedAddFallbacks.error)
+        return
+      }
       ops.push({
         op: "add",
         ...(ro.layer !== undefined ? { layer: ro.layer as string } : {}),
@@ -1434,6 +1762,7 @@ export function parsePlanPatchCommand(
         position,
         when: ro.when as WhenConditionV1[] | undefined,
         then: ro.then as ActionSpecV1,
+        ...(parsedAddFallbacks.value !== undefined ? { thenFallbacks: parsedAddFallbacks.value } : {}),
         ...(ro.insertBefore !== undefined ? { insertBefore: ro.insertBefore as string } : {}),
         ...base,
       })
@@ -1644,6 +1973,20 @@ export function parsePlanPatchCommand(
         errors.push(`ops[${i}].intent.entry_priority is required (a finite number; entry arbitration is explicit, it is never defaulted)`)
         return
       }
+      if (Array.isArray(io.rules)) {
+        for (let ri = 0; ri < io.rules.length; ri++) {
+          const rawRule = io.rules[ri]
+          if (rawRule === null || typeof rawRule !== "object" || Array.isArray(rawRule)) continue
+          const parsedRuleFallbacks = parseThenFallbacksOf(
+            (rawRule as Record<string, unknown>).thenFallbacks,
+            `ops[${i}].intent.rules[${ri}]`,
+          )
+          if (!parsedRuleFallbacks.ok) {
+            errors.push(parsedRuleFallbacks.error)
+            return
+          }
+        }
+      }
       let position: PatchIntentPosition = "end"
       if (ro.position !== undefined) {
         if (ro.position === "start" || ro.position === "end") {
@@ -1771,6 +2114,136 @@ export function parsePlanPatchCommand(
         ...(ro.condition !== undefined ? { condition: ro.condition as WhenConditionV1[] } : {}),
         ...(ro.to !== undefined ? { to: ro.to } : {}),
         ...(ro.priority !== undefined ? { priority: ro.priority } : {}),
+        ...base,
+      })
+      return
+    }
+    // ── Phase 2 复合编辑 op（时间分桶遥测方案）──
+    if (kind === "split_rule") {
+      if (typeof ro.ruleRef !== "string" || ro.ruleRef.length === 0) {
+        errors.push(`ops[${i}].ruleRef is required (the rule to split, e.g. global:5 / phase:burst:20 / intent:<id>:global:1)`)
+        return
+      }
+      const parsedRef = parseRuleRef(ro.ruleRef, refOpts)
+      if (!parsedRef) {
+        const asKey = parseRuleKey(ro.ruleRef)
+        if (asKey?.scope === "opening" && asKey.added !== true) {
+          errors.push(`ops[${i}].ruleRef ${String(ro.ruleRef)} addresses the opening section as a whole (its entries carry no priority and are evaluated in array order), so split_rule cannot target it — rewrite one opening section with the revise_opening op instead`)
+          return
+        }
+        const hint = anchorHintOf(opts?.anchorIndex, { raw: ro.ruleRef, role: "ruleRef" })
+        errors.push(`ops[${i}].ruleRef is invalid: ${String(ro.ruleRef)} (e.g. global:5 / phase:burst:20 / intent:<id>:global:1)${hint}`)
+        return
+      }
+      if (!Array.isArray(ro.children)) {
+        errors.push(`ops[${i}].children is required: an array of at least 2 replacement rules, each {priority, then, when?, reason?, sets?, setsTurn?, insertBefore?} (split_rule replaces the target rule in place)`)
+        return
+      }
+      if (ro.children.length < 2) {
+        errors.push(`ops[${i}].children must contain at least 2 replacement rules (got ${ro.children.length}) — split_rule splits one rule into mutually exclusive branches; for a single replacement use revise`)
+        return
+      }
+      const children: PatchRuleChild[] = []
+      let childrenOk = true
+      ro.children.forEach((rawChild, j) => {
+        const parsedChild = parseSplitChild(rawChild, `ops[${i}].children[${j}]`)
+        if (!parsedChild.ok) {
+          errors.push(parsedChild.error)
+          childrenOk = false
+          return
+        }
+        children.push(parsedChild.child)
+      })
+      if (!childrenOk) return
+      const seenPriorities = new Map<number, number>()
+      let duplicatePriority = false
+      children.forEach((child, j) => {
+        const prev = seenPriorities.get(child.priority)
+        if (prev !== undefined) {
+          errors.push(`ops[${i}].children[${j}].priority ${child.priority} duplicates ops[${i}].children[${prev}].priority — each replacement branch needs its own priority`)
+          duplicatePriority = true
+        } else {
+          seenPriorities.set(child.priority, j)
+        }
+      })
+      if (duplicatePriority) return
+      if (parsedRef.intentId !== undefined) {
+        const withInsertBefore = children.findIndex((child) => child.insertBefore !== undefined)
+        if (withInsertBefore >= 0) {
+          errors.push(`ops[${i}].children[${withInsertBefore}].insertBefore is only supported on floor rules (rules[] / phases[].rules[]), not on intent local rules (${String(ro.ruleRef)})`)
+          return
+        }
+      }
+      ops.push({ op: "split_rule", ruleRef: ro.ruleRef, children, ...base })
+      return
+    }
+    if (kind === "demote_to_intent") {
+      if (typeof ro.ruleRef !== "string" || ro.ruleRef.length === 0) {
+        errors.push(`ops[${i}].ruleRef is required (the top-level global rules[] rule to demote, e.g. global:5)`)
+        return
+      }
+      const parsedRef = parseRuleRef(ro.ruleRef, refOpts)
+      if (!parsedRef) {
+        const asKey = parseRuleKey(ro.ruleRef)
+        if (asKey?.scope === "opening" && asKey.added !== true) {
+          errors.push(`ops[${i}].ruleRef ${String(ro.ruleRef)} addresses the opening section as a whole (its entries carry no priority and are evaluated in array order), so demote_to_intent cannot target it — demote_to_intent only moves/copies top-level global rules[] entries`)
+          return
+        }
+        const hint = anchorHintOf(opts?.anchorIndex, { raw: ro.ruleRef, role: "ruleRef" })
+        errors.push(`ops[${i}].ruleRef is invalid: ${String(ro.ruleRef)} (e.g. global:5; a portfolio target uses general:global:5 / single:<label>:global:5)${hint}`)
+        return
+      }
+      if (parsedRef.scope !== "global" || parsedRef.intentId !== undefined) {
+        errors.push(`ops[${i}].ruleRef ${String(ro.ruleRef)} is not a top-level global rules[] rule — demote_to_intent only moves/copies global:<priority>; phase and intent-local rules must be edited with revise/remove`)
+        return
+      }
+      const hasRefs = ro.intentRefs !== undefined
+      const hasRef = ro.intentRef !== undefined
+      if (hasRefs === hasRef) {
+        errors.push(`ops[${i}]: demote_to_intent requires exactly one of intentRefs (a non-empty array of target intent ids) or intentRef (a single target intent id)`)
+        return
+      }
+      let intentRefs: string[]
+      if (hasRefs) {
+        if (!Array.isArray(ro.intentRefs) || ro.intentRefs.length === 0) {
+          errors.push(`ops[${i}].intentRefs must be a non-empty array of intent ids`)
+          return
+        }
+        if (ro.intentRefs.some((id) => typeof id !== "string" || id.length === 0)) {
+          errors.push(`ops[${i}].intentRefs entries must be non-empty intent id strings`)
+          return
+        }
+        intentRefs = [...(ro.intentRefs as string[])]
+      } else {
+        if (typeof ro.intentRef !== "string" || ro.intentRef.length === 0) {
+          errors.push(`ops[${i}].intentRef must be a non-empty intent id`)
+          return
+        }
+        intentRefs = [ro.intentRef]
+      }
+      if (new Set(intentRefs).size !== intentRefs.length) {
+        errors.push(`ops[${i}].intentRefs lists the same intent id more than once — one destination chain cannot receive two rules at the same priority`)
+        return
+      }
+      if (ro.copy !== undefined && typeof ro.copy !== "boolean") {
+        errors.push(`ops[${i}].copy must be a boolean (omit for move, true to keep the global rule)`)
+        return
+      }
+      if (ro.priority !== undefined && (typeof ro.priority !== "number" || !Number.isFinite(ro.priority))) {
+        errors.push(`ops[${i}].priority must be a finite number (the priority of the demoted rule inside every target intent; omit to keep the original priority)`)
+        return
+      }
+      if (ro.when !== undefined && !Array.isArray(ro.when)) {
+        errors.push(`ops[${i}].when must be an array of extra conditions (they are conjoined after the original when)`)
+        return
+      }
+      ops.push({
+        op: "demote_to_intent",
+        ruleRef: ro.ruleRef,
+        intentRefs,
+        ...(ro.copy !== undefined ? { copy: ro.copy as boolean } : {}),
+        ...(ro.priority !== undefined ? { priority: ro.priority as number } : {}),
+        ...(ro.when !== undefined ? { when: structuredClone(ro.when) as WhenConditionV1[] } : {}),
         ...base,
       })
       return
@@ -2210,6 +2683,88 @@ function applyOneOp(
     })
     return { ok: true }
   }
+  if (op.op === "split_rule") {
+    const ref = parseRuleRef(op.ruleRef, evolutionV3 ? { evolutionV3: true } : undefined)
+    if (ref === null || ref.scope === "script") {
+      return { ok: false, errors: [`split_rule could not be located: ${op.ruleRef} is not a valid ruleRef`] }
+    }
+    let chain: DecisionRuleV1[]
+    if (ref.intentId !== undefined) {
+      const intent = findIntent(out, ref.intentId)
+      if (!intent) return { ok: false, errors: [`split_rule could not be located: intent "${ref.intentId}" does not exist in the current tree (it may have been removed by an earlier op)`] }
+      chain = intent.rules ?? (intent.rules = [])
+    } else if (ref.scope === "global") {
+      chain = out.rules
+    } else {
+      const phase = out.phases.find((p) => p.phaseId === ref.phaseId)
+      if (!phase) return { ok: false, errors: [`split_rule could not be located: phase "${String(ref.phaseId)}" does not exist in the current tree`] }
+      chain = phase.rules ?? (phase.rules = [])
+    }
+    const idx = chain.findIndex((r) => r.priority === ref.priority)
+    if (idx < 0) {
+      return { ok: false, errors: [`split_rule could not be located: ${op.ruleRef} does not exist in the current tree (it may have been removed by an earlier op in this same command)`] }
+    }
+    const issues = splitRuleIssuesOf(chain, ref.priority, op.children, ref.intentId !== undefined, "split_rule")
+    if (issues.length > 0) return { ok: false, errors: issues }
+    const replacements = op.children.map((child) => splitChildRuleOf(child, op.reason))
+    chain.splice(idx, 1, ...replacements)
+    const producedRefs = op.children.map((child) => producedRuleRefOf(
+      ref.scope === "global" ? "global" : "phase",
+      child.priority,
+      layer,
+      ref.phaseId,
+      ref.intentId,
+      evolutionV3,
+    ))
+    verdicts.push({
+      ruleRef: op.ruleRef,
+      verdict: "revise",
+      justification: `(patch:split_rule${layer ? ` @${layerKeyOf(layer)}` : ""} ${op.ruleRef} → ${producedRefs.join(", ")}) ${op.reason}`,
+      falsifiableClaim: op.falsifiableClaim,
+      source: "patch",
+      op: "split_rule",
+      targetRef: op.ruleRef,
+      producedRefs,
+    })
+    return { ok: true }
+  }
+  if (op.op === "demote_to_intent") {
+    const ref = parseRuleRef(op.ruleRef, evolutionV3 ? { evolutionV3: true } : undefined)
+    if (ref === null || ref.intentId !== undefined || ref.scope !== "global") {
+      return { ok: false, errors: [`demote_to_intent can only target a top-level global rules[] rule: ${op.ruleRef}`] }
+    }
+    const globalRules = out.rules ?? (out.rules = [])
+    const idx = globalRules.findIndex((r) => r.priority === ref.priority)
+    if (idx < 0) {
+      return { ok: false, errors: [`demote_to_intent could not be located: ${op.ruleRef} does not exist in the current tree (it may have been removed by an earlier op in this same command)`] }
+    }
+    const target = globalRules[idx]
+    const issues = demoteTargetIssuesOf(out, op, target, "demote_to_intent")
+    if (issues.length > 0) return { ok: false, errors: issues }
+    const intents = demoteIntentIdsOf(op).map((id) => findIntent(out, id)!)
+    const destPriority = op.priority ?? target.priority
+    const producedRefs: string[] = []
+    for (const intent of intents) {
+      const rule = structuredClone(target)
+      if (op.priority !== undefined) rule.priority = destPriority
+      if (op.when !== undefined) rule.when = [...(rule.when ?? []), ...structuredClone(op.when)]
+      intent.rules = intent.rules ?? []
+      intent.rules.push(rule)
+      producedRefs.push(producedRuleRefOf("global", rule.priority, layer, undefined, intent.id, evolutionV3))
+    }
+    if (op.copy !== true) out.rules = globalRules.filter((_, i) => i !== idx)
+    verdicts.push({
+      ruleRef: op.ruleRef,
+      verdict: "revise",
+      justification: `(patch:demote_to_intent${layer ? ` @${layerKeyOf(layer)}` : ""} ${op.copy === true ? "copy" : "move"} ${op.ruleRef} → ${producedRefs.join(", ")}${op.priority !== undefined ? ` (priority ${op.priority})` : ""}${op.when !== undefined ? ` (+${op.when.length} when)` : ""}) ${op.reason}`,
+      falsifiableClaim: op.falsifiableClaim,
+      source: "patch",
+      op: "demote_to_intent",
+      targetRef: op.ruleRef,
+      producedRefs,
+    })
+    return { ok: true }
+  }
   if (op.op === "add") {
     const scopeName = op.scope ?? "global"
     const intentId = op.intentRef
@@ -2230,6 +2785,7 @@ function applyOneOp(
     }
     const rule: DecisionRuleV1 = { priority: pos.priority, then: op.then, reason: op.reason }
     if (op.when !== undefined) rule.when = op.when
+    if (op.thenFallbacks !== undefined) rule.thenFallbacks = structuredClone(op.thenFallbacks)
     if (op.insertBefore !== undefined) rule.insertBefore = op.insertBefore
     upsertRule(chain, rule)
     verdicts.push({
@@ -2266,6 +2822,8 @@ function applyOneOp(
     if (!rule) return { ok: false, errors: [`revise could not be located: ${op.ruleRef} disappeared during the merge (an earlier op in the same command may have removed it)`] }
     if (op.when !== undefined) rule.when = op.when
     if (op.then !== undefined) rule.then = op.then
+    if (op.thenFallbacks === null) delete rule.thenFallbacks
+    else if (op.thenFallbacks !== undefined) rule.thenFallbacks = structuredClone(op.thenFallbacks)
     if (op.insertBefore === null) delete rule.insertBefore
     else if (op.insertBefore !== undefined) rule.insertBefore = op.insertBefore
     if (op.sets === null) delete rule.sets
@@ -2391,6 +2949,25 @@ function applyPlanPatchSingle(
       else if (seen.has(key)) errors.push(`ops[${i}]: ruleRef ${ruleRef} is operated on more than once in the same command`)
       else seen.add(key)
     }
+    // ── Phase 2 复合编辑 op 的预检（children 优先级 / 下沉目标 / V2 门控）──
+    if (op.op === "split_rule" && ref !== null && ref.scope !== "script" && ref.layer === undefined) {
+      const chain = ref.intentId !== undefined
+        ? intentRulesOf(currentPlan, ref.intentId)
+        : rulesOfScope(currentPlan, ref.scope === "global" ? "global" : ref.phaseId!)
+      errors.push(...splitRuleIssuesOf(chain, ref.priority, op.children, ref.intentId !== undefined, `ops[${i}]`))
+    }
+    if (op.op === "demote_to_intent") {
+      const gate = intentLayerGate(currentPlan, `ops[${i}] (demote_to_intent)`)
+      if (gate !== null) errors.push(gate)
+      if (ref !== null && ref.layer === undefined) {
+        if (ref.scope !== "global" || ref.intentId !== undefined) {
+          errors.push(`ops[${i}]: demote_to_intent can only demote a top-level global rules[] rule — ${String((op as { ruleRef: unknown }).ruleRef)} is not scope global`)
+        } else if (gate === null) {
+          const target = (currentPlan.rules ?? []).find((r) => r.priority === ref.priority)
+          if (target !== undefined) errors.push(...demoteTargetIssuesOf(currentPlan, op, target, `ops[${i}]`))
+        }
+      }
+    }
     if (op.op === "add") {
       const scope = op.scope ?? "global"
       if (op.intentRef !== undefined && findIntent(currentPlan, op.intentRef) === undefined) {
@@ -2498,11 +3075,15 @@ function applyPlanPatchPortfolio(
   const seen = new Set<string>()
   const resolved: Array<{ op: PlanPatchOp; layer: PatchLayerSpec }> = []
   for (const [i, op] of cmd.ops.entries()) {
-    if (op.op === "revise" || op.op === "remove") {
+    if (op.op === "revise" || op.op === "remove" || op.op === "split_rule" || op.op === "demote_to_intent") {
       const ref = parseRuleRef(op.ruleRef, evolutionV3 ? { evolutionV3: true } : undefined)
       if (!ref) {
         const raw = String((op as { ruleRef: unknown }).ruleRef)
         errors.push(`ops[${i}].ruleRef is invalid: ${raw}${anchorHintOf(anchorIndex, { raw, role: "ruleRef" })}`)
+        continue
+      }
+      if (op.op === "demote_to_intent" && (ref.scope !== "global" || ref.intentId !== undefined)) {
+        errors.push(`ops[${i}]: demote_to_intent can only target a top-level global rules[] rule — ${String((op as { ruleRef: unknown }).ruleRef)} is not scope global (phase and intent-local rules must be edited with revise/remove)`)
         continue
       }
       if (!ref.layer) {
@@ -2526,7 +3107,8 @@ function applyPlanPatchPortfolio(
           ...(ref.phaseId !== undefined ? { phaseId: ref.phaseId } : {}),
           priority: ref.priority,
         })
-        errors.push(`ops[${i}]: for a portfolio target, revise/remove ruleRefs must carry a layer prefix (general:… / single:<label>:…); got ${bareRaw}${hint}`)
+        const opFamily = op.op === "revise" || op.op === "remove" ? "revise/remove" : op.op
+        errors.push(`ops[${i}]: for a portfolio target, ${opFamily} ruleRefs must carry a layer prefix (general:… / single:<label>:…); got ${bareRaw}${hint}`)
         continue
       }
       const layerPlan = layerPlanOf(ref.layer)
@@ -2546,6 +3128,13 @@ function applyPlanPatchPortfolio(
           : ""
         errors.push(`ops[${i}]: the ruleRef layer does not exist: ${String((op as { ruleRef: unknown }).ruleRef)} (available: general / ${target.singles.map((s) => `single:${s.label}`).join(" / ")})${hint}`)
         continue
+      }
+      if (op.op === "demote_to_intent") {
+        const gate = intentLayerGate(layerPlan, `ops[${i}] (demote_to_intent) @${layerKey}`)
+        if (gate !== null) {
+          errors.push(gate)
+          continue
+        }
       }
       // WP1：带层的意图局部键 ⇒ 在该层树的 intents[].rules 里定位（每层独立命名空间，
       // 同名意图不再碰撞；H4 版本门控同样适用：V1 层树跳过意图校验却被执行侧当真）
@@ -2580,6 +3169,9 @@ function applyPlanPatchPortfolio(
         } else if (seen.has(key)) errors.push(`ops[${i}]: ruleRef ${ruleRef} is operated on more than once in the same command`)
         else seen.add(key)
         resolved.push({ op, layer: ref.layer })
+        if (op.op === "split_rule") {
+          errors.push(...splitRuleIssuesOf(intent.rules ?? [], ref.priority, op.children, true, `ops[${i}]`))
+        }
         continue
       }
       const chain = rulesOfScope(layerPlan, ref.scope === "global" ? "global" : ref.phaseId!)
@@ -2599,6 +3191,13 @@ function applyPlanPatchPortfolio(
       } else if (seen.has(key)) errors.push(`ops[${i}]: ruleRef ${ruleRef} is operated on more than once in the same command`)
       else seen.add(key)
       resolved.push({ op, layer: ref.layer })
+      if (op.op === "split_rule") {
+        errors.push(...splitRuleIssuesOf(chain, ref.priority, op.children, false, `ops[${i}]`))
+      }
+      if (op.op === "demote_to_intent") {
+        const target = chain.find((r) => r.priority === ref.priority)
+        if (target !== undefined) errors.push(...demoteTargetIssuesOf(layerPlan, op, target, `ops[${i}]`))
+      }
       continue
     }
     // ── P3 意图层 op：portfolio 下必须带 layer 键（与 add / set_fallback 同纪律）──

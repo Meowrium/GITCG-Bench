@@ -26,6 +26,7 @@ import getData from "@gi-tcg/data"
 import { autoRepairPlan, computePlanId, normalizePlanNumericFields, validateGamePlan } from "./validate.js"
 import { collectPlanPatternStats } from "./pattern-stats.js"
 import type { GamePlanV1 } from "./game-plan-v1.js"
+import type { GamePlanV2 } from "./game-plan-v2.js"
 
 /**
  * 去掉 **B4 近退化 warning**（path = `"rules"`）：它是「决策面形状」读数，与本文件逐条
@@ -78,6 +79,67 @@ describe("normalizePlanNumericFields target", () => {
     const out = normalizePlanNumericFields(plan)
     expect(out.rules?.[0].then.target).toBe("opponent.active")
     expect(out.rules?.[1].then.target).toBe("opponent.benched")
+  })
+})
+
+describe("GamePlanV2 reflexRules", () => {
+  const v2Plan = (reflexRules?: unknown): GamePlanV2 => ({
+    ...basePlan(),
+    rules: [{ priority: 10, when: [], then: { action_case: "declareEnd" }, reason: "floor" }],
+    version: "GamePlanV2",
+    intents: [],
+    ...(reflexRules !== undefined ? { reflexRules } : {}),
+  }) as GamePlanV2
+
+  it("严格模式接受合法 Tier 0 规则，省略与空数组完全等价", () => {
+    const omitted = v2Plan()
+    const empty = v2Plan([])
+    const valid = v2Plan([{ priority: 1, when: [], then: { action_case: "useSkill", kills: true }, reason: "kill" }])
+    const ctx = { deck: { characters: [1605], cards: [] } }
+    expect(validateGamePlan(valid, ctx, { strictRaw: true }).issues).toEqual([])
+    const reflexOnly = v2Plan([{ priority: 1, when: [], then: { action_case: "useSkill", kills: true }, reason: "kill" }])
+    reflexOnly.rules = []
+    expect(validateGamePlan(reflexOnly, ctx, { strictRaw: true }).issues).toEqual([])
+    expect(validateGamePlan(empty, ctx, { strictRaw: true })).toEqual(validateGamePlan(omitted, ctx, { strictRaw: true }))
+    expect(computePlanId(empty)).toBe(computePlanId(omitted))
+    expect(computePlanId(valid)).not.toBe(computePlanId(omitted))
+  })
+
+  it("拒收非数组、非有限或重复 priority、未知字段与 insertBefore", () => {
+    const ctx = { deck: { characters: [1605], cards: [] } }
+    expect(validateGamePlan(v2Plan({}), ctx).issues.map((issue) => issue.path)).toContain("reflexRules")
+    const invalid = v2Plan([
+      { priority: Number.NaN, then: { action_case: "declareEnd" }, reason: "bad" },
+      { priority: 1, then: { action_case: "declareEnd" }, reason: "a" },
+      { priority: 1, then: { action_case: "declareEnd" }, reason: "b", typo: true },
+      { priority: 2, then: { action_case: "declareEnd" }, reason: "c", insertBefore: "global:1" },
+    ])
+    const result = validateGamePlan(invalid, ctx, { strictRaw: true })
+    for (const path of [
+      "reflexRules[0].priority",
+      "reflexRules[2].priority",
+      "reflexRules[2].typo",
+      "reflexRules[3].insertBefore",
+    ]) expect(result.issues.map((issue) => issue.path)).toContain(path)
+  })
+
+  it("数值规范化与自动修复覆盖 reflexRules，且不新增省略字段", () => {
+    const plan = v2Plan([{
+      priority: "1",
+      when: [{ field: "round", op: ">=", value: "2" }],
+      then: { action_case: "switchActive", target: "1605" },
+      reason: "normalized",
+    }])
+    const normalized = normalizePlanNumericFields(plan)
+    expect(normalized.reflexRules?.[0].priority).toBe(1)
+    expect(normalized.reflexRules?.[0].then.target).toBe(1605)
+    expect(normalized.reflexRules?.[0].when?.[0]).toMatchObject({ value: 2 })
+    expect(normalizePlanNumericFields(v2Plan())).not.toHaveProperty("reflexRules")
+
+    const dead = v2Plan([{ priority: 1, then: { action_case: "playCard", card_def_id: 999999 }, reason: "dead" }])
+    const repaired = autoRepairPlan(dead, { deck: { characters: [1605], cards: [] } })
+    expect(repaired.plan.reflexRules).toEqual([])
+    expect(repaired.dropped.some((entry) => entry.includes("rule(priority=1)"))).toBe(true)
   })
 })
 
@@ -570,6 +632,9 @@ describe("validateGamePlan P0-3 新字段形态（on 合法 / off 拒收 / 非�
   const P03_ON_RULES: Array<[string, GamePlanV1["rules"][number]["when"]]> = [
     ["self.supports.322003.var.material", [{ field: "self.supports.322003.var.material", op: ">=", value: 2 }]],
     ["opponent.summons.114081.var.usage", [{ field: "opponent.summons.114081.var.usage", op: ">=", value: 1 }]],
+    ["self.active.status.312004.var.usage", [{ field: "self.active.status.312004.var.usage", op: ">=", value: 1 }]],
+    ["self.characters.1605.status.114072.var.chakra", [{ field: "self.characters.1605.status.114072.var.chakra", op: ">=", value: 1 }]],
+    ["opponent.combatStatus.111041.var.duration", [{ field: "opponent.combatStatus.111041.var.duration", op: ">=", value: 1 }]],
     ["self.characters.1605.nightsoul", [{ field: "self.characters.1605.nightsoul", op: ">=", value: 2 }]],
     ["opponent.active.nightsoul", [{ field: "opponent.active.nightsoul", op: ">=", value: 1 }]],
     ["self.combatStatus.has.111031", [{ field: "self.combatStatus.has.111031", op: "==", value: true }]],
@@ -601,6 +666,9 @@ describe("validateGamePlan P0-3 新字段形态（on 合法 / off 拒收 / 非�
       "self.supports.322003.var.1material",
       "self.supports.322003.var.material-2",
       "self.characters.1605.var.material",
+      "self.active.hasStatus.312004.var.usage",
+      "self.characters.1605.hasStatus.114072.var.chakra",
+      "self.combatStatus.has.111041.var.duration",
       "self.active.nightsouls",
       "self.nightsoul",
       "self.combatStatuses.has.111031",
@@ -1045,6 +1113,86 @@ describe("F7 when 侧引用存在性（审计最小复现 + 全形态判据）",
       .toContain(`entity ${F7_SUPPORT_VAR.id} is a support`)
   })
 
+  it("角色附着与战斗状态变量：真实 defId / visibleVarName 过闸，装备附着不按 status 类型误拒", () => {
+    const expected: Array<[number, string, string]> = [
+      [312004, "equipment", "usage"],
+      [114072, "status", "chakra"],
+      [111071, "combatStatus", "usage"],
+      [111041, "combatStatus", "duration"],
+      [113031, "combatStatus", "duration"],
+      [113032, "combatStatus", "duration"],
+    ]
+    for (const [id, type, name] of expected) {
+      expect(F7_F8_DATA.entities.get(id)?.type).toBe(type)
+      expect(F7_F8_DATA.entities.get(id)?.visibleVarName).toBe(name)
+    }
+
+    const valid = [
+      "self.active.status.312004.var.usage",
+      `self.characters.${F7_CHARACTER}.status.114072.var.chakra`,
+      "opponent.active.status.114072.var.chakra",
+      "self.combatStatus.111071.var.usage",
+      "self.combatStatus.111041.var.duration",
+      "opponent.combatStatus.113031.var.duration",
+      "self.combatStatus.113032.var.duration",
+    ]
+    for (const field of valid) {
+      expect([field, validateGamePlan(planWith(field, ">=", 1), F7_CTX, { strictRaw: true }).issues]).toEqual([field, []])
+    }
+
+    expect(issueOf(planWith("self.active.status.312004.var.duration", ">=", 1))?.message)
+      .toContain('exposes the visible variable "usage" only')
+    expect(issueOf(planWith("self.active.status.999999.var.usage", ">=", 1))?.message)
+      .toContain("entity 999999 is not defined in")
+    expect(issueOf(planWith(`self.active.status.${F7_SUPPORT_NO_VAR.id}.var.material`, ">=", 1))?.message)
+      .toContain("exposes no visible variable")
+    expect(issueOf(planWith("self.combatStatus.312004.var.usage", ">=", 1))?.message)
+      .toContain("combatStatus area")
+    expect(issueOf(planWith("self.combatStatus.111041.var.usage", ">=", 1))?.message)
+      .toContain('exposes the visible variable "duration" only')
+  })
+
+  it("hand.countCard 与 hasCard 共用牌表 / 造牌逃生口，但严格模式只接受数字比较", () => {
+    const field = `hand.countCard.${F7_CARD.id}`
+    expect(validateGamePlan(planWith(field, ">=", 2), F7_CTX, { strictRaw: true }).issues).toEqual([])
+    expect(validateGamePlan(planWith(`hand.countCard.${F7_CARD_OTHER.id}`, "==", 0), F7_CTX).issues).toEqual([])
+    expect(issueOf(planWith("hand.countCard.999999", ">=", 1))?.message)
+      .toContain("card 999999 is not in your deck")
+
+    const noData = validateGamePlan(planWith("hand.countCard.999999", ">=", 1), F7_CTX_NO_DATA)
+    expect(noData.ok).toBe(true)
+    expect(noData.issues).toEqual([])
+    expect(withoutNearDegenerate(noData.warnings).map((warning) => warning.path)).toEqual(["rules[0].when[0].field"])
+
+    const boolValue = validateGamePlan(planWith(field, "==", true), F7_CTX, { strictRaw: true })
+    expect(boolValue.issues.map((issue) => issue.path)).toContain("rules[0].when[0].value")
+    expect(boolValue.issues.find((issue) => issue.path === "rules[0].when[0].value")?.message)
+      .toContain("requires a number value")
+    const numericRef = planWith(field, "==", `$hand.countCard.${F7_CARD_OTHER.id}`)
+    expect(validateGamePlan(numericRef, F7_CTX, { strictRaw: true }).issues).toEqual([])
+    const booleanRef = planWith(field, "==", `$hand.hasCard.${F7_CARD_OTHER.id}`)
+    expect(validateGamePlan(booleanRef, F7_CTX, { strictRaw: true }).issues.map((issue) => issue.path))
+      .toContain("rules[0].when[0].value")
+  })
+
+  it("Wave 1 reflexRules 复用新字段与数字类型校验，不发生通道回归", () => {
+    const v2 = {
+      ...probePlan([]),
+      version: "GamePlanV2",
+      intents: [],
+      reflexRules: [{
+        priority: 1,
+        when: [
+          { field: "self.active.status.312004.var.usage", op: ">=", value: 1 },
+          { field: `hand.countCard.${F7_CARD.id}`, op: ">=", value: 2 },
+        ],
+        then: { action_case: "declareEnd" },
+        reason: "tier0",
+      }],
+    } as unknown as GamePlanV1
+    expect(validateGamePlan(v2, F7_CTX, { strictRaw: true }).issues).toEqual([])
+  })
+
   it("tag 槽位：hand.countWithTag / *.equipped.<tag> 按实体 tag 全集（小写比较域）", () => {
     expect(validateGamePlan(planWith(`hand.countWithTag.${F7_TAG}`, ">=", 1), F7_CTX).issues).toEqual([])
     expect(validateGamePlan(planWith(`self.active.equipped.${F7_TAG}`), F7_CTX).issues).toEqual([])
@@ -1078,6 +1226,8 @@ describe("F7 when 侧引用存在性（审计最小复现 + 全形态判据）",
       "hand.countWithTag.doesnotexist",
       "hand.attached.999999",
       "self.summons.999999.var.usage",
+      "self.active.status.999999.var.usage",
+      "self.combatStatus.999999.var.duration",
       "self.active.equipped.invented_tag",
     ]) {
       const r = validateGamePlan(planWith(field), F7_CTX_NO_DATA)
@@ -1091,6 +1241,7 @@ describe("F7 when 侧引用存在性（审计最小复现 + 全形态判据）",
       .toEqual(["rules[0].when[0].field: unknown field: self.summons.has.999999"])
     // hand.hasCard 属基础字段（不受 --sequence-fields 影响）⇒ off 态仍走存在性硬闸
     expect(validateGamePlan(planWith("hand.hasCard.999999"), F7_CTX, { sequenceFields: false }).issues).toHaveLength(1)
+    expect(validateGamePlan(planWith("hand.countCard.999999", ">=", 1), F7_CTX, { sequenceFields: false }).issues).toHaveLength(1)
   })
 
   it("GamePlanV2 意图局部规则走同一通道（F7 不因 V2 分支漏判）", () => {
@@ -1763,5 +1914,113 @@ describe("P1-4 roles：结构/域校验与 planId 口径", () => {
     const v2LocalRes = validateGamePlan(v2IntentLocal as unknown as GamePlanV1, { deck, opponentDeck: deck }, { strictRaw: true })
     expect(v2LocalRes.ok).toBe(false)
     expect(v2LocalRes.issues.some((i) => i.path === "intents[0].rules[0].insertBefore")).toBe(true)
+  })
+})
+
+// ── 方向五：cand.exists.* 的形状与定义 ID 校验 ─────────────────────────
+describe("cand.exists.* 校验（形状 + 定义 ID 存在性）", () => {
+  const planWith = (field: string) => probePlan([{ field, op: "==", value: true }])
+  const dataSkill = (F7_F8_DATA.characters.get(F7_CHARACTER) as unknown as { skills: Array<{ id: number }> }).skills[0]!.id
+  const dataChar = F7_CHARACTER
+
+  it("合法定义 ID 在七形态下通过（kills/killsActive 同源）", () => {
+    const fields = [
+      `cand.exists.skill.${dataSkill}`,
+      `cand.exists.skill.${dataSkill}.kills`,
+      `cand.exists.skill.${dataSkill}.killsActive`,
+      `cand.exists.card.${F7_CARD.id}`,
+      `cand.exists.switch.${dataChar}`,
+      "cand.exists.anyKills",
+      "cand.exists.anyKillsActive",
+    ]
+    for (const field of fields) expect([field, validateGamePlan(planWith(field), F7_CTX).issues]).toEqual([field, []])
+  })
+
+  it("幻觉技能/卡牌/角色 ID 在注入 gameData 时按定义词表拒收", () => {
+    expect(validateGamePlan(planWith("cand.exists.skill.999999"), F7_CTX).ok).toBe(false)
+    expect(validateGamePlan(planWith("cand.exists.skill.999999"), F7_CTX).issues[0]!.message).toContain("skill 999999 is not a playable skill definition")
+    expect(validateGamePlan(planWith("cand.exists.card.999999"), F7_CTX).ok).toBe(false)
+    expect(validateGamePlan(planWith("cand.exists.card.999999"), F7_CTX).issues[0]!.message).toContain("card 999999 is not a card definition")
+    expect(validateGamePlan(planWith("cand.exists.switch.999999"), F7_CTX).ok).toBe(false)
+    expect(validateGamePlan(planWith("cand.exists.switch.999999"), F7_CTX).issues[0]!.message).toContain("character 999999 is not a character definition")
+  })
+
+  it("无 gameData（F7_CTX_NO_DATA）时不做定义 ID 校验（宁漏不误判）", () => {
+    expect(validateGamePlan(planWith("cand.exists.skill.999999"), F7_CTX_NO_DATA).ok).toBe(true)
+    expect(validateGamePlan(planWith("cand.exists.card.999999"), F7_CTX_NO_DATA).ok).toBe(true)
+    expect(validateGamePlan(planWith("cand.exists.switch.999999"), F7_CTX_NO_DATA).ok).toBe(true)
+  })
+
+  it("非法形态按 unknown field 拒收", () => {
+    for (const bad of ["cand.exists.skill", "cand.exists.skill.abc", "cand.exists.other.1"]) {
+      const r = validateGamePlan(planWith(bad), F7_CTX)
+      expect(r.ok).toBe(false)
+      expect(r.issues.some((i) => i.message.includes("unknown field"))).toBe(true)
+    }
+  })
+})
+
+describe("validateGamePlan thenFallbacks（方向一：规则内动作备选链）", () => {
+  const CTX = { deck: { characters: [1703], cards: [322008] } }
+  const withFallbacks = (fallbacks: unknown): GamePlanV1 => {
+    const plan = basePlan()
+    plan.context = { deckCode: "code", opponent: { kind: "mirror" } }
+    plan.rules = [{
+      priority: 1,
+      when: [],
+      then: { action_case: "declareEnd" },
+      ...(fallbacks !== undefined ? { thenFallbacks: fallbacks as GamePlanV1["rules"][number]["thenFallbacks"] } : {}),
+      reason: "base rule",
+    }]
+    return plan
+  }
+  const fallbackIssues = (plan: GamePlanV1, opts?: { strictRaw?: boolean; sequenceFields?: boolean }) =>
+    validateGamePlan(plan, CTX, opts).issues.filter((issue) => issue.path.includes("thenFallbacks"))
+
+  it("合法 1..4 项通过（含严格模式）；缺省不改变旧计划校验", () => {
+    const valid = withFallbacks([
+      { then: { action_case: "useSkill", skill_def_id: 17032 }, sets: ["a"], setsTurn: ["b"], reason: "fb" },
+      { then: { action_case: "playCard", card_def_id: 322008 } },
+    ])
+    expect(fallbackIssues(valid)).toEqual([])
+    expect(validateGamePlan(valid, CTX).ok).toBe(true)
+    expect(validateGamePlan(valid, CTX, { strictRaw: true }).issues.filter((i) => i.path.includes("thenFallbacks"))).toEqual([])
+    expect(fallbackIssues(withFallbacks(undefined))).toEqual([])
+    const four = withFallbacks(Array.from({ length: 4 }, () => ({ then: { action_case: "declareEnd" } })))
+    expect(fallbackIssues(four)).toEqual([])
+  })
+
+  it("非数组 / 空数组 / 超过 4 项被拒", () => {
+    expect(fallbackIssues(withFallbacks("bad")).some((i) => i.message.includes("must be an array"))).toBe(true)
+    expect(fallbackIssues(withFallbacks([])).some((i) => i.message.includes("non-empty array"))).toBe(true)
+    const five = withFallbacks(Array.from({ length: 5 }, () => ({ then: { action_case: "declareEnd" } })))
+    expect(fallbackIssues(five).some((i) => i.message.includes("1..4"))).toBe(true)
+  })
+
+  it("逐项复用 validateThenSpec 与旗标校验，并拒收未知键", () => {
+    const missingThen = fallbackIssues(withFallbacks([{ sets: ["a"] }]))
+    expect(missingThen.some((i) => i.path === "rules[0].thenFallbacks[0].then" && i.message.includes("then is required"))).toBe(true)
+    const badAction = fallbackIssues(withFallbacks([{ then: { action_case: "nope" } }]))
+    expect(badAction.some((i) => i.path === "rules[0].thenFallbacks[0].then.action_case")).toBe(true)
+    const badFlag = fallbackIssues(withFallbacks([{ then: { action_case: "declareEnd" }, sets: ["1bad"] }]))
+    expect(badFlag.some((i) => i.path === "rules[0].thenFallbacks[0].sets[0]")).toBe(true)
+    const unknownKey = fallbackIssues(withFallbacks([{ then: { action_case: "declareEnd" }, extra: 1 }]))
+    expect(unknownKey.some((i) => i.path === "rules[0].thenFallbacks[0].extra" && i.message.includes("unknown key"))).toBe(true)
+    const offFlags = validateGamePlan(
+      withFallbacks([{ then: { action_case: "declareEnd" }, setsTurn: ["t"] }]),
+      CTX,
+      { sequenceFields: false },
+    ).issues.filter((issue) => issue.path.includes("thenFallbacks") && issue.message.includes("sequence fields are off"))
+    expect(offFlags.some((i) => i.path === "rules[0].thenFallbacks[0].setsTurn")).toBe(true)
+  })
+
+  it("normalize 规范化备选 then 的数字字段；thenFallbacks 进入 computePlanId", () => {
+    const plan = withFallbacks([{
+      then: { action_case: "playCard", card_def_id: "322008", target: "1703" },
+    }])
+    const normalized = normalizePlanNumericFields(plan)
+    expect(normalized.rules[0].thenFallbacks?.[0]?.then.card_def_id).toBe(322008)
+    expect(normalized.rules[0].thenFallbacks?.[0]?.then.target).toBe(1703)
+    expect(computePlanId(normalized)).not.toBe(computePlanId(withFallbacks(undefined)))
   })
 })

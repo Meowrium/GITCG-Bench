@@ -43,13 +43,14 @@
  */
 
 import { existsSync } from "node:fs"
-import { mkdir, writeFile } from "node:fs/promises"
-import { dirname, join, resolve } from "node:path"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { basename, dirname, join, resolve } from "node:path"
+import getData from "@gi-tcg/data"
 import { chatCompletion } from "../cli/llm.js"
 import { loadPortfolioWithValidation } from "../portfolio.js"
 import { v3ActorModelOf, type V3ActorModel } from "./v3-actors.js"
 import type { BudgetLedger } from "./v3-budget.js"
-import { v3ArmPartsOf, v3ConfigRunIdentityOf, type V3ConfigV1, type V3ModelRefV1 } from "./v3-config.js"
+import { v3ArmPartsOf, v3ArmRuleCorMax, v3ArmUsesProbTool, v3ConfigRunIdentityOf, type V3ConfigV1, type V3ModelRefV1 } from "./v3-config.js"
 import type { LoadV3EvolutionEvidenceResult } from "./v3-evolution-loader.js"
 import { populationExpressionIssues } from "./v4-population-gate.js"
 import { behaviorIdOf } from "./v4-behavior-id.js"
@@ -57,7 +58,22 @@ import { loadV3EvolutionEvidence } from "./v3-evolution-loader.js"
 import type { V3PopArtifact, V3PopInsight, V3PopPorts } from "./v3-population-cycle.js"
 import type { V3HistoryV1 } from "./v3-population-history.js"
 import { createEngineRuleSandboxRunner, runV3RuleSandbox, type V3RuleSandboxRunner } from "../v3-rule-sandbox.js"
-import { digestOf, formatV3SandboxFeedback, parseV3SandboxCommand, projectV3SandboxResult, redactSandboxDetail } from "../cli/v3-sandbox-correction.js"
+import {
+  digestOf,
+  formatV3ProbFeedback,
+  formatV3SandboxFeedback,
+  parseV3ProbCommand,
+  parseV3SandboxCommand,
+  projectV3SandboxResult,
+  redactSandboxDetail,
+} from "../cli/v3-sandbox-correction.js"
+import {
+  V3_PROB_TOOLS,
+  calcDiceFeasibility,
+  calcDrawFeasibility,
+  calcOppHoldProb,
+  deckCountsFromCode,
+} from "../v3-prob-calc.js"
 import { mechanismSummaryOf } from "./v3-population-selection.js"
 import {
   createV3PopulationOperators,
@@ -68,17 +84,26 @@ import {
   metaInsightIssues,
   normalizeV3PopArtifactPlan,
   semanticPlanOf,
+  V3_OPERATOR_PROB_CALLS,
   V3_OPERATOR_SANDBOX_CALLS,
   V3_OPERATOR_SANDBOX_TOOLS,
+  V3_OPERATOR_TELEMETRY_CALLS,
+  V3_OPERATOR_TELEMETRY_TOOLS,
   V3OperatorError,
   type V3OperatorCorrectionCounts,
   type V3OperatorSandboxAudit,
   type V3OperatorRuleSandboxPort,
+  type V3OperatorToolPoolSpec,
   type V3MetaInsight,
   type V3MetaInsightState,
   type V3OperatorLlmPort,
   type V3OperatorParent,
 } from "./v3-population-operators.js"
+import { executeV3TelemetryQuery, formatV3TelemetryFeedback, parseV3TelemetryCommand } from "../v3-telemetry.js"
+import { formatV3TelemetryPush } from "../v3-telemetry.js"
+import { loadTemporalTelemetryGames } from "../temporal-telemetry-io.js"
+import type { TemporalTelemetryGame } from "../temporal-telemetry.js"
+import type { AnyGamePlanV1V2 } from "../game-plan-v2.js"
 
 /** 记录序号（1 基；本端口实例内单调，含被拒的调用） */
 let sandboxRecordSeq = 0
@@ -142,6 +167,13 @@ export interface CreateV3PopOperatorPortsOptions {
    * 因此 ME1/NE 的任何沙盒请求都只会拿到"本臂无模拟"。
    */
   readonly ruleSandboxRunner?: V3RuleSandboxRunner
+  /** Test-only telemetry corpus loader; production reads the same audited parent training dirs. */
+  readonly telemetryGamesLoader?: (input: {
+    readonly plan: AnyGamePlanV1V2
+    readonly trainingDirs: readonly string[]
+    readonly generation: number
+    readonly label: string
+  }) => Promise<{ readonly games: TemporalTelemetryGame[]; readonly errors: readonly string[] }>
 }
 
 // ── 端点/凭证解析（显式、可测、不碰 process.env）───────────────────────────
@@ -322,17 +354,117 @@ export function createV3PopulationOperatorPorts(
     }
   })
 
-  // 臂 → 是否 Tool（唯一分解点复用 `v3ArmPartsOf`，不在这里另写一份 arm 字符串判断）
   const toolArm = v3ArmPartsOf(config.arm).tool === "tool"
+  const ruleMaxCalls = v3ArmRuleCorMax(config.arm)
+  const probEnabled = v3ArmUsesProbTool(config.arm)
+  const telemetryEnabled = config.telemetryTool === true
+  const telemetryLoadEnabled = telemetryEnabled || config.telemetryPush === true
+  const pools: V3OperatorToolPoolSpec[] = toolArm
+    ? [
+        { pool: "rule", tools: [...V3_OPERATOR_SANDBOX_TOOLS], maxCalls: ruleMaxCalls, allowPreDraft: false },
+        ...(probEnabled ? [{ pool: "prob" as const, tools: [...V3_PROB_TOOLS], maxCalls: V3_OPERATOR_PROB_CALLS, allowPreDraft: true }] : []),
+        ...(telemetryEnabled ? [{ pool: "telemetry" as const, tools: [...V3_OPERATOR_TELEMETRY_TOOLS], maxCalls: V3_OPERATOR_TELEMETRY_CALLS, allowPreDraft: true }] : []),
+      ]
+    : []
+  const probToolSet = new Set<string>(V3_PROB_TOOLS)
+  const telemetryToolSet = new Set<string>(V3_OPERATOR_TELEMETRY_TOOLS)
+  let activeTelemetryGames: TemporalTelemetryGame[] = []
+  let cachedOwnDeckCards: ReadonlyMap<number, number> | null | undefined
+  let cachedOppDeckCards: ReadonlyMap<number, number> | null | undefined
+  const getOwnDeckCards = (): ReadonlyMap<number, number> | null => {
+    if (cachedOwnDeckCards !== undefined) return cachedOwnDeckCards
+    try { cachedOwnDeckCards = deckCountsFromCode(config.deckCode) } catch { cachedOwnDeckCards = null }
+    return cachedOwnDeckCards
+  }
+  const getOppDeckCards = (): ReadonlyMap<number, number> | null => {
+    if (cachedOppDeckCards !== undefined) return cachedOppDeckCards
+    const evoOpps = config.evolutionOpponents.flatMap((g) => g.opponents)
+    if (evoOpps.length !== 1) { cachedOppDeckCards = null; return null }
+    try { cachedOppDeckCards = deckCountsFromCode(evoOpps[0]!.deckCode) } catch { cachedOppDeckCards = null }
+    return cachedOppDeckCards
+  }
   const ruleSandboxRunner = options.ruleSandboxRunner ?? createEngineRuleSandboxRunner()
   /**
-   * Tool 臂的沙盒端口：两个官方工具，整条命令原样交给引擎（引擎侧做越权载荷点名校验），
-   * 只把**己方**引擎事实渲染回注。Mental 臂这里是 `undefined`。
+   * Tool 臂的沙盒端口：支持规则干跑池（`ruleCOR <= 2/4`）与可选精确概率池（`probCalls <= 2`，草稿前可调）。
    */
   const sandbox: V3OperatorRuleSandboxPort | undefined = toolArm
     ? {
-      tools: [...V3_OPERATOR_SANDBOX_TOOLS],
+      tools: pools.flatMap((p) => p.tools),
+      ruleMaxCalls,
+      pools,
       run: async (input) => {
+        if (telemetryEnabled && telemetryToolSet.has(input.command.tool)) {
+          const parsed = parseV3TelemetryCommand(input.command.request)
+          if (!parsed.ok) {
+            throw new V3OperatorError("invalid-input", `遥测工具命令不合法：${parsed.issues.join("；")}`, { operator: undefined, issues: [...parsed.issues] })
+          }
+          const startedAt = performance.now()
+          const text = executeV3TelemetryQuery(activeTelemetryGames, parsed.command)
+          return {
+            text: formatV3TelemetryFeedback(text, input.budget?.used ?? 1, input.budget?.max ?? V3_OPERATOR_TELEMETRY_CALLS, parsed.command.maxChars),
+            audit: {
+              seq: nextSeq(),
+              turn: input.turn ?? 0,
+              tool: parsed.command.tool,
+              pool: "telemetry",
+              scenario: digestOf(parsed.command) ?? "",
+              steps: [],
+              accepted: true,
+              code: null,
+              requestedSteps: 0,
+              reportedSteps: 0,
+              firstFailureIndex: null,
+              detailRedacted: null,
+              draftDigest: null,
+              wallMs: Math.round(performance.now() - startedAt),
+            },
+          }
+        }
+        if (probEnabled && probToolSet.has(input.command.tool)) {
+          const parsedProb = parseV3ProbCommand(input.command.request)
+          if (!parsedProb.ok) {
+            throw new V3OperatorError("invalid-input", `概率工具命令不合法：${parsedProb.issues.join("；")}`, { operator: undefined, issues: parsedProb.issues })
+          }
+          const startedAt = performance.now()
+          const cmd = parsedProb.command
+          const calcRes = cmd.tool === "calc_dice_feasibility"
+            ? calcDiceFeasibility(cmd.input)
+            : cmd.tool === "calc_draw_feasibility"
+              ? (() => {
+                  const own = getOwnDeckCards()
+                  if (own === null) throw new V3OperatorError("invalid-input", "无法解码己方牌表，不能执行 calc_draw_feasibility", { operator: undefined })
+                  return calcDrawFeasibility(cmd.input, own, { gameVersion: config.gameVersion })
+                })()
+              : calcOppHoldProb(cmd.input, getOppDeckCards())
+          const wallMs = Math.round(performance.now() - startedAt)
+          if (!calcRes.ok) {
+            throw new V3OperatorError("invalid-input", `${calcRes.code}: ${calcRes.detail}`, { operator: undefined })
+          }
+          return {
+            text: formatV3ProbFeedback(calcRes, {
+              probUsed: input.budget?.used ?? 1,
+              probMax: input.budget?.max ?? V3_OPERATOR_PROB_CALLS,
+              ruleUsed: 0,
+              ruleMax: ruleMaxCalls,
+            }),
+            audit: {
+              seq: nextSeq(),
+              turn: input.turn ?? 0,
+              tool: cmd.tool,
+              pool: "prob",
+              scenario: digestOf([cmd.tool, cmd.input]) ?? "",
+              steps: [],
+              accepted: true,
+              code: null,
+              requestedSteps: 0,
+              reportedSteps: 0,
+              firstFailureIndex: null,
+              detailRedacted: null,
+              draftDigest: input.draft === null || input.draft === undefined ? null : (digestOf(input.draft) ?? null),
+              wallMs,
+            },
+          }
+        }
         // ① 协议层：把模型那条命令解析成规范命令（**丢掉 `action` 信封**，闭集校验）
         const parsed = parseV3SandboxCommand(input.command.request)
         if (!parsed.ok) {
@@ -444,10 +576,11 @@ export function createV3PopulationOperatorPorts(
   /** 单父的本代读数摘要：该父自己的 dirs、自己的身份 */
   const summaryOfParent = async (input: {
     readonly planId: string
+    readonly plan: AnyGamePlanV1V2
     readonly trainingDirs: readonly string[]
     readonly generation: number
     readonly label: string
-  }): Promise<string> => {
+  }): Promise<{ summary: string; telemetryGames: TemporalTelemetryGame[] }> => {
     if (!Array.isArray(input.trainingDirs) || input.trainingDirs.length === 0) {
       throw new V3OperatorError(
         "missing-readings",
@@ -470,12 +603,32 @@ export function createV3PopulationOperatorPorts(
       )
     }
     assertV3PopEvidenceIdentity({ parentLabel: input.label, expectedPlanId: input.planId, records: loaded.records })
-    return summariseV3PopEvidence({
+    const summary = summariseV3PopEvidence({
       poolId: loaded.poolId,
       generation: input.generation,
       records: loaded.records,
       report: loaded.report,
     })
+    if (!telemetryLoadEnabled) return { summary, telemetryGames: [] }
+    const telemetry = options.telemetryGamesLoader !== undefined
+      ? await options.telemetryGamesLoader({
+          plan: input.plan,
+          trainingDirs: input.trainingDirs,
+          generation: input.generation,
+          label: input.label,
+        })
+      : await (async () => {
+          const groups = await Promise.all(input.trainingDirs.map(async (dir) => {
+            const summaryPath = join(dir, "summary.json")
+            const summary = JSON.parse(await readFile(summaryPath, "utf8")) as Record<string, unknown>
+            return { dir, label: basename(dir), plan: input.plan, summary }
+          }))
+          return loadTemporalTelemetryGames({ groups, side: 0, gameData: getData(config.gameVersion as Parameters<typeof getData>[0]) })
+        })()
+    if (telemetry.errors.length > 0) {
+      throw new V3OperatorError("missing-readings", `${input.label} 的 E_r 遥测装载失败：${telemetry.errors.join("；")}`)
+    }
+    return { summary, telemetryGames: [...telemetry.games] }
   }
 
   /**
@@ -542,21 +695,28 @@ export function createV3PopulationOperatorPorts(
       const [readingsA, readingsB] = await Promise.all([
         summaryOfParent({
           planId: parentA.planId,
+          plan: parentA.plan,
           trainingDirs: input.parentTrainingDirs[0],
           generation: input.generation,
           label: "parentA",
         }),
         summaryOfParent({
           planId: parentB.planId,
+          plan: parentB.plan,
           trainingDirs: input.parentTrainingDirs[1],
           generation: input.generation,
           label: "parentB",
         }),
       ])
-      const result = await operators.crossoverRaw({
-        parentA: { planId: parentA.planId, plan: parentA.plan, readings: readingsA },
-        parentB: { planId: parentB.planId, plan: parentB.plan, readings: readingsB },
-      })
+      activeTelemetryGames = [...readingsA.telemetryGames, ...readingsB.telemetryGames]
+      const push = config.telemetryPush === true
+        ? `\n\n# Temporal telemetry (filtered E_r summary)\n${formatV3TelemetryPush(activeTelemetryGames)}`
+        : ""
+      const result = await (async () => operators.crossoverRaw({
+        parentA: { planId: parentA.planId, plan: parentA.plan, readings: `${readingsA.summary}${push}` },
+        parentB: { planId: parentB.planId, plan: parentB.plan, readings: readingsB.summary },
+      }))()
+      activeTelemetryGames = []
       const topology = mechanismSummaryOf(result.plan as never).topologyHash
       try {
         const artifact = await land({

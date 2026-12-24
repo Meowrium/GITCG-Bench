@@ -25,6 +25,12 @@ describe("V3 production entry", () => {
     expect(parseV3EvolutionArgs([...flags, "--execute", "--resume"]).resume).toBe(true)
     for (const extra of [["--exec"], ["--execute", "--execute"], ["--resume"], ["--cost-policy"]]) expect(() => parseV3EvolutionArgs([...flags, ...extra])).toThrow()
   })
+  it("parses independent telemetry opt-ins without changing legacy defaults", () => {
+    const flags = ["--config", "fixture.json", "--workspace-root", "."]
+    expect(parseV3EvolutionArgs(flags)).not.toHaveProperty("telemetryTool")
+    expect(parseV3EvolutionArgs(flags)).not.toHaveProperty("telemetryPush")
+    expect(parseV3EvolutionArgs([...flags, "--v3-telemetry-tool", "--v3-telemetry-push"])).toMatchObject({ telemetryTool: true, telemetryPush: true })
+  })
   it("does not turn an empty price template or broader model set into authorization", () => {
     const policy = { allowedModels: ["flash"], allowedEndpointHosts: ["api.example.com"], maxCny: 10, pricing: { flash: { inputCnyPerMillionTokens: 2, outputCnyPerMillionTokens: 8 } } }
     expect(parseCostAuthorization(policy, ["flash"])).toEqual(policy)

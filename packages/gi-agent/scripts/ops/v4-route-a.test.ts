@@ -9,17 +9,17 @@ import { FROZEN_OWN_DECK_CODE, REFERENCE_OPPONENTS } from './v4-turn-solver-pair
 import { tiers, trainingPools, validateLaunch, type Tier } from './v4-route-a.js'
 import { preflightV3Comparison } from '../../src/runtime/plan-oneshot/cli/run-plan-evolve-v3.js'
 import { parseV3Config, v3GameCostBreakdownOf, v3RoundScheduleOf, v3SeedAccessPlanOf } from '../../src/runtime/plan-oneshot/evolution/v3-config.js'
-import { V4_PLAN_FEATURES } from '../../src/runtime/plan-oneshot/evolution/v4-behavior-id.js'
+import { ROUTE_A_PLAN_FEATURES } from '../../src/runtime/plan-oneshot/evolution/v4-behavior-id.js'
 import { TURN_SOLVER_DISABLED } from '../../src/runtime/plan-oneshot/evolution/turn-solver-config.js'
 
-const runConfig = { schema: 'v4-runtime-config/1', planFeatures: V4_PLAN_FEATURES, turnSolver: TURN_SOLVER_DISABLED }
+const runConfig = { schema: 'v4-runtime-config/1', planFeatures: ROUTE_A_PLAN_FEATURES, turnSolver: TURN_SOLVER_DISABLED }
 function fixture(tier: Tier) {
   const t = tiers[tier]
   return { schema: 'plan-evolution-v3/1', arm: 'v3-me-mental', runId: 'a', comparisonGroup: 'test', deckCode: FROZEN_OWN_DECK_CODE, gameVersion: 'v4.0.0', seedPoolsPath: 'pools.json', outDir: 'a', publicOpponents: REFERENCE_OPPONENTS.filter(o => o.id !== 'train'), evolutionOpponents: [{ id: 'water', opponents: REFERENCE_OPPONENTS.filter(o => o.id === 'train') }], metrics: { setPath: 'm.json', metricIds: ['x'] }, models: { author: { model: 'fake' } }, caps: { games: 2304, calls: t.maxCalls, tokens: t.maxTokens }, crn: { gamesPerOpponentPerRound: t.per, seedsFromEvidencePool: true }, rounds: t.rounds, population: { n0: t.n0, npop: t.npop, k: 3, neRounds: 2, meRounds: 1, pcStart: 0.7, pcEnd: 0.5, quickGames: 16, confirmGames: t.confirm } }
 }
 
 describe('two-arm expression registration', () => {
-  it.each([['full', 4416], ['light', 832]] as const)('%s: prices the actual schedule; E/V only', (tier, total) => {
+  it.each([['full', 4512], ['light', 896]] as const)('%s: prices the actual schedule; E/V only', (tier, total) => {
     const p = trainingPools(tier)
     expect(p.pools.some(p => p.role === 'heldout')).toBe(false)
     const errors: string[] = []
@@ -43,7 +43,12 @@ describe('two-arm expression registration', () => {
     const f = { ...fixture('light'), arm: 'v4-me-mental' }
     expect(parseV3Config(f).config).toBeNull()
     expect(parseV3Config({ ...f, runConfig }).errors).toEqual([])
-    for (const delta of [{ planFeatures: ['intentPhaseClass'] }, { turnSolver: { ...TURN_SOLVER_DISABLED, enabled: true } }]) expect(parseV3Config({ ...f, runConfig: { ...runConfig, ...delta } }).config).toBeNull()
+    for (const delta of [
+      { planFeatures: ['intentPhaseClass'] },
+      { planFeatures: [...ROUTE_A_PLAN_FEATURES, 'reflexRules'] },
+      { executionPolicy: 'entry-reeval/1' },
+      { turnSolver: { ...TURN_SOLVER_DISABLED, enabled: true } },
+    ]) expect(parseV3Config({ ...f, runConfig: { ...runConfig, ...delta } }).config).toBeNull()
   })
   it('validates both registered arms and rejects V4 in the control, old registrations, nested outputs and unequal CRN', async () => {
     const root = await mkdtemp(join(tmpdir(), 'route-a-fixture-'))

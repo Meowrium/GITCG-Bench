@@ -58,7 +58,7 @@ describe("F9：未知旗标 fail-fast + 数值旗标校验（接线测试）", (
     expect(exitAt).toBeGreaterThan(unknownAt)
     expect(exitAt).toBeLessThan(usageAt)
     // 旗标全集必须覆盖本 CLI 的全部合法旗标（新增旗标时同步本集合 = 同一处）
-    for (const flag of ["--run-dir", "--side", "--out", "--portfolio", "--round", "--evidence", "--temperature", "--seed", "--model", "--eval-suffix", "--turns", "--module-budget", "--per-turn-modules", "--patch", "--max-patch-ops", "--stream", "--max-tokens", "--thinking-effort", "--force", "--no-thinking", "--note-file", "--compression-prompt", "--sequence-fields", "--decision-discipline", "--option-sequences", "--strength-gate"]) {
+    for (const flag of ["--run-dir", "--side", "--out", "--portfolio", "--round", "--evidence", "--temperature", "--seed", "--model", "--eval-suffix", "--turns", "--module-budget", "--per-turn-modules", "--patch", "--max-patch-ops", "--stream", "--max-tokens", "--thinking-effort", "--force", "--no-thinking", "--note-file", "--compression-prompt", "--sequence-fields", "--decision-discipline", "--option-sequences", "--strength-gate", "--v3-telemetry-tool", "--v3-telemetry-push", "--v3-telemetry-require-query"]) {
       expect(SRC, `${flag} 必须在 KNOWN_REFLECT_FLAGS 里`).toContain(`"${flag}"`)
     }
     // 方案 B P1：reflect 的 --option-sequences 是**校验侧**旗标（reflect 恒 v1 ⇒ 无 V2 段），
@@ -77,8 +77,8 @@ describe("F9：未知旗标 fail-fast + 数值旗标校验（接线测试）", (
     // （oracle-lite → oracle 家族）⇒ 断言同时盯住翻译点仍在（否则 oracle-lite 会掉进
     // oracle-free 变体，与其"注入聚合读数"的实际形态矛盾）。
     expect(SRC).toContain("promptVariantMode,")
-    expect(SRC).toContain("oneShotSystemPrompt(promptVariantMode(args.evidence), args.compressionPrompt, args.sequenceFields, args.decisionClauses, args.optionSequences, args.evolutionV3, args.evolutionV4 === true)")
-    expect(SRC).toContain("args.patch, promptVariantMode(args.evidence), args.compressionPrompt, args.sequenceFields, args.decisionClauses, args.optionSequences, args.routeAudit, args.evolutionV3, args.evolutionV4 === true)")
+    expect(SRC).toContain("oneShotSystemPrompt(promptVariantMode(args.evidence), args.compressionPrompt, args.sequenceFields, args.decisionClauses, args.optionSequences, args.evolutionV3, args.evolutionV4 === true, args.v3TelemetryTool === true || args.v3TelemetryPush === true, args.v3CandPredicates === true, args.v3ThenFallbacks === true)")
+    expect(SRC).toContain("args.patch, promptVariantMode(args.evidence), args.compressionPrompt, args.sequenceFields, args.decisionClauses, args.optionSequences, args.routeAudit, args.evolutionV3, args.evolutionV4 === true, args.v3TelemetryTool === true || args.v3TelemetryPush === true, args.v3CandPredicates === true, args.v3ThenFallbacks === true)")
   })
 
   it("--temperature / --turns / --max-tokens 一律走校验通道（不再 Number() 直通）", () => {
@@ -94,6 +94,57 @@ describe("F9：未知旗标 fail-fast + 数值旗标校验（接线测试）", (
     // 校验块失败即 exit 1（与既有的三个 mode 解析同形态）
     const blockAt = SRC.indexOf('parseFiniteNumberFlag("--temperature"')
     expect(SRC.slice(blockAt, blockAt + 700)).toContain("process.exit(1)")
+  })
+})
+
+describe("--v3-telemetry-require-query：opt-in 一次性 final 重定向接线（接线测试）", () => {
+  it("旗标进入 KNOWN_REFLECT_FLAGS，并与原有两个 telemetry 旗标并列保留", () => {
+    expect(SRC).toContain('"--v3-telemetry-tool", "--v3-telemetry-push"')
+    const knownFlags = SRC.slice(SRC.indexOf("const KNOWN_REFLECT_FLAGS"), SRC.indexOf("function parseArgs"))
+    expect(knownFlags).toContain('"--v3-telemetry-require-query"')
+  })
+
+  it("parse 读取旗标、过 assertV3TelemetryGate 并只在 true 时落到 ReflectArgs", () => {
+    expect(SRC).toContain('const v3TelemetryRequireQuery = args.includes("--v3-telemetry-require-query")')
+    expect(SRC).toContain("assertV3TelemetryGate({ v3TelemetryTool, v3TelemetryPush, v3TelemetryRequireQuery, v3Sandbox, evolutionV3 })")
+    expect(SRC).toContain("...(v3TelemetryRequireQuery ? { v3TelemetryRequireQuery } : {})")
+  })
+
+  it("checkpoint 段把 requireQuery 传入（缺省 false ⇒ 旧提示词逐字节不变）", () => {
+    expect(SRC).toContain("v3TelemetryCheckpointSection(args.v3TelemetryTool === true, args.v3TelemetryRequireQuery === true)")
+  })
+
+  it("finalGate 最顶部：一次性重定向只在 telemetryTool+requireQuery+未退回过+0 查询+remaining>=1 时触发", () => {
+    const gateAt = SRC.indexOf("finalGate: args.patch")
+    expect(gateAt).toBeGreaterThan(-1)
+    const redirectAt = SRC.indexOf("telemetryFinalRedirects += 1")
+    expect(redirectAt).toBeGreaterThan(gateAt)
+    // 必须在 finalGate 的零修订检查 / portfolio 分支之前（先于一切既有裁决）
+    const portfolioAt = SRC.indexOf("if (workingPortfolio !== null) {", gateAt)
+    expect(portfolioAt).toBeGreaterThan(redirectAt)
+    const condition = SRC.slice(gateAt, redirectAt)
+    expect(condition).toContain("args.v3TelemetryTool === true")
+    expect(condition).toContain("args.v3TelemetryRequireQuery === true")
+    expect(condition).toContain("telemetryFinalRedirects === 0")
+    expect(condition).toContain("(sandboxHandler?.snapshot().telemetryCallsUsed ?? 0) === 0")
+    expect(condition).toContain("(pos?.remaining ?? 0) >= 1")
+    const redirectBlock = SRC.slice(gateAt, portfolioAt)
+    expect(redirectBlock).toContain('report: "telemetry query required once before finalizing (telemetryCallsUsed=0)"')
+    expect(redirectBlock).toContain("Finalization paused once: no E_r telemetry query has been executed yet (telemetryCallsUsed=0/2).")
+    expect(redirectBlock).toContain("query_temporal_aliasing")
+    expect(redirectBlock).toContain("query_shadowing_and_oscillation")
+    expect(redirectBlock).toContain("query_subtree_conflicts")
+    expect(redirectBlock).toContain("split_rule")
+    expect(redirectBlock).toContain("demote_to_intent")
+    // finalGate 签名拿到位置读数
+    expect(SRC).toContain("? async (candidate, pos) => {")
+  })
+
+  it("telemetryFinalRedirects 在 runAgentLoop 前声明，并按可选键写进 stats.telemetry", () => {
+    const declAt = SRC.indexOf("let telemetryFinalRedirects = 0")
+    expect(declAt).toBeGreaterThan(-1)
+    expect(declAt).toBeLessThan(SRC.indexOf("const outcome = await runAgentLoop<ReflectCandidate>"))
+    expect(SRC).toContain("...(args.v3TelemetryRequireQuery === true ? { finalRedirects: telemetryFinalRedirects } : {})")
   })
 })
 
@@ -746,7 +797,7 @@ describe("route-audit：路线级反思分支接线（--route-audit on）", () =
     // harness 路径（唯一能接 audit 的路径）必须把 args.routeAudit 透传给 buildReflectSystemPrompt；
     // 2026-12-04（V3 透传批）：末尾再加 `args.evolutionV3`（在 routeAudit **之后**），
     // off ⇒ false ⇒ 与本文件别处钉住的旧 sha 基线一致（见 plan-prompts.test.ts 的 off 态断言）。
-    expect(SRC).toContain("args.optionSequences, args.routeAudit, args.evolutionV3, args.evolutionV4 === true)")
+    expect(SRC).toContain("args.optionSequences, args.routeAudit, args.evolutionV3, args.evolutionV4 === true, args.v3TelemetryTool === true || args.v3TelemetryPush === true, args.v3CandPredicates === true, args.v3ThenFallbacks === true)")
     expect(SRC).toContain("buildReflectSystemPrompt(true, {")
   })
 

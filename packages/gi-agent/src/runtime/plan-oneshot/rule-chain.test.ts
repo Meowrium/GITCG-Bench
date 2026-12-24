@@ -526,3 +526,70 @@ describe("V3 策略消融：allowSingleDefaultOpener 与 independent 模式", ()
       .toContain("single-independent-missing-opener")
   })
 })
+
+describe("Tier 0 全局反射层链序", () => {
+  const withReflex = (priorities: number[]): ChainPlanView => ({
+    ...makePlan([rule(50)]),
+    version: "GamePlanV2",
+    reflexRules: priorities.map((priority) => rule(priority)),
+  })
+
+  it("单层顺序为 reflex → script + intent.local → phase + global，reflex 内按 priority 稳定排序", () => {
+    const chain = combinedChain([{
+      plan: withReflex([20, 10]),
+      intentId: "survive_lethal",
+      localRules: [rule(2)],
+      scriptSteps: [{ index: 0, step: { then: { action_case: "declareEnd" }, reason: "script" } }],
+      activePhase: null,
+    }])
+    expect(chain.map((x) => `${x.rule.layer ?? "none"}:${x.rule.scope}:${x.rule.priority}`)).toEqual([
+      "none:reflex:10",
+      "none:reflex:20",
+      "intent:script:0",
+      "intent:global:2",
+      "none:global:50",
+    ])
+  })
+
+  it("evolutionV3 保留 single/general 的 Tier 0 内层序，并让两层 reflex 都先于全部 Tier 1/2", () => {
+    const specs = [
+      {
+        plan: withReflex([200]),
+        layer: "single" as const,
+        layerLabel: "a",
+        intentId: "single_intent",
+        localRules: [rule(1)],
+      },
+      {
+        plan: withReflex([100]),
+        layer: "general" as const,
+        intentId: "general_intent",
+        localRules: [rule(2)],
+      },
+    ]
+    expect(combinedChain(specs, { evolutionV3: true }).map((x) => `${x.rule.layer}:${x.rule.scope}:${x.rule.priority}`)).toEqual([
+      "single:reflex:200",
+      "general:reflex:100",
+      "intent:global:1",
+      "intent:global:2",
+      "single:global:50",
+      "general:global:50",
+    ])
+    expect(attributionOfOrdered(combinedChain(specs, { evolutionV3: true })[1])).toEqual({ layer: "general" })
+  })
+
+  it("未声明或空 reflexRules 时逐键保持旧链序", () => {
+    const specs = [
+      { plan: makePlan([rule(500)]), layer: "single" as const, layerLabel: "a" },
+      { plan: makePlan([rule(10)]), layer: "general" as const, intentId: "open", localRules: [rule(1)] },
+    ]
+    const legacy = combinedChain(specs, { evolutionV3: true })
+    const empty = combinedChain(specs.map((spec) => ({ ...spec, plan: { ...spec.plan, reflexRules: [] } })), { evolutionV3: true })
+    expect(empty).toEqual(legacy)
+  })
+
+  it("V1 即使意外携带 reflexRules 也不执行该 V2 专有字段", () => {
+    const v1 = { ...withReflex([1]), version: "GamePlanV1" }
+    expect(combinedChain([{ plan: v1 }]).map((x) => x.rule.scope)).toEqual(["global"])
+  })
+})

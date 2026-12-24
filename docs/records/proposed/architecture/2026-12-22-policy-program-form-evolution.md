@@ -1,6 +1,6 @@
 # Agent Note: 策略程序形态诊断与经典可执行形式改进提案
 
-Status: proposed — 第一阶段全部验证项（P5 探针校准、三臂重评、方向五两轮、方向一备选链 B2）均已完成实测并归档，待后续选型决策
+Status: proposed — 第一阶段全部验证项及 pre-fallback/1 16 树跨卡组扩测、方向二 12 树实机竞争诊断均已完成归档；方向二通过零费用离线重排门控，方向一规则内备选链待补起草态 1A 验证
 
 ## Problem
 
@@ -14,7 +14,7 @@ Status: proposed — 第一阶段全部验证项（P5 探针校准、三臂重�
 
 **条件成立但未执行不等于优先级冲突。** [时间分桶离线探针](2026-12-20-temporal-telemetry-and-branch-splitting-harness.md) 覆盖 15,440 局，按审阅复核，563,799 个行动点均缺少完整候选数组。92%–99.9% 是若干高值分桶内，规则条件成立的次数中该规则未执行的比例，不是总体真实遮蔽率。判断优先级冲突需另测：上游规则执行时，下游规则也能选出不同可执行动作的比例。跨回合表现分化也不能单独证明需要新增阶段结构。
 
-**入口重评与回落前试选的实测差别有限，且不构成胜率提升证明。** [Wave 2 三臂冻结树对照](../../implemented/testing/2026-12-23-p5-probe-calibration-and-pre-fallback-reeval-results.md) 在 5 棵冻结计划 × 3 个对手 × 16 个原始种子 × 双座次（480 身份 / 1,440 局）上仅改变 `PlanPlayerIOOptions.intentExecutionPolicy`：`default → entry-reeval/1` 的 ΔWR 为 `+0.00 pp [-1.04, +1.04]`，2 步震荡 `295 → 392`，`p3-tool-prob-206` 的 `b_chongyun` 活跃回落点 `985 → 1,041`；`default → pre-fallback/1` 的 ΔWR 为 `+0.63 pp [-0.63, +1.88]`（L→W 7 / W→L 4，精确 McNemar `p=0.5488`），借用 147 拍、回落 `9,115 → 8,939`、2 步震荡 `295 → 282`、总耗时 `817.1s → 801.7s`，其中 `p3-tool-prob-206` 胜率 `39.58% → 41.67%`（`+2.08 pp`）且其 `b_chongyun` 回落 `985 → 899`。三个配对区间的 95% CI 均跨 0；该实验只证明回落前单拍借用的机制稳定性优于纯入口重评，不证明冻结树上的显著胜率提升。
+**入口重评与回落前试选的实测差别有限，且独立跨卡组扩测不支持默认化。** [Wave 2 三臂冻结树对照](../../implemented/testing/2026-12-23-p5-probe-calibration-and-pre-fallback-reeval-results.md) 在 5 棵冻结计划 × 3 个对手 × 16 个原始种子 × 双座次（480 身份 / 1,440 局）上仅改变 `PlanPlayerIOOptions.intentExecutionPolicy`：`default → entry-reeval/1` 的 ΔWR 为 `+0.00 pp [-1.04, +1.04]`，2 步震荡 `295 → 392`，`p3-tool-prob-206` 的 `b_chongyun` 活跃回落点 `985 → 1,041`；`default → pre-fallback/1` 的 ΔWR 为 `+0.63 pp [-0.63, +1.88]`（L→W 7 / W→L 4，精确 McNemar `p=0.5488`），借用 147 拍、回落 `9,115 → 8,939`、2 步震荡 `295 → 282`、总耗时 `817.1s → 801.7s`。随后的 [16 树跨卡组扩测](../../implemented/testing/2026-12-24-dir1-prefallback-crossdeck-and-dir2-competition-probe-results.md)（雷狼 8 / 雷合 8，1,536 身份 / 3,072 局，¥0）未能复现该正向点估计：总体 ΔWR **`0.00 pp [-0.46, +0.46]`**（`L→W 10 / W→L 10`，`p=1.0000`），其中雷狼 `+0.52 pp [-0.26, +1.30]`、雷合 **`-0.52 pp [-1.04, -0.13]`**（`1/5`，`p=0.2188`）；故 `pre-fallback/1` 维持 opt-in，不提升为默认行为。
 
 **新增操作和语法存在明显的采用门槛。** [2026-12-23 B2 跨卡组固定父代实验](../../implemented/testing/2026-12-23-b2-crossdeck-telemetry-require-query-results.md) 中，雷狼与雷合强制查询臂的 16/16 次反思均有遥测查询获受理，覆盖率为 100%，但 `split_rule`、`demote_to_intent` 的尝试数/受理数仍各为 `0/0`。此前轨 B 两臂也都未使用 `.status.var` 与 `.combatStatus.var`。提供信息不保证模型会采用对应操作。
 
@@ -49,6 +49,8 @@ Status: proposed — 第一阶段全部验证项（P5 探针校准、三臂重�
 现有 [动作匹配与评分](../../../../packages/gi-agent/src/runtime/plan-oneshot/action-match.ts) 已通过 `then.scoreWeights` 对单条规则内的候选连续加权，支持伤害、截断伤害、击倒、费用与声明价值，并能输出分项。新增能力是让作者在同一常规层显式分组，比较跨规则或跨意图产生的可执行候选，而不是首次引入连续权衡。
 
 组外保留原顺序和 Tier 0 硬抢占，组内先执行手牌等硬约束，再按公开指标排序，平票按原链顺序与候选顺序稳定决胜。现有 `cost` 含能量，若只比较耗骰数须单列指标。字典序能表达严格优先次序，却不能让少量次要收益抵偿主要指标的损失。只有在确认不同可执行动作经常竞争后，才有理由比较字典序、离散权重与线性加权，并记录各项对改选的贡献。
+
+2026-12-24 的 [方向二实机跨规则竞争诊断](../../implemented/testing/2026-12-24-dir1-prefallback-crossdeck-and-dir2-competition-probe-results.md) 在 12 棵冻结树（雷狼 + 雷合）、1,152 局、40,249 个常规执行点与完整实时候选池（`500,218` VALID 候选）上确认：同表真实不同候选竞争率达 **`75.22%`**（`global.rules` **`81.25%`**、`intent.rules` `32.14%`、`phase.rules` `18.22%`；雷狼 `76.61%`、雷合 `72.14%`），去重 `104,997` 对中真权衡（互不 Pareto 支配）占 **`34.58%`**，竞争点中含至少一对真权衡占 **`67.55%`**，排除 `declareEnd` 后仍有 **`16,601 / 40,249`（`41.25%`）** 首选真权衡点（覆盖全部 12 棵树）。门控结论为 **D2-GO（限缩范围）**：先在零模型费用离线对照中检验 `global.rules` 内公开指标重排能否提升配对胜率，再决定是否修改生产 DSL 语法。
 
 ### 方向三：暂缓新增阶段与意图层级
 
@@ -102,6 +104,6 @@ B2 父代没有脚本，无法据此评估重复编写或现有回退方式的�
 
 冻结兼容性以同版本、同种子、同座次的实机重跑核对旧模式逐拍动作、旗标、脚本游标及规则归因。静态回放无法完整验证候选选择和脚本执行，不能替代实机校验。
 
-[Wave 1 与 Wave 2 的归档记录](../../implemented/testing/2026-12-23-p5-probe-calibration-and-pre-fallback-reeval-results.md) 已承接上述探针校准、行为身份版本化与三臂重评的完整读数：Wave 1 校准相关单测 182 项、身份相关单测 204 项、三臂策略相关单测 218 项全部通过；校准后 `signal2ConfirmedDistinct` 的 A 臂从 `536 (5.41%)` 降至 `428 (4.32%)`，B 臂从 `362 (3.83%)` 降至 `231 (2.44%)`。方向一的验证项一已完成初测，但配对区间跨 0，后续若继续推进仍需以更多重复或独立父代复验；验证项二（`thenFallbacks` 规则内动作备选链）也已完成工程实现与 B2 跨卡组 32 次反思实测（[2026-12-24-v3-then-fallbacks-b2-results.md](../../implemented/testing/2026-12-24-v3-then-fallbacks-b2-results.md)）：雷狼自发声明 `4/8`、合并 `4/16`，产生 `347` 次次选恢复（`327` 次改变动作），但合并池配对差 `all -0.55 pp [-2.63, 1.54]` 跨 0 且雷狼 `public-ref` 正差主力来自未声明子代，当前宜保留为 opt-in 表达能力，不宜宣称因果胜率增益。
+[Wave 1 与 Wave 2 的归档记录](../../implemented/testing/2026-12-23-p5-probe-calibration-and-pre-fallback-reeval-results.md) 已承接上述探针校准、行为身份版本化与三臂重评的完整读数：Wave 1 校准相关单测 182 项、身份相关单测 204 项、三臂策略相关单测 218 项全部通过；校准后 `signal2ConfirmedDistinct` 的 A 臂从 `536 (5.41%)` 降至 `428 (4.32%)`，B 臂从 `362 (3.83%)` 降至 `231 (2.44%)`。方向一的验证项一已在 [16 树跨卡组扩测](../../implemented/testing/2026-12-24-dir1-prefallback-crossdeck-and-dir2-competition-probe-results.md) 中完成复验（1,536 身份 / 3,072 局，总体 `0.00 pp [-0.46, +0.46]`，雷合 `-0.52 pp [-1.04, -0.13]`），裁决维持 opt-in、不提升为默认；同一记录也证实方向二 `global.rules` 同表竞争率 `81.25%`、排除 `declareEnd` 后首选真权衡点 `41.25%`，通过零费用离线重排验证门控。验证项二（`thenFallbacks` 规则内动作备选链）也已完成工程实现与 B2 跨卡组 32 次反思实测（[2026-12-24-v3-then-fallbacks-b2-results.md](../../implemented/testing/2026-12-24-v3-then-fallbacks-b2-results.md)）：雷狼自发声明 `4/8`、合并 `4/16`，产生 `347` 次次选恢复（`327` 次改变动作），但合并池配对差 `all -0.55 pp [-2.63, 1.54]` 跨 0 且雷狼 `public-ref` 正差主力来自未声明子代，当前宜保留为 opt-in 表达能力，不宜宣称因果胜率增益。
 
 方向五（只读谓词）的两阶段诊断已完成，归于 B2 与 5A 两份记录：B2 反思态 [2026-12-24-v3-cand-predicates-b2-results.md](../../implemented/testing/2026-12-24-v3-cand-predicates-b2-results.md) 在 32 次固定父代反思中两臂声明率均为 `0/16`，显性阻力是静态回放缺公开候选；5A 起草态 [2026-12-24-v3-cand-predicates-author-results.md](../../implemented/testing/2026-12-24-v3-cand-predicates-author-results.md) 在 24 棵从零起草树中 `cand-pred` 声明 `11/12`（91.67%），E1 求值 `116,867` 次 / 求值为真 `7,041` 次 / 不可评估 `0` 次，但合并池配对 ΔWR 仅 `+0.06 pp [-2.93, 3.08]`（`p=1.0000`），且 46/56 处声明与自身 `then` 动作等价。本文因此取消 5B（E0 候选快照反思复测），停止推进方向五，转入方向一的规则内 `then` 动作备选链验证。该结论仅覆盖单模型 `deepseek-flash`、`v4.0.0`、雷狼/雷合、种子 `301`–`306`，不触碰封存池 H；每格 1 次起草，区间只刻画对局种子方差，不外推到其他模型、卡组、反思阶段或正式起草环节。

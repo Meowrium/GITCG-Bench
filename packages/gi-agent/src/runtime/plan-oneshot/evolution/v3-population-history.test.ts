@@ -343,4 +343,41 @@ describe("⑤ historyForModel：只给当代 E 明细 + 旧代公开压缩历史
     expect(evaluationsOf(history, "nobody")).toEqual([])
     expect(championOf(emptyV3History())).toBeNull()
   })
+
+  it("mechanismSummary / routeSignature 校验拒绝 V/H、思维链与路径", () => {
+    expect(validateV3HistoryEvent(evalOf({ routeSignature: "open=1405|sw=1104|seq=14052", mechanismSummary: "g=16 c1405:Q=75%@R3.2 rx=superconduct:1.9" }))).toEqual([])
+    expect(validateV3HistoryEvent(evalOf({ mechanismSummary: "heldout winrate 0.7" })).join("\n")).toMatch(/V\/H/)
+    expect(validateV3HistoryEvent(evalOf({ mechanismSummary: "let me think about this" })).join("\n")).toMatch(/思维链/)
+    expect(validateV3HistoryEvent(evalOf({ routeSignature: "D:\\work\\x.json" })).join("\n")).toMatch(/路径/)
+  })
+
+  it("includeMechanismTelemetry 默认关闭与旧输出逐字节一致；开启时保留旧代异构 route-rep 与机制摘要", () => {
+    let history = emptyV3History()
+    history = appendV3History(history, evalOf({
+      candidateId: "c0", generation: 0, phase: "confirm", score: 0.45, games: 48,
+      routeSignature: "open=1104|sw=1402|seq=11042",
+      mechanismSummary: "g=48 c1405:Q=33%@R6.0 rx=superconduct:1.9",
+    }))
+    history = appendV3History(history, evalOf({
+      candidateId: "c2", generation: 0, phase: "confirm", score: 0.55, games: 48,
+      routeSignature: "open=1405|sw=1104|seq=14052",
+      mechanismSummary: "g=48 c1405:Q=76%@R3.7 rx=superconduct:1.9",
+    }))
+    history = appendV3History(history, { kind: "champion", candidateId: "c2", generation: 0, reason: "g0 champ" })
+    history = appendV3History(history, evalOf({
+      candidateId: "g3a", generation: 3, phase: "quick", score: 0.6, games: 16,
+      routeSignature: "open=1405|sw=1104|seq=14052",
+      mechanismSummary: "g=16 rx=superconduct:2.1",
+    }))
+
+    const legacy = historyForModel({ history, generation: 3, keepPreviousGenerations: 2 })
+    expect(legacy.section).not.toContain("route-rep(")
+    expect(legacy.section).not.toContain("mech=")
+    expect(legacy.section).toContain("g0 champion → c2 (g0 champ)")
+
+    const enriched = historyForModel({ history, generation: 3, keepPreviousGenerations: 2, includeMechanismTelemetry: true })
+    expect(enriched.section).toContain("g0 route-rep(c0): score=0.4500 games=48 route=open=1104|sw=1402|seq=11042 mech=g=48 c1405:Q=33%@R6.0 rx=superconduct:1.9")
+    expect(enriched.section).toContain("g0 route-rep(c2): score=0.5500 games=48 route=open=1405|sw=1104|seq=14052 mech=g=48 c1405:Q=76%@R3.7 rx=superconduct:1.9")
+    expect(enriched.section).toContain("g3a g3 quick: score=0.6000 games=16 route=open=1405|sw=1104|seq=14052 mech=g=16 rx=superconduct:2.1")
+  })
 })

@@ -123,6 +123,10 @@ export interface V3HistoryEvaluation {
   pool: "evidence"
   /** 证据池 id（如 `E1`）；给出时必须属于证据池命名（写入时校验形态） */
   poolId?: string
+  /** 可选：领域无关行为路线签名（`open=<id>|sw=<id>|seq=<skills>`）。 */
+  routeSignature?: string
+  /** 可选：单行紧凑机制摘要（禁 V/H、思维链与主机路径）。 */
+  mechanismSummary?: string
 }
 
 /** 错误记录（ERR）：静态、只描述失败本身，不携带任何 V/H 读数 */
@@ -259,6 +263,18 @@ export function validateV3HistoryEvent(event: V3HistoryEventRecord): string[] {
         errors.push(`evaluated.games 必须是 ≥2 的偶数（两座一对；实为 ${JSON.stringify(event.games)}）`)
       }
       if (event.candidateId.trim() === "") errors.push("evaluated.candidateId 不能为空")
+      for (const [field, val] of [["routeSignature", event.routeSignature], ["mechanismSummary", event.mechanismSummary]] as const) {
+        if (val === undefined) continue
+        if (typeof val !== "string" || val.trim() === "") {
+          errors.push(`evaluated.${field} 给出时必须是非空字符串`)
+          continue
+        }
+        const forbidden = forbiddenPoolTokenOf(val)
+        if (forbidden !== undefined) errors.push(`evaluated.${field} 含 V/H 池痕迹（命中 ${forbidden}）`)
+        const marker = rawThoughtMarkerOf(val)
+        if (marker !== undefined) errors.push(`evaluated.${field} 命中思维链标记 ${marker}`)
+        if (lineagePathTokenOf(val) !== undefined) errors.push(`evaluated.${field} 不得包含目录/路径`)
+      }
       break
     }
     case "error": {
@@ -430,6 +446,8 @@ export interface V3ModelHistoryInput {
   generation: number
   /** 旧代保留多少代（缺省 2；更早的只留冠军更替一行） */
   keepPreviousGenerations?: number
+  /** Opt-in：为 `MetaInsight` 附带通用机制摘要并保留旧代异构路线代表（缺省 false，输出逐字节不变）。 */
+  includeMechanismTelemetry?: boolean
 }
 
 /**
@@ -450,8 +468,17 @@ export function historyForModel(input: V3ModelHistoryInput): V3ModelHistorySecti
     throw new Error(`历史结构不合法，拒绝给模型：\n${structureErrors.map((e) => `  - ${e}`).join("\n")}`)
   }
   const keepPrevious = Math.max(0, input.keepPreviousGenerations ?? 2)
+  const includeMech = input.includeMechanismTelemetry === true
   const withheld: string[] = []
   const lines: string[] = []
+
+  const mechSuffixOf = (event: V3HistoryEvaluation): string => {
+    if (!includeMech) return ""
+    const bits: string[] = []
+    if (event.routeSignature !== undefined) bits.push(`route=${event.routeSignature}`)
+    if (event.mechanismSummary !== undefined) bits.push(`mech=${event.mechanismSummary}`)
+    return bits.length > 0 ? ` ${bits.join(" ")}` : ""
+  }
 
   const current = input.history.events.filter(
     (event) => event.generation === input.generation,
@@ -467,7 +494,7 @@ export function historyForModel(input: V3ModelHistoryInput): V3ModelHistorySecti
         ? ` metrics={${Object.entries(event.metrics).map(([k, v]) => `${k}=${v}`).join(", ")}}`
         : ""
       evaluateLines.push(
-        `- ${event.candidateId} g${event.generation} ${event.phase}: score=${event.score.toFixed(4)} games=${event.games}${metrics}`,
+        `- ${event.candidateId} g${event.generation} ${event.phase}: score=${event.score.toFixed(4)} games=${event.games}${metrics}${mechSuffixOf(event)}`,
       )
     } else if (event.kind === "error") {
       // Raw subprocess messages can contain host paths or provider diagnostics. Keep those on disk.
@@ -478,15 +505,27 @@ export function historyForModel(input: V3ModelHistoryInput): V3ModelHistorySecti
     lines.push(`## Current generation (g${input.generation}) evidence-pool readings`, "", ...evaluateLines, "")
   }
 
-  // 旧代：只取公开压缩历史（champion + TH + error code）
+  // 旧代：只取公开压缩历史（champion + TH + error code；includeMechanismTelemetry 时另保留异构路线代表）
   const cutoff = input.generation - keepPrevious
   const older = input.history.events.filter((event) => event.generation < input.generation)
   const compressed: string[] = []
   const olderCompressed = new Map<number, string>()
+  const olderRouteReps = new Map<number, Map<string, V3HistoryEvent & V3HistoryEvaluation>>()
   for (const event of older) {
     if (event.generation < cutoff) {
       if (event.kind === "champion" && !olderCompressed.has(event.generation)) {
         olderCompressed.set(event.generation, `- g${event.generation} champion → ${event.candidateId} (${event.reason})`)
+      } else if (
+        includeMech
+        && event.kind === "evaluated"
+        && event.pool === "evidence"
+        && event.phase === "confirm"
+        && event.routeSignature !== undefined
+      ) {
+        const byRoute = olderRouteReps.get(event.generation) ?? new Map<string, V3HistoryEvent & V3HistoryEvaluation>()
+        const prev = byRoute.get(event.routeSignature)
+        if (!prev || event.score > prev.score) byRoute.set(event.routeSignature, event)
+        olderRouteReps.set(event.generation, byRoute)
       }
       continue
     }
@@ -496,7 +535,7 @@ export function historyForModel(input: V3ModelHistoryInput): V3ModelHistorySecti
       const modules = (event.contributions ?? []).map(c => `${c.parentBehaviorId}: ${c.modules.filter(m => /^[\w.:-]{1,96}$/.test(m)).join(",")}`).join("; ")
       compressed.push(`- g${event.generation} ${event.origin}(${event.candidateId}) parents=${event.parentBehaviorIds.join(",")} ${modules} ${event.mutationSummary ?? event.crossoverSummary ?? ""}`.trimEnd())
     } else if (event.kind === "evaluated" && event.pool === "evidence" && event.phase === "confirm") {
-      compressed.push(`- g${event.generation} F(${event.candidateId}): score=${event.score.toFixed(4)} games=${event.games} ${Object.entries(event.metrics ?? {}).map(([k, v]) => `${k}=${v}`).join(", ")}`)
+      compressed.push(`- g${event.generation} F(${event.candidateId}): score=${event.score.toFixed(4)} games=${event.games} ${Object.entries(event.metrics ?? {}).map(([k, v]) => `${k}=${v}`).join(", ")}${mechSuffixOf(event)}`)
     } else if (event.kind === "thought-summary") {
       const marker = rawThoughtMarkerOf(event.summary)
       if (marker !== undefined) {
@@ -510,7 +549,18 @@ export function historyForModel(input: V3ModelHistoryInput): V3ModelHistorySecti
       withheld.push(`evaluated(${event.candidateId}, g${event.generation})：非证据池口径`)
     }
   }
-  const compressedOlder = [...olderCompressed.entries()].sort((a, b) => a[0] - b[0]).map(([, line]) => line)
+  const olderGens = new Set<number>([...olderCompressed.keys(), ...olderRouteReps.keys()])
+  const compressedOlder: string[] = []
+  for (const gen of [...olderGens].sort((a, b) => a - b)) {
+    const champLine = olderCompressed.get(gen)
+    if (champLine) compressedOlder.push(champLine)
+    const reps = olderRouteReps.get(gen)
+    if (reps) {
+      for (const [route, rep] of [...reps.entries()].sort((a, b) => b[1].score - a[1].score || a[0].localeCompare(b[0]))) {
+        compressedOlder.push(`- g${gen} route-rep(${rep.candidateId}): score=${rep.score.toFixed(4)} games=${rep.games} route=${route}${rep.mechanismSummary ? ` mech=${rep.mechanismSummary}` : ""}`)
+      }
+    }
+  }
   if (compressed.length > 0 || compressedOlder.length > 0) {
     lines.push("## Earlier generations (public compressed history)", "", ...compressedOlder, ...compressed, "")
   }

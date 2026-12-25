@@ -197,6 +197,10 @@ export interface V3PopResult {
   metrics: V3PopMetrics
   /** 公共参照对局：**不向模型公开** */
   publicGames?: readonly V3PopGame[]
+  /** 可选：领域无关行为路线签名（仅 `includeMechanismTelemetry: true` 时由游戏端口填充） */
+  routeSignature?: string
+  /** 可选：单行紧凑机制摘要（仅 `includeMechanismTelemetry: true` 时由游戏端口填充） */
+  mechanismSummary?: string
 }
 
 /** 训练评测的显式计划项（每个 seed 两座 ⇒ 2 场） */
@@ -599,6 +603,12 @@ export function mergeResultsOf(quick: V3PopResult, increment: V3PopResult): V3Po
     ...(quick.publicGames !== undefined || increment.publicGames !== undefined
       ? { publicGames: [...(quick.publicGames ?? []), ...(increment.publicGames ?? [])] }
       : {}),
+    ...(increment.routeSignature ?? quick.routeSignature
+      ? { routeSignature: increment.routeSignature ?? quick.routeSignature }
+      : {}),
+    ...(increment.mechanismSummary ?? quick.mechanismSummary
+      ? { mechanismSummary: increment.mechanismSummary ?? quick.mechanismSummary }
+      : {}),
   }
 }
 
@@ -992,6 +1002,8 @@ export async function runV3PopulationCycle(input: V3PopCycleInput): Promise<V3Po
       metrics: historyMetricsOf(result),
       pool: "evidence",
       poolId,
+      ...(result.routeSignature !== undefined ? { routeSignature: result.routeSignature } : {}),
+      ...(result.mechanismSummary !== undefined ? { mechanismSummary: result.mechanismSummary } : {}),
     } satisfies V3HistoryEvaluation])
   }
 

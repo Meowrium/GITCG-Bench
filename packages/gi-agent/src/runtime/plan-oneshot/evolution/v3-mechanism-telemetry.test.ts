@@ -13,11 +13,18 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { describe, expect, it } from "vitest"
+import { Reaction } from "@gi-tcg/core/builder"
+import type { GameStateLogEntry } from "@gi-tcg/core"
 import {
   aggregateV3MechanismTelemetry,
+  extractV3GameMechanismSampleFromStateLog,
   formatV3MechanismSummaryLine,
   routeSignatureOf,
+  summarizeV3RunDirsMechanismTelemetry,
   type V3GameMechanismSample,
 } from "./v3-mechanism-telemetry.js"
 
@@ -126,5 +133,91 @@ describe("v3-mechanism-telemetry", () => {
     expect(line.length).toBeLessThanOrEqual(160)
     expect(line).toContain("zero=999999")
     expect(line).not.toMatch(/heldout|rating|H_\d|V_\d/i)
+  })
+
+  it("extracts opener, switch, skills, burst round, statuses, coexistence, and own reactions from state log entries", () => {
+    const char1405 = {
+      id: 1,
+      definition: {
+        id: 1405,
+        skills: [
+          { id: 14051, skillType: "normal" },
+          { id: 14052, skillType: "elemental" },
+          { id: 14053, skillType: "burst" },
+        ],
+      },
+    }
+    const char1104 = {
+      id: 2,
+      definition: {
+        id: 1104,
+        skills: [
+          { id: 11042, skillType: "elemental" },
+        ],
+      },
+    }
+    const makeEntry = (
+      roundNumber: number,
+      activeCharacterId: number,
+      statusIds: number[],
+      summonIds: number[],
+      mutations?: GameStateLogEntry["mutations"],
+    ): GameStateLogEntry => ({
+      canResume: true,
+      state: {
+        roundNumber,
+        players: [
+          {
+            activeCharacterId,
+            characters: [char1405, char1104],
+            combatStatuses: statusIds.map((id) => ({ definition: { id } })),
+            summons: summonIds.map((id) => ({ definition: { id } })),
+          },
+          {
+            activeCharacterId: 9,
+            characters: [],
+            combatStatuses: [],
+            summons: [],
+          },
+        ],
+      } as unknown as GameStateLogEntry["state"],
+      ...(mutations ? { mutations } : {}),
+    })
+
+    const entries: GameStateLogEntry[] = [
+      makeEntry(1, 1, [], [], [
+        { type: "pushRoundSkillLog", caller: char1405, skillId: 14052 } as unknown as NonNullable<GameStateLogEntry["mutations"]>[number],
+      ]),
+      makeEntry(2, 1, [114053], [], [
+        { type: "pushRoundSkillLog", caller: char1405, skillId: 14053 } as unknown as NonNullable<GameStateLogEntry["mutations"]>[number],
+      ]),
+      makeEntry(2, 2, [114053, 111041], [111111], [
+        { type: "pushRoundSkillLog", caller: char1104, skillId: 11042 } as unknown as NonNullable<GameStateLogEntry["mutations"]>[number],
+        { type: "pushPhaseReactionLog", reactionEvent: { viaWho: 0, type: Reaction.Superconduct } } as unknown as NonNullable<GameStateLogEntry["mutations"]>[number],
+        { type: "pushPhaseReactionLog", reactionEvent: { viaWho: 1, type: Reaction.Overloaded } } as unknown as NonNullable<GameStateLogEntry["mutations"]>[number],
+      ]),
+      makeEntry(3, 2, [111041], [], []),
+    ]
+
+    const sample = extractV3GameMechanismSampleFromStateLog(entries, 0, 1)
+    expect(sample.outcome).toBe(1)
+    expect(sample.openerCharacterId).toBe(1405)
+    expect(sample.firstSwitchTarget).toBe(1104)
+    expect(sample.firstSkills).toEqual(["14052", "14053", "11042"])
+    expect(sample.characterSkills["1405"]).toEqual({ normal: 0, elemental: 1, burst: 1, firstBurstRound: 2 })
+    expect(sample.characterSkills["1104"]).toEqual({ normal: 0, elemental: 1, burst: 0, firstBurstRound: null })
+    expect(sample.statusActiveRounds).toEqual({ "114053": 1, "111041": 2, "111111": 1 })
+    expect(sample.statusPairCoexistence).toEqual(["111041+111111", "111041+114053", "111111+114053"])
+    expect(sample.reactions).toEqual({ Superconduct: 1 })
+  })
+
+  it("summarizeV3RunDirsMechanismTelemetry returns null for empty or missing dirs", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "v3-mech-empty-"))
+    try {
+      expect(await summarizeV3RunDirsMechanismTelemetry([dir])).toBeNull()
+      expect(await summarizeV3RunDirsMechanismTelemetry([join(dir, "missing")])).toBeNull()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

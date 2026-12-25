@@ -21,6 +21,9 @@ export async function runV3PopulationExperiment(input: {
   config: V3ConfigV1; workspaceRoot: string; seedPools: SeedPoolsV1; runDir: string
   budgetDir: string; ledger: BudgetLedger; reserve: V3GamesReserve; metricSet: PlanMetricSetV1
   traceSignatures?: "full" | "lean"
+  stratifiedDiversity?: boolean
+  includeMechanismTelemetry?: boolean
+  strictPlanValidation?: boolean
 }) {
   const { config, workspaceRoot, seedPools, runDir, budgetDir, ledger, reserve } = input
   if (!v3ArmPartsOf(config.arm).population || !config.population) throw new Error("unsupported population arm")
@@ -37,13 +40,13 @@ export async function runV3PopulationExperiment(input: {
   const ownCardFaces = await v3OwnDeckFaces(config.deckCode, config.gameVersion as Version)
   const strictV3Control = input.operatorSeedKey !== undefined && config.arm === "v3-me-mental"
   const actors = createV3PopulationActors({ config, strictV3Control, workspaceRoot, budgetDir, runDir, providers: input.providers })
-  const operators = await createV3PopulationOperatorPorts({ config, strictV3Control, workspaceRoot, ledger, ownCardFaces, env: process.env })
-  const games = createV3PopulationGamePorts({ config, workspaceRoot, seedPools, trainingOpponents: config.evolutionOpponents.flatMap(g => g.opponents), options: { reserve, strictV3Control, ...(input.traceSignatures !== undefined ? { traceSignatures: input.traceSignatures } : {}) } })
+  const operators = await createV3PopulationOperatorPorts({ config, strictV3Control, ...(input.strictPlanValidation === true ? { strictPlanValidation: true } : {}), workspaceRoot, ledger, ownCardFaces, env: process.env })
+  const games = createV3PopulationGamePorts({ config, workspaceRoot, seedPools, trainingOpponents: config.evolutionOpponents.flatMap(g => g.opponents), options: { reserve, strictV3Control, ...(input.traceSignatures !== undefined ? { traceSignatures: input.traceSignatures } : {}), ...(input.includeMechanismTelemetry === true ? { includeMechanismTelemetry: true } : {}) } })
   const ports: V3PopPorts = { ...actors, ...operators, ...games, usage: async () => (await ledger.snapshot()).committed }
   const metricPolarity: Record<string, "lower" | "higher"> = {}
   for (const m of input.metricSet.metrics) {
     const points = m.deltaSlices ?? (m.checkpoint ? [m.checkpoint] : [])
     if (config.metrics.metricIds.includes(m.id) && m.view === "decision-side" && m.layer === "general" && m.direction && points.length && points.every(p => p.round <= 2)) metricPolarity[m.id] = m.direction
   }
-  return runV3PopulationCycle({ config, operatorSeedKey: input.operatorSeedKey, seedPools, outDir: runDir, ports, stages: v3StagesOf(config.population), ownFaces: [ownCardFaces], metricPolarity })
+  return runV3PopulationCycle({ config, operatorSeedKey: input.operatorSeedKey, seedPools, outDir: runDir, ports, stages: v3StagesOf(config.population), ownFaces: [ownCardFaces], metricPolarity, ...(input.stratifiedDiversity === true ? { stratifiedDiversity: true } : {}), ...(input.includeMechanismTelemetry === true ? { includeMechanismTelemetry: true } : {}) })
 }

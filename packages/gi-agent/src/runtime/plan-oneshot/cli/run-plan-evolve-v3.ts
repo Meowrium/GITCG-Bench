@@ -32,22 +32,22 @@ import { runV3Cycle } from "../evolution/v3-cycle.js"
 import { createV3Actors } from "../evolution/v3-actors.js"
 import { createV3GamePorts, type V3GamesReserve } from "../evolution/v3-games-ports.js"
 
-export interface V3CliOptions { configPath: string; workspaceRoot: string; execute: boolean; resume?: boolean; costPolicy?: string; comparisonManifest?: string; traceSignatures?: "full" | "lean"; telemetryTool?: boolean; telemetryPush?: boolean }
+export interface V3CliOptions { configPath: string; workspaceRoot: string; execute: boolean; resume?: boolean; costPolicy?: string; comparisonManifest?: string; traceSignatures?: "full" | "lean"; telemetryTool?: boolean; telemetryPush?: boolean; strictPlanValidation?: boolean; stratifiedDiversity?: boolean; includeMechanismTelemetry?: boolean }
 export function parseV3EvolutionArgs(args: readonly string[]): V3CliOptions {
-  const usage = "usage: plan:evolve-v3 --config <manifest.json> --workspace-root <root> [--execute] [--resume] [--cost-policy <authorization.json>] [--comparison-manifest <four-arms.json>] [--trace-signatures full|lean] [--v3-telemetry-tool] [--v3-telemetry-push]"
+  const usage = "usage: plan:evolve-v3 --config <manifest.json> --workspace-root <root> [--execute] [--resume] [--cost-policy <authorization.json>] [--comparison-manifest <four-arms.json>] [--trace-signatures full|lean] [--v3-telemetry-tool] [--v3-telemetry-push] [--strict-plan-validation] [--stratified-diversity] [--include-mechanism-telemetry]"
   const values = new Map<string, string>()
   for (let i = 0; i < args.length; i++) {
     const key = args[i]!
     if (key === "--" && i === 0) continue
-    if (!["--config", "--workspace-root", "--execute", "--resume", "--cost-policy", "--comparison-manifest", "--trace-signatures", "--v3-telemetry-tool", "--v3-telemetry-push"].includes(key) || values.has(key)) throw new Error(usage)
-    const value = key === "--execute" || key === "--resume" || key === "--v3-telemetry-tool" || key === "--v3-telemetry-push" ? "true" : args[++i]
+    if (!["--config", "--workspace-root", "--execute", "--resume", "--cost-policy", "--comparison-manifest", "--trace-signatures", "--v3-telemetry-tool", "--v3-telemetry-push", "--strict-plan-validation", "--stratified-diversity", "--include-mechanism-telemetry"].includes(key) || values.has(key)) throw new Error(usage)
+    const value = key === "--execute" || key === "--resume" || key === "--v3-telemetry-tool" || key === "--v3-telemetry-push" || key === "--strict-plan-validation" || key === "--stratified-diversity" || key === "--include-mechanism-telemetry" ? "true" : args[++i]
     if (!value || value.startsWith("--")) throw new Error(usage)
     if (key === "--trace-signatures" && value !== "full" && value !== "lean") throw new Error(usage)
     values.set(key, value)
   }
   if (!values.has("--config") || !values.has("--workspace-root")) throw new Error(usage)
   if (values.has("--resume") && !values.has("--execute")) throw new Error(usage)
-  return { configPath: resolve(values.get("--config")!), workspaceRoot: resolve(values.get("--workspace-root")!), execute: values.has("--execute"), ...(values.has("--resume") ? { resume: true } : {}), ...(values.has("--cost-policy") ? { costPolicy: resolve(values.get("--cost-policy")!) } : {}), ...(values.has("--comparison-manifest") ? { comparisonManifest: resolve(values.get("--comparison-manifest")!) } : {}), ...(values.has("--trace-signatures") ? { traceSignatures: values.get("--trace-signatures") as "full" | "lean" } : {}), ...(values.has("--v3-telemetry-tool") ? { telemetryTool: true } : {}), ...(values.has("--v3-telemetry-push") ? { telemetryPush: true } : {}) }
+  return { configPath: resolve(values.get("--config")!), workspaceRoot: resolve(values.get("--workspace-root")!), execute: values.has("--execute"), ...(values.has("--resume") ? { resume: true } : {}), ...(values.has("--cost-policy") ? { costPolicy: resolve(values.get("--cost-policy")!) } : {}), ...(values.has("--comparison-manifest") ? { comparisonManifest: resolve(values.get("--comparison-manifest")!) } : {}), ...(values.has("--trace-signatures") ? { traceSignatures: values.get("--trace-signatures") as "full" | "lean" } : {}), ...(values.has("--v3-telemetry-tool") ? { telemetryTool: true } : {}), ...(values.has("--v3-telemetry-push") ? { telemetryPush: true } : {}), ...(values.has("--strict-plan-validation") ? { strictPlanValidation: true } : {}), ...(values.has("--stratified-diversity") ? { stratifiedDiversity: true } : {}), ...(values.has("--include-mechanism-telemetry") ? { includeMechanismTelemetry: true } : {}) }
 }
 const digest = (b: Buffer) => createHash("sha256").update(b).digest("hex")
 const portable = (root: string, file: string) => relative(root, file).split(sep).join("/")
@@ -222,7 +222,7 @@ export async function evolveV3(options: V3CliOptions) {
   const effectiveRewriteTurns = v3EffectiveRewriteTurnsOf(configIn)
   const effectiveModelBudgets = v3EffectiveModelBudgetsOf(configIn)
   const effectiveTraceSignatures = options.traceSignatures ?? configIn.traceSignatures ?? "full"
-  const record = { arm: configIn.arm, authorTurns: effectiveAuthorTurns, fastTurns: effectiveFastTurns, rewriteTurns: effectiveRewriteTurns, modelBudgets: effectiveModelBudgets, traceSignatures: effectiveTraceSignatures, ...(comparison ? { comparisonSha256: comparison.sha256 } : {}), configId: v3ConfigIdOf(configIn), manifestSha256: digest(manifestBytes), gameCostUpperBound: validation.gameCost, poolSha256: digest(seedBytes), metricSha256: digest(metricBytes), referenceSha256: Object.fromEntries(Array.from(frozen, ([id, bytes]) => [id, digest(bytes)])), caps: configIn.caps, warnings: validation.warnings }
+  const record = { arm: configIn.arm, authorTurns: effectiveAuthorTurns, fastTurns: effectiveFastTurns, rewriteTurns: effectiveRewriteTurns, modelBudgets: effectiveModelBudgets, traceSignatures: effectiveTraceSignatures, ...(options.strictPlanValidation === true ? { strictPlanValidation: true } : {}), ...(options.stratifiedDiversity === true ? { stratifiedDiversity: true } : {}), ...(options.includeMechanismTelemetry === true ? { includeMechanismTelemetry: true } : {}), ...(comparison ? { comparisonSha256: comparison.sha256 } : {}), configId: v3ConfigIdOf(configIn), manifestSha256: digest(manifestBytes), gameCostUpperBound: validation.gameCost, poolSha256: digest(seedBytes), metricSha256: digest(metricBytes), referenceSha256: Object.fromEntries(Array.from(frozen, ([id, bytes]) => [id, digest(bytes)])), caps: configIn.caps, warnings: validation.warnings }
   const policy = options.costPolicy ? parseCostAuthorization(JSON.parse(await readFile(options.costPolicy, "utf8")), Object.values(configIn.models).map(ref => ref.model)) : {}
   if (!options.execute) return { preflight: record, executed: false }
   const providers = v3RunProviders(configIn.models, process.env, options.costPolicy ? policy : undefined)
@@ -308,7 +308,12 @@ export async function evolveV3(options: V3CliOptions) {
       }
     : undefined
   const result = v3ArmPartsOf(config.arm).population
-    ? await (await import("../evolution/v3-population-runtime.js")).runV3PopulationExperiment(common)
+    ? await (await import("../evolution/v3-population-runtime.js")).runV3PopulationExperiment({
+        ...common,
+        ...(options.strictPlanValidation === true ? { strictPlanValidation: true } : {}),
+        ...(options.stratifiedDiversity === true ? { stratifiedDiversity: true } : {}),
+        ...(options.includeMechanismTelemetry === true ? { includeMechanismTelemetry: true } : {}),
+      })
     : await runV3Cycle({
         rounds: config.rounds,
         seedPools: poolConfig,

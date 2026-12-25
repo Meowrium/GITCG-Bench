@@ -13,6 +13,12 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+import { readdir, readFile } from "node:fs/promises"
+import { join } from "node:path"
+import { Reaction } from "@gi-tcg/core/builder"
+import { CURRENT_VERSION, deserializeGameStateLog, type GameData, type GameStateLogEntry } from "@gi-tcg/core"
+import getData from "@gi-tcg/data"
+
 /**
  * Domain-agnostic mechanism event telemetry and route-signature aggregation for V3 evolution.
  * Zero deck, card, character, or reaction hardcoding.
@@ -337,4 +343,180 @@ export function formatV3MechanismSummaryLine(
   }
   const line = sanitizePublicToken(parts.join(" "))
   return line.length <= maxChars ? line : `${line.slice(0, maxChars - 3)}...`
+}
+
+const REACTION_NAME_BY_CODE = new Map<number, string>(
+  Object.entries(Reaction)
+    .filter((entry): entry is [string, number] => typeof entry[1] === "number")
+    .map(([name, code]) => [code, name]),
+)
+
+/**
+ * Extract a domain-agnostic `V3GameMechanismSample` from deserialized `GameStateLogEntry[]`.
+ * Observes only `side`'s own active character, statuses/summons, own-character skills,
+ * and own-triggered reactions — zero deck/card/character hardcoding.
+ */
+export function extractV3GameMechanismSampleFromStateLog(
+  entries: readonly GameStateLogEntry[],
+  side: 0 | 1,
+  outcome: 0 | 0.5 | 1,
+): V3GameMechanismSample {
+  let openerCharacterId: number | null = null
+  let firstSwitchTarget: number | null = null
+  const firstSkills: string[] = []
+  const charStats = new Map<string, { normal: number; elemental: number; burst: number; firstBurstRound: number | null }>()
+  const statusRounds = new Map<string, Set<number>>()
+  const pairSet = new Set<string>()
+  const reactions: Record<string, number> = {}
+
+  for (const entry of entries) {
+    const player = entry.state.players[side]
+    if (!player) continue
+    const round = entry.state.roundNumber
+
+    if (player.activeCharacterId !== null && player.activeCharacterId !== undefined) {
+      const activeChar = player.characters.find((c) => c.id === player.activeCharacterId)
+      const activeDefId = activeChar?.definition.id
+      if (typeof activeDefId === "number") {
+        if (openerCharacterId === null) openerCharacterId = activeDefId
+        else if (firstSwitchTarget === null && activeDefId !== openerCharacterId) firstSwitchTarget = activeDefId
+      }
+    }
+
+    const activeStatusIds = new Set<number>()
+    for (const status of player.combatStatuses) {
+      const defId = status.definition.id
+      if (typeof defId !== "number") continue
+      activeStatusIds.add(defId)
+      const key = String(defId)
+      let set = statusRounds.get(key)
+      if (!set) {
+        set = new Set<number>()
+        statusRounds.set(key, set)
+      }
+      set.add(round)
+    }
+    for (const summon of player.summons) {
+      const defId = summon.definition.id
+      if (typeof defId !== "number") continue
+      activeStatusIds.add(defId)
+      const key = String(defId)
+      let set = statusRounds.get(key)
+      if (!set) {
+        set = new Set<number>()
+        statusRounds.set(key, set)
+      }
+      set.add(round)
+    }
+    if (activeStatusIds.size >= 2) {
+      const sorted = [...activeStatusIds].sort((a, b) => a - b)
+      for (let i = 0; i < sorted.length; i++) {
+        for (let j = i + 1; j < sorted.length; j++) {
+          pairSet.add(`${sorted[i]}+${sorted[j]}`)
+        }
+      }
+    }
+
+    if (entry.mutations) {
+      const ownCharIds = new Set(player.characters.map((c) => c.id))
+      for (const m of entry.mutations) {
+        if (m.type === "pushRoundSkillLog" && ownCharIds.has(m.caller.id)) {
+          const charKey = String(m.caller.definition.id)
+          const skillId = m.skillId
+          if (firstSkills.length < 3) firstSkills.push(String(skillId))
+          let stat = charStats.get(charKey)
+          if (!stat) {
+            stat = { normal: 0, elemental: 0, burst: 0, firstBurstRound: null }
+            charStats.set(charKey, stat)
+          }
+          const skillDef = m.caller.definition.skills.find((s) => s.id === skillId)
+          const skillType = skillDef?.skillType
+          if (skillType === "normal") stat.normal += 1
+          else if (skillType === "elemental") stat.elemental += 1
+          else if (skillType === "burst") {
+            stat.burst += 1
+            stat.firstBurstRound = stat.firstBurstRound === null ? round : Math.min(stat.firstBurstRound, round)
+          }
+        } else if (m.type === "pushPhaseReactionLog" && m.reactionEvent.viaWho === side) {
+          const name = REACTION_NAME_BY_CODE.get(m.reactionEvent.type) ?? String(m.reactionEvent.type)
+          reactions[name] = (reactions[name] ?? 0) + 1
+        }
+      }
+    }
+  }
+
+  const characterSkills: Record<string, V3GameCharacterSkillStats> = {}
+  for (const [charId, stat] of charStats.entries()) {
+    characterSkills[charId] = {
+      normal: stat.normal,
+      elemental: stat.elemental,
+      burst: stat.burst,
+      firstBurstRound: stat.firstBurstRound,
+    }
+  }
+  const statusActiveRounds: Record<string, number> = {}
+  for (const [statusId, rounds] of statusRounds.entries()) {
+    statusActiveRounds[statusId] = rounds.size
+  }
+
+  return {
+    outcome,
+    openerCharacterId,
+    firstSkills,
+    firstSwitchTarget,
+    characterSkills,
+    statusActiveRounds,
+    statusPairCoexistence: [...pairSet].sort(),
+    reactions,
+  }
+}
+
+/**
+ * Summarize domain-agnostic mechanism telemetry across evaluated run directories.
+ * Unreadable/missing game dirs are skipped; returns `null` when no valid samples exist.
+ */
+export async function summarizeV3RunDirsMechanismTelemetry(
+  runDirs: readonly string[],
+  gameData?: GameData,
+): Promise<{ readonly routeSignature: string; readonly mechanismSummary: string } | null> {
+  const samples: V3GameMechanismSample[] = []
+  for (const runDir of runDirs) {
+    let entries: string[]
+    try {
+      entries = (await readdir(runDir, { withFileTypes: true }))
+        .filter((d) => d.isDirectory() && d.name.startsWith("game-"))
+        .map((d) => d.name)
+        .sort()
+    } catch {
+      continue
+    }
+    for (const gameName of entries) {
+      const gameDir = join(runDir, gameName)
+      try {
+        const traceRaw = JSON.parse(await readFile(join(gameDir, "plan_trace.json"), "utf8")) as {
+          side?: unknown
+          summary?: { result?: unknown }
+        }
+        const side: 0 | 1 | null = traceRaw.side === 0 || traceRaw.side === 1 ? traceRaw.side : null
+        const result = traceRaw.summary?.result
+        const outcome: 0 | 0.5 | 1 | null = result === "win" ? 1 : result === "loss" ? 0 : result === "draw" ? 0.5 : null
+        if (side === null || outcome === null) continue
+        const logRaw = JSON.parse(await readFile(join(gameDir, "game_state_log.json"), "utf8")) as { gv?: string }
+        const data = gameData ?? getData((logRaw.gv ?? CURRENT_VERSION) as Parameters<typeof getData>[0])
+        const logEntries = deserializeGameStateLog(
+          data,
+          logRaw as Parameters<typeof deserializeGameStateLog>[1],
+        )
+        samples.push(extractV3GameMechanismSampleFromStateLog(logEntries, side, outcome))
+      } catch {
+        // Skip unreadable or incomplete game directory
+      }
+    }
+  }
+  if (samples.length === 0) return null
+  const agg = aggregateV3MechanismTelemetry(samples)
+  return {
+    routeSignature: agg.routes[0]?.routeSignature ?? "open=none|sw=none|seq=none",
+    mechanismSummary: formatV3MechanismSummaryLine(agg),
+  }
 }

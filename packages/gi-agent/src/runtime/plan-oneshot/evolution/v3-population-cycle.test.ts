@@ -847,3 +847,57 @@ describe("defaultOpenerCharacterIdOf", () => {
     expect(defaultOpenerCharacterIdOf(null)).toBeNull()
   })
 })
+
+describe("mechanism telemetry propagation", () => {
+  it("mergeResultsOf 与 recordEvaluation 将 routeSignature/mechanismSummary 写入历史并传给 metaInsight", async () => {
+    const merged = mergeResultsOf(
+      {
+        behaviorId: "cand-1",
+        stage: "quick",
+        opponentIds: ["tr_a"],
+        games: [{ opponentId: "tr_a", seed: 1, planSide: 0, winner: 0, rounds: 5 }],
+        trainingDirs: ["q"],
+        metrics: {},
+        routeSignature: "open=1405|sw=1104|seq=14052",
+        mechanismSummary: "g=16 c1405:Q=50%@R3.0",
+      },
+      {
+        behaviorId: "cand-1",
+        stage: "confirm",
+        opponentIds: ["tr_a"],
+        games: [{ opponentId: "tr_a", seed: 2, planSide: 0, winner: 0, rounds: 4 }],
+        trainingDirs: ["c"],
+        metrics: {},
+        routeSignature: "open=1405|sw=1104|seq=14052,14053",
+        mechanismSummary: "g=32 c1405:Q=75%@R3.1",
+      },
+    )
+    expect(merged.routeSignature).toBe("open=1405|sw=1104|seq=14052,14053")
+    expect(merged.mechanismSummary).toBe("g=32 c1405:Q=75%@R3.1")
+
+    const outDir = await newOutDir()
+    const config = configFixture({ rounds: 2, n0: 3, neRounds: 1, meRounds: 1 })
+    const { ports, log } = makeHarness()
+    const origEval = ports.evaluate
+    ports.evaluate = async (inp) => ({
+      ...(await origEval(inp)),
+      routeSignature: "open=1405|sw=1104|seq=14052",
+      mechanismSummary: "g=16 c1405:Q=60%@R3.0",
+    })
+    const result = await runV3PopulationCycle({
+      config,
+      seedPools: seedPoolsFixture(2),
+      outDir,
+      ports,
+      rngSeed: 17,
+      stages: { quickGames: 16, confirmGames: 32 },
+      includeMechanismTelemetry: true,
+      ownFaces: ["face-1104"],
+    })
+    const evalEvents = result.history.events.filter((e) => e.kind === "evaluated")
+    expect(evalEvents.length).toBeGreaterThan(0)
+    expect(evalEvents.every((e) => e.routeSignature === "open=1405|sw=1104|seq=14052" && e.mechanismSummary === "g=16 c1405:Q=60%@R3.0")).toBe(true)
+    expect(log.metaInsight.length).toBeGreaterThan(0)
+    expect(log.metaInsight[0]!.modelSection).toContain("route=open=1405|sw=1104|seq=14052 mech=g=16 c1405:Q=60%@R3.0")
+  })
+})

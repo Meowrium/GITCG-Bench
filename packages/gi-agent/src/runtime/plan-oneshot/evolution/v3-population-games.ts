@@ -50,6 +50,7 @@ import { populationExpressionIssues } from "./v4-population-gate.js"
 import { behaviorIdOf } from "./v4-behavior-id.js"
 import { turnSolverOfRunConfig } from "./v4-launch-plan.js"
 import { loadV3EvolutionEvidence, type LoadV3EvolutionEvidenceResult } from "./v3-evolution-loader.js"
+import { summarizeV3RunDirsMechanismTelemetry } from "./v3-mechanism-telemetry.js"
 import {
   runV3Games,
   type V3GamesResult,
@@ -95,6 +96,8 @@ export interface V3PopulationGamesOptions {
   loadEvidence?: typeof loadV3EvolutionEvidence
   /** trace 签名模式覆写（缺省取 `config.traceSignatures`，均未设时为 `"full"`） */
   traceSignatures?: "full" | "lean"
+  /** Opt-in：评测后从本侧 state log 提取领域无关路线签名与机制摘要（缺省 false） */
+  includeMechanismTelemetry?: boolean
 }
 
 export interface V3PopulationGamePorts {
@@ -381,6 +384,9 @@ export function createV3PopulationGamePorts(input: {
         generation: input.generation,
         games: mergedGames,
       })
+      const telemetry = options.includeMechanismTelemetry === true
+        ? await summarizeV3RunDirsMechanismTelemetry(mergedDirs, options.data)
+        : null
       return {
         behaviorId: input.artifact.behaviorId,
         stage: input.stage,
@@ -388,6 +394,7 @@ export function createV3PopulationGamePorts(input: {
         games,
         trainingDirs: stageDirs,
         metrics,
+        ...(telemetry !== null ? { routeSignature: telemetry.routeSignature, mechanismSummary: telemetry.mechanismSummary } : {}),
       }
     },
 

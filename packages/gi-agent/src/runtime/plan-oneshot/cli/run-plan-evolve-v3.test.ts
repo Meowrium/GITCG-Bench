@@ -29,7 +29,16 @@ describe("V3 production entry", () => {
     const flags = ["--config", "fixture.json", "--workspace-root", "."]
     expect(parseV3EvolutionArgs(flags)).not.toHaveProperty("telemetryTool")
     expect(parseV3EvolutionArgs(flags)).not.toHaveProperty("telemetryPush")
-    expect(parseV3EvolutionArgs([...flags, "--v3-telemetry-tool", "--v3-telemetry-push"])).toMatchObject({ telemetryTool: true, telemetryPush: true })
+    expect(parseV3EvolutionArgs(flags)).not.toHaveProperty("strictPlanValidation")
+    expect(parseV3EvolutionArgs(flags)).not.toHaveProperty("stratifiedDiversity")
+    expect(parseV3EvolutionArgs(flags)).not.toHaveProperty("includeMechanismTelemetry")
+    expect(parseV3EvolutionArgs([...flags, "--v3-telemetry-tool", "--v3-telemetry-push", "--strict-plan-validation", "--stratified-diversity", "--include-mechanism-telemetry"])).toMatchObject({
+      telemetryTool: true,
+      telemetryPush: true,
+      strictPlanValidation: true,
+      stratifiedDiversity: true,
+      includeMechanismTelemetry: true,
+    })
   })
   it("does not turn an empty price template or broader model set into authorization", () => {
     const policy = { allowedModels: ["flash"], allowedEndpointHosts: ["api.example.com"], maxCny: 10, pricing: { flash: { inputCnyPerMillionTokens: 2, outputCnyPerMillionTokens: 8 } } }

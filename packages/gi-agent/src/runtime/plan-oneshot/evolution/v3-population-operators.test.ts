@@ -1078,6 +1078,8 @@ describe("提示词字节（Mental 不被改动；Tool 只做追加）", () => {
     }).catch(() => null)
     expect(capturedOn[0]).toBe(`${basePrompts.metaInsight}\n\n${V3_OPERATOR_ME1_TIMING_GUARDRAIL}`)
     expect(capturedOn[1]).toBe(`${basePrompts.insightMapping}\n\n${V3_OPERATOR_ME2_GUARDRAIL}`)
+    expect(V3_OPERATOR_ME2_GUARDRAIL).toContain("Intent priority hierarchy")
+    expect(V3_OPERATOR_ME2_GUARDRAIL).toContain("entry_priority")
   })
 
   it("me2GuardrailIssues 拦截初选 dice.*/opponent.active.* 与无进展门 post-burst energy==0", () => {

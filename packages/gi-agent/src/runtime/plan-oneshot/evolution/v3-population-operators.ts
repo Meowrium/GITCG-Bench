@@ -383,6 +383,7 @@ export const V3_OPERATOR_ME2_GUARDRAIL = [
   "3. **Minimal-diff invariant preservation**: outside rules explicitly targeted by `MetaInsight` directions, preserve `h*`'s default opener, `opening.mulligan`, `opening.reroll`, combo/switch dice thresholds, survival/defense preemption order, and core support intents (`talent_line`, `food_line`, defense) unchanged.",
   "4. **No unconditional `declareEnd` inside `intents[].rules`**: `intent.rules` falls through to `global.rules` automatically when no local rule matches. Never put `when: [] -> then: { action_case: \"declareEnd\" }` inside an intent; keep terminal `declareEnd` only in `global.rules`.",
   "5. **Preserve `global.rules` backbone and `forbid_def_ids`**: preserve `h*`'s `global.rules` backbone and every `elementalTuning` rule's `discard.forbid_def_ids` core-card protection list unless an insight direction explicitly modifies them.",
+  "6. **Intent priority hierarchy**: any newly added transition, cleanup, or pivot intent (such as `post_burst_pivot`, `tuning_gate`, or late-round cleanup) must NOT assign an `entry_priority` higher than `h*`'s core setup/engine intents (e.g., `food_line`, `talent_line`, `beidou_charge`, `beidou_burst`, `chongyun_field`), so secondary intents never preempt active combo windows.",
 ].join("\n")
 
 interface GuardrailAtom {

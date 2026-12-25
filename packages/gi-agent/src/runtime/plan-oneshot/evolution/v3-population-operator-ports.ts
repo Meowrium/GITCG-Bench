@@ -145,6 +145,7 @@ export interface CreateV3PopOperatorPortsOptions {
   readonly strictV3Control?: boolean
   readonly me2Guardrails?: boolean
   readonly strictPlanValidation?: boolean
+  readonly me2NarrowGlobalGuard?: boolean
   readonly config: V3ConfigV1
   /** 配置里相对路径的根（`seedPoolsPath` / `metrics.setPath`） */
   readonly workspaceRoot: string
@@ -554,6 +555,7 @@ export function createV3PopulationOperatorPorts(
     ...(options.repairs !== undefined ? { repairs: options.repairs } : {}),
     ...(options.me2Guardrails === true ? { me2Guardrails: true } : {}),
     ...(options.strictPlanValidation === true ? { strictPlanValidation: true } : {}),
+    ...(options.me2NarrowGlobalGuard === true ? { me2NarrowGlobalGuard: true } : {}),
   })
 
   /** 父/最优产物 → 已装载 General（父级 portfolio loader） */

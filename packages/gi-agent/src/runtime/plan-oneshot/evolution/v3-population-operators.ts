@@ -720,7 +720,144 @@ export interface V3OperatorSandboxContext {
 
 // ── 纯判据：实质内容 / 结构单元 ────────────────────────────────────────────
 
-/** 剥掉谱系元数据与 `reason`（任意深度），得到"实质内容"规范串 */
+export const V3_ME2_NARROW_GLOBAL_RATIO = 0.30
+export const V3_ME2_NARROW_MIN_HSTAR_NON_TRIVIAL = 8
+export const V3_ME2_NARROW_MIN_NO_HSTAR_NON_TRIVIAL = 4
+export const V3_ME2_NARROW_REQUIRED_CORE_CLASSES = ["playCard", "useSkill"] as const
+
+/**
+ * Narrow opt-in prompt reminder preventing ME2 global.rules fallback collapse
+ * without restricting opening timing, intent decomposition, priorities, or tuning forbid lists.
+ */
+export const V3_OPERATOR_ME2_NARROW_GLOBAL_GUARD_HINT = [
+  "## Global fallback backbone floor (narrow guard, opt-in)",
+  "",
+  "You are free to change opening choices, timing gates, intent decomposition, tuning lists, and priorities.",
+  "Only keep a non-trivial `global.rules` fallback layer so the plan does not stall when no intent matches:",
+  "- Excluding `declareEnd` and kill-only `useSkill` (`kills: true` without `skill_def_id`/`skill_type`), keep at least `ceil(0.30 * h*_non_trivial)` rules when `h*` has >= 8 non-trivial global rules (or at least 4 when `h*` is null).",
+  "- Keep both `playCard` and `useSkill` coverage in non-trivial `global.rules` whenever `h*` has them.",
+].join("\n")
+
+export function isKillOnlyUseSkillRule(rule: Record<string, unknown>): boolean {
+  const thenObj = rule.then
+  if (!thenObj || typeof thenObj !== "object" || Array.isArray(thenObj)) return false
+  const tr = thenObj as Record<string, unknown>
+  return tr.action_case === "useSkill"
+    && tr.kills === true
+    && tr.skill_def_id === undefined
+    && tr.skill_type === undefined
+}
+
+export function nonTrivialGlobalRulesOf(plan: unknown): Record<string, unknown>[] {
+  if (!plan || typeof plan !== "object" || Array.isArray(plan)) return []
+  const rules = (plan as Record<string, unknown>).rules
+  if (!Array.isArray(rules)) return []
+  return rules.filter((item): item is Record<string, unknown> => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return false
+    const thenObj = item.then
+    if (!thenObj || typeof thenObj !== "object" || Array.isArray(thenObj)) return false
+    const ac = (thenObj as Record<string, unknown>).action_case
+    if (typeof ac !== "string" || ac.length === 0 || ac === "declareEnd") return false
+    if (isKillOnlyUseSkillRule(item)) return false
+    return true
+  })
+}
+
+export function nonTrivialGlobalActionClassesOf(plan: unknown): string[] {
+  const classes = new Set<string>()
+  for (const rule of nonTrivialGlobalRulesOf(plan)) {
+    const ac = (rule.then as Record<string, unknown>).action_case
+    if (typeof ac === "string") classes.add(ac)
+  }
+  return [...classes].sort()
+}
+
+/**
+ * Pure static check for the narrow ME2 global.rules fallback backbone floor.
+ * Intentionally does NOT inspect opening.chooseActive, post-burst entry_when,
+ * intents[].rules, intent entry_priority, or elementalTuning discard.forbid_def_ids.
+ */
+export function me2NarrowGlobalBackboneIssues(
+  plan: unknown,
+  options?: { readonly hStar?: unknown; readonly ratio?: number },
+): string[] {
+  if (!plan || typeof plan !== "object" || Array.isArray(plan)) return []
+  const ratio = options?.ratio ?? V3_ME2_NARROW_GLOBAL_RATIO
+  const nonTrivial = nonTrivialGlobalRulesOf(plan)
+  const classes = new Set(nonTrivialGlobalActionClassesOf(plan))
+  const issues: string[] = []
+
+  const hStar = options?.hStar
+  if (hStar && typeof hStar === "object" && !Array.isArray(hStar)) {
+    const hNonTrivial = nonTrivialGlobalRulesOf(hStar)
+    const hClasses = new Set(nonTrivialGlobalActionClassesOf(hStar))
+    if (hNonTrivial.length >= V3_ME2_NARROW_MIN_HSTAR_NON_TRIVIAL) {
+      const minRules = Math.ceil(hNonTrivial.length * ratio)
+      if (nonTrivial.length < minRules) {
+        issues.push(
+          `rules: global.rules non-trivial fallback backbone collapsed (${nonTrivial.length} < ${minRules}, h* has ${hNonTrivial.length}; floor=${Math.round(ratio * 100)}%, excluding declareEnd and kill-only useSkill)`,
+        )
+      }
+    }
+    const missingCore = V3_ME2_NARROW_REQUIRED_CORE_CLASSES.filter(
+      (cls) => hClasses.has(cls) && !classes.has(cls),
+    )
+    if (missingCore.length > 0) {
+      issues.push(
+        `rules: global.rules missing core non-trivial action class(es) present in h*: ${missingCore.join(", ")} (excluding declareEnd and kill-only useSkill)`,
+      )
+    }
+  } else if (nonTrivial.length < V3_ME2_NARROW_MIN_NO_HSTAR_NON_TRIVIAL) {
+    issues.push(
+      `rules: global.rules non-trivial fallback backbone collapsed (${nonTrivial.length} < ${V3_ME2_NARROW_MIN_NO_HSTAR_NON_TRIVIAL}, excluding declareEnd and kill-only useSkill)`,
+    )
+  }
+
+  return issues
+}
+
+/**
+ * Pure static check preventing crossover children from collapsing global.rules
+ * below a narrow floor when both parents have substantive global backbones.
+ */
+export function crossoverNarrowGlobalBackboneIssues(
+  plan: unknown,
+  options: { readonly parentA: unknown; readonly parentB: unknown; readonly ratio?: number },
+): string[] {
+  if (!plan || typeof plan !== "object" || Array.isArray(plan)) return []
+  const aNonTrivial = nonTrivialGlobalRulesOf(options.parentA)
+  const bNonTrivial = nonTrivialGlobalRulesOf(options.parentB)
+  if (
+    aNonTrivial.length < V3_ME2_NARROW_MIN_HSTAR_NON_TRIVIAL
+    || bNonTrivial.length < V3_ME2_NARROW_MIN_HSTAR_NON_TRIVIAL
+  ) {
+    return []
+  }
+  const ratio = options.ratio ?? V3_ME2_NARROW_GLOBAL_RATIO
+  const minParent = Math.min(aNonTrivial.length, bNonTrivial.length)
+  const minRules = Math.ceil(minParent * ratio)
+  const childNonTrivial = nonTrivialGlobalRulesOf(plan)
+  const childClasses = new Set(nonTrivialGlobalActionClassesOf(plan))
+  const aClasses = new Set(nonTrivialGlobalActionClassesOf(options.parentA))
+  const bClasses = new Set(nonTrivialGlobalActionClassesOf(options.parentB))
+  const issues: string[] = []
+  if (childNonTrivial.length < minRules) {
+    issues.push(
+      `rules: crossover global.rules non-trivial fallback backbone collapsed (${childNonTrivial.length} < ${minRules}, parents=${aNonTrivial.length}/${bNonTrivial.length}; floor=${Math.round(ratio * 100)}%, excluding declareEnd and kill-only useSkill)`,
+    )
+  }
+  const missingCore = V3_ME2_NARROW_REQUIRED_CORE_CLASSES.filter(
+    (cls) => aClasses.has(cls) && bClasses.has(cls) && !childClasses.has(cls),
+  )
+  if (missingCore.length > 0) {
+    issues.push(
+      `rules: crossover global.rules missing core non-trivial action class(es) present in both parents: ${missingCore.join(", ")} (excluding declareEnd and kill-only useSkill)`,
+    )
+  }
+  return issues
+}
+
+/** 剥掉谱系元数据与 `reason`（任意深度），并将省略 `when` 与显式空 `when: []` 等价归一，得到"实质内容"规范串 */
 export function semanticPlanOf(plan: unknown): string {
   const strip = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(strip)
@@ -728,6 +865,7 @@ export function semanticPlanOf(plan: unknown): string {
     const out: Record<string, unknown> = {}
     for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
       if (SEMANTIC_STRIPPED_KEYS.has(key)) continue
+      if (key === "when" && Array.isArray(item) && item.length === 0) continue
       out[key] = strip(item)
     }
     return out
@@ -875,6 +1013,7 @@ export function verifyCrossoverPayload(input: {
   // 树本身：原生 V2 + 非空 intents + 无 script（与 V3 慢环同一判据，不自写一套）
   issues.push(...auditNativeV2Shape(plan).map((issue) => `plan: ${issue}`))
   issues.push(...intentMeshIssues(plan as GamePlanV2).map((issue) => `plan: ${issue}`))
+  issues.push(...crossoverNarrowGlobalBackboneIssues(plan, { parentA: input.parentA.plan, parentB: input.parentB.plan }).map((issue) => `plan: ${issue}`))
 
   const childUnits = planUnitIndex(plan, input.evolutionV4)
   const unitsA = planUnitIndex(input.parentA.plan, input.evolutionV4)
@@ -2060,6 +2199,10 @@ export interface CreateV3PopulationOperatorsOptions {
    * Opt-in 算子内完整生产校验（`operatorPlanValidationIssues`）。缺省 `false`：行为不变。
    */
   readonly strictPlanValidation?: boolean
+  /**
+   * Opt-in ME2 窄口径全局回退骨架下限护栏（`me2NarrowGlobalBackboneIssues`）。缺省 `false`：提示词与校验逐字节不变。
+   */
+  readonly me2NarrowGlobalGuard?: boolean
 }
 
 /** 卡面取值：字符串、惰性函数、或未配置（null） */
@@ -2158,13 +2301,20 @@ export function createV3PopulationOperators(options: CreateV3PopulationOperators
         insightMapping: `${promptsWithReflex.insightMapping}\n\n${V3_OPERATOR_ME2_GUARDRAIL}`,
       }
     : promptsWithReflex
-  const prompts: V3OperatorPrompts = options.strictPlanValidation === true
+  const promptsWithStrict: V3OperatorPrompts = options.strictPlanValidation === true
     ? {
         crossover: `${promptsWithGuardrails.crossover}\n\n${V3_OPERATOR_STRICT_SCHEMA_HINT}`,
         metaInsight: promptsWithGuardrails.metaInsight,
         insightMapping: `${promptsWithGuardrails.insightMapping}\n\n${V3_OPERATOR_STRICT_SCHEMA_HINT}`,
       }
     : promptsWithGuardrails
+  const prompts: V3OperatorPrompts = options.me2NarrowGlobalGuard === true
+    ? {
+        crossover: promptsWithStrict.crossover,
+        metaInsight: promptsWithStrict.metaInsight,
+        insightMapping: `${promptsWithStrict.insightMapping}\n\n${V3_OPERATOR_ME2_NARROW_GLOBAL_GUARD_HINT}`,
+      }
+    : promptsWithStrict
   const expressionIssues = (raw: unknown): string[] => {
     if (!evolutionV4 && !options.strictV3Control) return []
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return ["plan: expected an object"]
@@ -2288,6 +2438,14 @@ export function createV3PopulationOperators(options: CreateV3PopulationOperators
           if (options.strictPlanValidation === true && Array.isArray(payload.variants)) {
             for (const [i, variant] of payload.variants.entries()) {
               issues.push(...operatorPlanValidationIssues(variant?.plan, config).map(issue => `variants[${i}].plan: ${issue}`))
+            }
+          }
+          if (options.me2NarrowGlobalGuard === true && Array.isArray(payload.variants)) {
+            for (const [i, variant] of payload.variants.entries()) {
+              issues.push(
+                ...me2NarrowGlobalBackboneIssues(variant?.plan, { hStar: input.hStar?.plan })
+                  .map((issue) => `variants[${i}].plan: ${issue}`),
+              )
             }
           }
           if (!Array.isArray(payload.variants) || payload.variants.length !== count) {

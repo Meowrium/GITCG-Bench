@@ -191,4 +191,11 @@ describe("V3 production entry", () => {
       expect(overriddenFull.preflight?.traceSignatures).toBe("full")
     } finally { await rm(tmp, { recursive: true, force: true }) }
   })
+
+  it("supports opt-in --me2-narrow-global-guard without injecting key when omitted", () => {
+    const base = ["--config", "fixture.json", "--workspace-root", "."]
+    const omitted = parseV3EvolutionArgs(base)
+    expect("me2NarrowGlobalGuard" in omitted).toBe(false)
+    expect(parseV3EvolutionArgs([...base, "--me2-narrow-global-guard"]).me2NarrowGlobalGuard).toBe(true)
+  })
 })

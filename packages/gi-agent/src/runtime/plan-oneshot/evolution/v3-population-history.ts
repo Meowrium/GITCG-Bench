@@ -361,7 +361,7 @@ export function lineagePathTokenOf(text: string): string | undefined {
   if (unc !== null) return unc[0]
   const absolute = /(?:^|[\s("'`=])\/[^\s]+/.exec(text)
   if (absolute !== null) return absolute[0]
-  const relative = /(?:^|[\s("'`=])(?:\.{1,2}[\\/]|[^\s/\\]*[A-Za-z][^\s/\\]*[\\/][^\s]+)/.exec(text)
+  const relative = /(?:^|[\s("'`=])(?:\.{1,2}[\\/][^\s]*|[^\s/\\]*[A-Za-z][^\s/\\]*\\[^\s]+|[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+){2,}|[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\.(?:json|jsonl|ts|js|mjs|cjs|md|txt|log|csv|py|yaml|yml)\b|(?:output|packages|src|scripts|runs|candidates|plans|tmp|budget)\/[^\s]+)/.exec(text)
   return relative?.[0]
 }
 

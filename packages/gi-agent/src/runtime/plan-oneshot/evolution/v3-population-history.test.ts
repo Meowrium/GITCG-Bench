@@ -188,21 +188,26 @@ describe("② TH：200–300 计量词、拒思维链、不得含 V/H 痕迹", (
 })
 
 describe("lineage 的路径与证据比例", () => {
-  it("reader 0/458 这类比例不是目录，lineage 正常入账", () => {
-    const event = {
-      kind: "lineage" as const,
-      candidateId: "745d1088e98aed4042555accbcf8f3f771d8cc235389b715255d46751a03f6b8",
-      generation: 1,
-      origin: "mutate" as const,
-      parentBehaviorIds: ["a".repeat(64)],
-      mutationSummary: "One writer hit, reader 0/458. This rule is reachable now.",
+  it("reader 0/458 这类比例以及 alive/not-already-active 等斜杠短语不是目录，lineage 正常入账", () => {
+    for (const summary of [
+      "One writer hit, reader 0/458. This rule is reachable now.",
+      "Keep alive/not-already-active guard and quick/confirm ordering. Separate withT/noT opening branches.",
+    ]) {
+      const event = {
+        kind: "lineage" as const,
+        candidateId: "745d1088e98aed4042555accbcf8f3f771d8cc235389b715255d46751a03f6b8",
+        generation: 1,
+        origin: "mutate" as const,
+        parentBehaviorIds: ["a".repeat(64)],
+        mutationSummary: summary,
+      }
+      expect(validateV3HistoryEvent(event)).toEqual([])
+      expect(() => appendV3History(emptyV3History(), event)).not.toThrow()
     }
-    expect(validateV3HistoryEvent(event)).toEqual([])
-    expect(() => appendV3History(emptyV3History(), event)).not.toThrow()
   })
 
   it("绝对路径、Windows 路径和相对目录仍拒绝", () => {
-    for (const path of ["D:\\work\\plan.json", "/tmp/plan.json", "../out/plan.json", "output/run/plan.json"]) {
+    for (const path of ["D:\\work\\plan.json", "/tmp/plan.json", "../out/plan.json", "output/run/plan.json", "plans/general.json"]) {
       expect(validateV3HistoryEvent({
         kind: "lineage", candidateId: "c", generation: 1, origin: "mutate", parentBehaviorIds: [],
         mutationSummary: `See ${path}. The next revision is valid.`,

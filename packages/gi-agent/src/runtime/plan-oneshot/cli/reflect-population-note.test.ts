@@ -105,10 +105,14 @@ describe("countSentencesOf：与演员侧 countSentences 逐字同口径", () =>
       MUTATION_FIVE_SENTENCES,
       "你好！世界？好的……真的！？",
       "Ends with three dots... and more!!!",
+      "Check dice.total and opp.threat.lethalP >= 0.5 in v4.0.0. Keep maxDamageWithinActions.2 intact.",
+      "调整 dice.total 阈值至 0.5 以上。保留 opp.threat.lethalP 守卫与 v4.0.0 规则。",
     ]
     for (const text of corpus) {
       expect({ text, n: countSentencesOf(text) }).toEqual({ text, n: countSentences(text) })
     }
+    expect(countSentencesOf("Check dice.total and opp.threat.lethalP >= 0.5 in v4.0.0. Keep maxDamageWithinActions.2 intact.")).toBe(2)
+    expect(countSentences("调整 dice.total 阈值至 0.5 以上。保留 opp.threat.lethalP 守卫与 v4.0.0 规则。")).toBe(2)
   })
 })
 

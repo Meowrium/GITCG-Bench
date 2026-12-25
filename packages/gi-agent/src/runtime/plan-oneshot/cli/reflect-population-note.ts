@@ -73,8 +73,8 @@ export const V3_MUTATION_DEFAULT_TURNS = 4
 /** `mutationSummary` 的最少字符数（与演员侧 `v3MutationSummaryIssues` 同口径） */
 const MUTATION_SUMMARY_MIN_CHARS = 20
 
-/** 句末标点（中英文都算；与演员侧 `countSentences` 同一正则） */
-const SENTENCE_TERMINATORS = /[.!?。！？]+/g
+/** 句末标点（中英文都算，排除标识符/小数/版本号内的点号；与演员侧 `countSentences` 同一正则） */
+const SENTENCE_TERMINATORS = /(?:\.(?![A-Za-z0-9_])|[!?。！？])+/g
 
 /**
  * 句数口径 —— **与 `evolution/v3-population-actors.ts#countSentences` 逐字一致**。

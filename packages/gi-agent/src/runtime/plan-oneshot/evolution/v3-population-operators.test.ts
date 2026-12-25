@@ -37,10 +37,12 @@ import type { V3ConfigV1 } from "./v3-config.js"
 import "@gi-tcg/core/builder"
 import {
   createV3PopulationOperators,
+  crossoverNarrowGlobalBackboneIssues,
   DEFAULT_V3_POP_FALLBACK,
   DEFAULT_V3_POP_PREDICTIONS,
   defaultV3OperatorPrompts,
   me2GuardrailIssues,
+  me2NarrowGlobalBackboneIssues,
   metaInsightIssues,
   normalizeV3PopArtifactPlan,
   operatorPlanValidationIssues,
@@ -50,11 +52,13 @@ import {
   thinkingHistoryWordCount,
   thinkingHistoryIssue,
   generalLayerIssues,
+  verifyCrossoverPayload,
   V3_META_INSIGHT_SCHEMA,
   V3_CROSSOVER_RESULT_SCHEMA,
   V3_INSIGHT_MAPPING_SCHEMA,
   V3_OPERATOR_ME1_TIMING_GUARDRAIL,
   V3_OPERATOR_ME2_GUARDRAIL,
+  V3_OPERATOR_ME2_NARROW_GLOBAL_GUARD_HINT,
   V3_OPERATOR_STRICT_SCHEMA_HINT,
   V3OperatorError,
   type V3MetaInsight,
@@ -1608,5 +1612,157 @@ describe("提示词字节（Mental 不被改动；Tool 只做追加）", () => {
     })).rejects.toThrow()
     expect(crossOn[0]).toBe(`${PROMPTS.crossover}\n\n${V3_OPERATOR_STRICT_SCHEMA_HINT}`)
     expect(mapOn[0]).toBe(`${PROMPTS.insightMapping}\n\n${V3_OPERATOR_STRICT_SCHEMA_HINT}`)
+  })
+
+  it("me2NarrowGlobalGuard 默认关闭时提示词逐字节不变；开启时仅向 insightMapping 追加并拦截全局骨架塌缩", async () => {
+    const cfg = makeConfig({ gameVersion: "v4.0.0" })
+    const makeRule = (priority: number, action_case: "playCard" | "useSkill" | "declareEnd", extra?: Record<string, unknown>) => ({
+      priority,
+      when: [],
+      then: { action_case, ...extra },
+      reason: `r${priority}`,
+    })
+    const richRules = [
+      ...Array.from({ length: 5 }, (_, i) => makeRule(10 + i, "playCard", { card_def_id: 332001 })),
+      ...Array.from({ length: 5 }, (_, i) => makeRule(20 + i, "useSkill", { skill_def_id: 11042 })),
+      makeRule(95, "declareEnd"),
+    ]
+    const hStar = {
+      ...makeGeneral({ intentId: "setup" }),
+      context: { gameVersion: "v4.0.0", deckCode: OWN_DECK, opponent: { kind: "unknown_deck" } },
+      rules: richRules,
+    }
+    hStar.planId = computePlanId(hStar as unknown as PlanIdInput)
+    const collapsed = {
+      ...hStar,
+      rules: [
+        makeRule(10, "useSkill", { kills: true }),
+        makeRule(95, "declareEnd"),
+      ],
+    }
+    collapsed.planId = computePlanId(collapsed as unknown as PlanIdInput)
+    // Healthy refactored variant: 4 non-trivial rules (>= ceil(10 * 0.30) = 3), keeps playCard & useSkill, omits declareEnd & switchActive.
+    const healthyRefactored = {
+      ...hStar,
+      rules: [
+        makeRule(10, "playCard", { card_def_id: 332001 }),
+        makeRule(11, "playCard", { card_def_id: 332002 }),
+        makeRule(20, "useSkill", { skill_def_id: 11042 }),
+        makeRule(21, "useSkill", { skill_def_id: 14052 }),
+      ],
+    }
+    healthyRefactored.planId = computePlanId(healthyRefactored as unknown as PlanIdInput)
+    expect(me2NarrowGlobalBackboneIssues(collapsed, { hStar }).length).toBeGreaterThanOrEqual(1)
+    expect(me2NarrowGlobalBackboneIssues(healthyRefactored, { hStar })).toEqual([])
+
+    const insight = {
+      schema: V3_META_INSIGHT_SCHEMA,
+      blindSpots: ["fallthrough"],
+      directions: [{ id: "D1", name: "refactor", rationale: "r", changes: ["simplify"] }],
+      publicSummary: "public summary",
+    } as unknown as V3MetaInsight
+    const crossSeen: string[] = []
+    const mapSeen: string[] = []
+    let calls = 0
+    const opsOn = createV3PopulationOperators({
+      config: cfg,
+      prompts: PROMPTS,
+      ownCardFaces: "卡面",
+      me2NarrowGlobalGuard: true,
+      llm: async (req) => {
+        if (req.system.startsWith(PROMPTS.crossover)) crossSeen.push(req.system)
+        else mapSeen.push(req.system)
+        calls += 1
+        return {
+          content: JSON.stringify({
+            schema: V3_INSIGHT_MAPPING_SCHEMA,
+            variants: [{
+              fromInsight: ["D1"],
+              variantNote: "test narrow floor",
+              plan: calls === 1 ? collapsed : healthyRefactored,
+              thoughtSummary: Array.from({ length: 220 }, (_, i) => `word${i}`).join(" "),
+            }],
+          }),
+        }
+      },
+    })
+    const res = await opsOn.insightMappingRaw({
+      count: 1,
+      insight,
+      ownCardFaces: "卡面",
+      hStar: { planId: hStar.planId, plan: hStar as unknown as GamePlanV1 },
+    })
+    expect(calls).toBe(2)
+    expect(mapSeen[0]).toBe(`${PROMPTS.insightMapping}\n\n${V3_OPERATOR_ME2_NARROW_GLOBAL_GUARD_HINT}`)
+    expect(res.variants).toHaveLength(1)
+
+    const crossOff: string[] = []
+    const opsCross = createV3PopulationOperators({
+      config: cfg,
+      prompts: PROMPTS,
+      ownCardFaces: "卡面",
+      repairs: 0,
+      me2NarrowGlobalGuard: true,
+      llm: async (req) => {
+        crossOff.push(req.system)
+        return { content: "not-json" }
+      },
+    })
+    await expect(opsCross.crossoverRaw({
+      parentA: { planId: hStar.planId, plan: hStar as unknown as GamePlanV1 },
+      parentB: { planId: hStar.planId, plan: hStar as unknown as GamePlanV1 },
+    })).rejects.toThrow()
+    expect(crossOff[0]).toBe(PROMPTS.crossover)
+    expect(crossOff[0]).not.toContain(V3_OPERATOR_ME2_NARROW_GLOBAL_GUARD_HINT)
+  })
+
+  it("semanticPlanOf 将省略 when 与显式空 when: [] 视为等价，且非空 when 保持区分", () => {
+    const omitted = { priority: 95, then: { action_case: "declareEnd" }, reason: "a" }
+    const explicitEmpty = { priority: 95, when: [], then: { action_case: "declareEnd" }, reason: "b" }
+    const nonEmpty = { priority: 95, when: [{ field: "dice.total", op: "==", value: 0 }], then: { action_case: "declareEnd" }, reason: "a" }
+    expect(semanticPlanOf(omitted)).toBe(semanticPlanOf(explicitEmpty))
+    expect(semanticPlanOf(omitted)).not.toBe(semanticPlanOf(nonEmpty))
+  })
+
+  it("crossoverNarrowGlobalBackboneIssues 拦截双亲非平凡骨架健全时的塌缩子代", () => {
+    const makeRule = (priority: number, action_case: "playCard" | "useSkill" | "declareEnd", extra?: Record<string, unknown>) => ({
+      priority,
+      when: [],
+      then: { action_case, ...extra },
+      reason: `r${priority}`,
+    })
+    const parentRules = [
+      ...Array.from({ length: 5 }, (_, i) => makeRule(10 + i, "playCard", { card_def_id: 332001 })),
+      ...Array.from({ length: 5 }, (_, i) => makeRule(20 + i, "useSkill", { skill_def_id: 11042 })),
+      makeRule(95, "declareEnd"),
+    ]
+    const parentA = { ...makeGeneral({ intentId: "a" }), rules: parentRules }
+    const parentB = { ...makeGeneral({ intentId: "b" }), rules: parentRules }
+    const collapsedChild = {
+      ...makeGeneral({ intentId: "a" }),
+      rules: [makeRule(10, "useSkill", { kills: true }), makeRule(95, "declareEnd")],
+    }
+    const healthyChild = {
+      ...makeGeneral({ intentId: "a" }),
+      rules: [
+        makeRule(10, "playCard", { card_def_id: 332001 }),
+        makeRule(11, "playCard", { card_def_id: 332002 }),
+        makeRule(20, "useSkill", { skill_def_id: 11042 }),
+        makeRule(95, "declareEnd"),
+      ],
+    }
+    expect(crossoverNarrowGlobalBackboneIssues(collapsedChild, { parentA, parentB }).length).toBeGreaterThanOrEqual(1)
+    expect(crossoverNarrowGlobalBackboneIssues(healthyChild, { parentA, parentB })).toEqual([])
+    const verifyIssues = verifyCrossoverPayload({
+      child: {
+        schema: V3_CROSSOVER_RESULT_SCHEMA,
+        plan: collapsedChild,
+        provenance: { units: [], improvements: [] },
+        thoughtSummary: Array.from({ length: 220 }, (_, i) => `w${i}`).join(" "),
+      },
+      parentA: { planId: "pa", plan: parentA as unknown as GamePlanV1 },
+      parentB: { planId: "pb", plan: parentB as unknown as GamePlanV1 },
+    })
+    expect(verifyIssues.some((s) => s.includes("crossover global.rules"))).toBe(true)
   })
 })

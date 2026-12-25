@@ -212,11 +212,11 @@ export const V3_POPULATION_AUTHOR_NOTE = "population.author.json" as const
 export const V3_POPULATION_MUTATION_NOTE = "population.mutation.json" as const
 export const V3_POPULATION_SINGLES_NOTE = "population.singles.json" as const
 
-/** 2–4 句：句末标点计数（中英文都算），并拒绝空串/单句 */
+/** 2–4 句：句末标点计数（中英文都算，排除标识符/小数/版本号内的点号），并拒绝空串/单句 */
 export function countSentences(text: string): number {
   const trimmed = text.trim()
   if (trimmed.length === 0) return 0
-  const terminators = trimmed.match(/[.!?。！？]+/g)
+  const terminators = trimmed.match(/(?:\.(?![A-Za-z0-9_])|[!?。！？])+/g)
   const count = terminators === null ? 0 : terminators.length
   // 没有任何句末标点 ⇒ 视为 1 句（"半句话"不是摘要）
   return Math.max(1, count)

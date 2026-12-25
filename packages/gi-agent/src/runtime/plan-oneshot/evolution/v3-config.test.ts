@@ -254,7 +254,7 @@ describe("v3-config 正例：完整清单通过并解出轮次计划", () => {
     expect(cost!.kind).toBe("population")
     expect(cost!.precision).toBe("exact")
     expect(cost!.bound).toBe("conservative-upper")
-    expect(cost!.total).toBe(632)
+    expect(cost!.total).toBe(800)
     expect(cost!.population).toMatchObject({
       quickGames: 16,
       confirmGames: 32,
@@ -264,11 +264,11 @@ describe("v3-config 正例：完整清单通过并解出轮次计划", () => {
       meChildrenPerGeneration: 2,
       neGenerations: 2,
       meGenerations: 0,
-      coldStartGames: 4 * 16 + 3 * (32 - 16) + 3 * 2 * 4, // 136
-      evolutionGames: 2 * (4 * 16 + 3 * 16 + 4 * (32 - 16) + 4 * 2 * 4), // 416
+      coldStartGames: 4 * (32 + 2 * 4), // 160（最坏情况崩溃过滤器 0 淘汰）
+      evolutionGames: 2 * (4 + 3) * (32 + 2 * 4), // 560
       singlesValidationGames: 32, // rounds=2 / period=2 ⇒ 仅 g2 一次完整 C 配对验证
       ratingGames: (2 + 1) * 4 * (2 + 2), // 48
-      total: 632,
+      total: 800,
     })
     // Me 的 evaluations 只描述 V 评级流：每代全 roster 一次
     expect(cost!.evaluations).toBe(3)
@@ -676,13 +676,29 @@ describe("v3-config CRN 与预算门", () => {
     expect(schedule.neGenerations).toBe(2)
     expect(schedule.meGenerations).toBe(1)
     expect(schedule.meChildrenPerGeneration).toBe(V3_ME_MAX_CHILDREN)
-    // 每代上界 = (K+1)×Q + 子代×Q + (K+1)×(C−Q) + (K+1)×公参
-    const perGeneration = (children: number): number => 4 * 16 + children * 16 + 4 * (32 - 16) + 4 * 2 * 4
+    // g0：最坏情况崩溃过滤器 0 淘汰 ⇒ 全部 N0 补 C−Q 与公参
+    expect(schedule.coldStartGames).toBe(4 * (32 + 2 * 4))
+    // 每代上界 = (K+1 + 子代) × (Q + (C−Q) + 公参)
+    const perGeneration = (children: number): number => (4 + children) * (32 + 2 * 4)
     expect(schedule.evolutionGames).toBe(2 * perGeneration(3) + perGeneration(2))
     // 多跑一代的增量 = 该代演化上界 + 一次全 roster 评级
     expect(withMe.total - twoNe.total).toBe(perGeneration(2) + 4 * (2 + 2))
     expect(schedule.singlesValidationGames).toBe(32)
     expect(schedule.total).toBe(schedule.coldStartGames + schedule.evolutionGames + schedule.singlesValidationGames + schedule.ratingGames)
+    // 回归：2026-12-25 实跑配置（n0=4,k=3,npop=3,ne=1,me=1,rounds=2,Q=16,C=32,pub=2,per=32）
+    // 实跑 1856 局，旧公式仅估 1472 局；新公式上界为 1952 局。
+    const e2e = v3GameCostBreakdownOf(parsed({
+      rounds: 2,
+      evolutionOpponents: [{ id: "train-group", opponents: [opponent("train", "t", "t")] }],
+      crn: { gamesPerOpponentPerRound: 32, seedsFromEvidencePool: true },
+      caps: { games: 3600, calls: 200, tokens: 30_000_000 },
+      population: { n0: 4, npop: 3, k: 3, neRounds: 1, meRounds: 1, pcStart: 0.7, pcEnd: 0.5, quickGames: 16, confirmGames: 32 },
+    }))
+    expect(e2e.population!.coldStartGames).toBe(384)
+    expect(e2e.population!.evolutionGames).toBe(672 + 576)
+    expect(e2e.population!.ratingGames).toBe(288)
+    expect(e2e.population!.singlesValidationGames).toBe(32)
+    expect(e2e.total).toBe(1952)
     // 单线臂没有种群日程：显式抛错，不给伪口径
     expect(() => v3PopulationCostScheduleOf(parseRaw({ ...rawWithout("population"), arm: "v3-tool" })))
       .toThrow(/config\.population 缺失/)

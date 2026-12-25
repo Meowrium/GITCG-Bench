@@ -56,10 +56,10 @@
  *    每次都对**同一全 roster**（训练 + 公共参照）跑 `gamesPerOpponentPerRound` 场/对手
  *    ⇒ `(2 + 3 × rounds) × per × roster`；child 行为未变时可省，但**预检按全部执行**。
  *    Me（`v3-me-*`）按 `v3-population-cycle` 的真实阶段节律算**精确保守上界**（标
- *    `bound: "conservative-upper"`）：g0 是 `N0 × Q + min(N0,K) × (C−Q) + min(N0,K) × 公参`；
- *    之后每代按最坏情况 `(K+1) × Q`（K 个父代 + 老冠军必要时单列）、子代只跑 Q
- *    （NE 代 `Npop` 个，ME 代 ≤`2` 个）、入围 `≤K+1` 个补 `C−Q` 与公参；`V` 每代对
- *    全 roster 评一次（含 g0）。上界按**全部评估都发生**预检：任一代少跑只是省预算，
+ *    `bound: "conservative-upper"`）：崩溃过滤器最坏情况不淘汰任何候选，故 g0 是
+ *    `N0 × (C + 公参)`；之后每代按最坏情况 `M = K+1 + 子代`（K 个父代 + 老冠军必要时单列 +
+ *    NE 代 `Npop` 个 / ME 代 ≤`2` 个子代），`M` 棵全跑 `C + 公参`；`V` 每代对
+ *    全 roster 评一次（含 g0）。上界按**全部评估都发生**预检：任一代被过滤或少跑只是省预算，
  *    不会让上界失真。超支在开跑前报错，不得 run 中静默截断。
  *    容量腿覆盖**全部会被抽种的池**（`E_0`、`V_0..V_rounds`、`E_1..E_rounds`），`H` 不在内
  *    （只在最终分析用一次）。Me 的 `E_r` 还要满足 **round-robin 摊分**：C 场 = C/2 对，
@@ -1336,18 +1336,18 @@ export const V3_PER_ROUND_EVALUATIONS = 3
 /**
  * Me（`v3-me-*`）真实日程的**保守上界明细**（每一项都可复算，不留黑盒）。
  *
- * 上界口径（与 `v3-population-cycle` 的阶段节律逐项对齐，按最坏情况计）：
- * - **g0**：`N0` 个候选各跑 `Q`；入围 `min(N0,K)` 个各补 `C−Q`（C 是终计数）并对公共
- *   参照各跑 `per` 场/对手；
- * - **g≥1**：父代按 `≤K+1` 计（`K` 个入选父代 + 老冠军不在池里时单列一次），全部跑
- *   `Q`；子代按代际阶段只跑 `Q`（NE 代 `Npop` 个、ME 代 `≤V3_ME_MAX_CHILDREN` 个）；
- *   入围 `≤K+1` 个（含老冠军）各补 `C−Q` 与公参；
+ * 上界口径（与 `v3-population-cycle` 的阶段节律及 `screenV3QuickCrashFilter` 最坏情况对齐）：
+ * - **g0**：`N0` 个候选各跑 `Q`；最坏情况崩溃过滤器不淘汰任何候选，全部 `N0` 个补 `C−Q`
+ *   （C 是终计数）并对公共参照各跑 `per` 场/对手；
+ * - **g≥1**：父代按 `≤K+1` 计（`K` 个入选父代 + 老冠军不在池里时单列一次），子代按代际阶段
+ *   计（NE 代 `Npop` 个、ME 代 `≤V3_ME_MAX_CHILDREN` 个）；最坏情况 `K+1+子代` 全部通过
+ *   崩溃过滤器，各补 `C−Q` 与公参；
  * - **Singles 发布闸**：每个周期末/末代对刷新组合包跑一次完整 C 计划，与 champion 的
  *   当代 C 读数按同 seed / 同座配对；
  * - **V**：每代（含 g0）对**全 roster**（训练 + 公共参照）评一次 `per` 场/对手。
  *
- * 为什么这是"保守上界"而不是近似：所有 `≤` 都取上界（父代/入围取 `K+1`、ME 子代取 2），
- * 实际少跑只省预算；而每一步的场数又都是真实调度里确实存在的评估，不是凭空放大。
+ * 为什么这是"保守上界"而不是近似：所有 `≤` 都取上界（父代/老冠军取 `K+1`、ME 子代取 2、
+ * 崩溃过滤器取 0 淘汰），实际被过滤或少跑只省预算；每一步场数均为真实调度里确实存在的评估。
  */
 export interface V3PopulationCostSchedule {
   quickGames: number
@@ -1358,9 +1358,9 @@ export interface V3PopulationCostSchedule {
   meChildrenPerGeneration: number
   neGenerations: number
   meGenerations: number
-  /** g0：`N0 × Q + min(N0,K) × (C−Q) + min(N0,K) × 公参` */
+  /** g0：`N0 × Q + N0 × (C−Q) + N0 × 公参`（最坏情况崩溃过滤器 0 淘汰） */
   coldStartGames: number
-  /** g≥1：`Σ[(K+1) × Q + 子代 × Q + (K+1) × (C−Q) + (K+1) × 公参]` */
+  /** g≥1：`Σ[(K+1 + 子代) × (Q + (C−Q) + 公参)]`（最坏情况崩溃过滤器 0 淘汰） */
   evolutionGames: number
   /** Singles 发布闸：周期末/末代次数 × C（与当代 champion C 读数配对） */
   singlesValidationGames: number
@@ -1418,12 +1418,12 @@ export function v3PopulationCostScheduleOf(config: V3ConfigV1): V3PopulationCost
   const publicCount = config.publicOpponents.length
   const per = config.crn.gamesPerOpponentPerRound
   const k = population.k
-  const finalists = Math.min(population.n0, k)
-  // g0：N0 全员 Q；入围者（≤min(N0,K)）补 C−Q 与公参。
+  // g0：N0 全员 Q；最坏情况崩溃过滤器不淘汰任何候选，全部 N0 补 C−Q 与公参。
+  const finalists0 = population.n0
   const coldStartGames =
     population.n0 * quickGames
-    + finalists * (confirmGames - quickGames)
-    + finalists * publicCount * per
+    + finalists0 * (confirmGames - quickGames)
+    + finalists0 * publicCount * per
   let evolutionGames = 0
   let singlesValidationGames = 0
   let neGenerations = 0
@@ -1434,12 +1434,12 @@ export function v3PopulationCostScheduleOf(config: V3ConfigV1): V3PopulationCost
     const children = stage === "ne" ? population.npop : V3_ME_MAX_CHILDREN
     if (stage === "ne") neGenerations += 1
     else meGenerations += 1
-    // 父代 ≤K+1（K 个入选 + 老冠军单列）、子代只跑 Q、入围 ≤K+1 补 C−Q 与公参。
+    // 父代 ≤K+1（K 个入选 + 老冠军单列）+ 子代；最坏情况崩溃过滤器 0 淘汰，全部补 C−Q 与公参。
+    const maxFinalists = k + 1 + children
     evolutionGames +=
-      (k + 1) * quickGames
-      + children * quickGames
-      + (k + 1) * (confirmGames - quickGames)
-      + (k + 1) * publicCount * per
+      maxFinalists * quickGames
+      + maxFinalists * (confirmGames - quickGames)
+      + maxFinalists * publicCount * per
     if (generation === config.rounds || generation % period === 0) singlesValidationGames += confirmGames
   }
   const ratingGames = (config.rounds + 1) * per * (trainingCount + publicCount)

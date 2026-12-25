@@ -34,13 +34,16 @@ import { afterEach, describe, expect, it } from "vitest"
 import { computePlanId, type PlanIdInput } from "../validate.js"
 import type { GamePlanV1 } from "../game-plan-v1.js"
 import type { V3ConfigV1 } from "./v3-config.js"
+import "@gi-tcg/core/builder"
 import {
   createV3PopulationOperators,
+  DEFAULT_V3_POP_FALLBACK,
   DEFAULT_V3_POP_PREDICTIONS,
   defaultV3OperatorPrompts,
   me2GuardrailIssues,
   metaInsightIssues,
   normalizeV3PopArtifactPlan,
+  operatorPlanValidationIssues,
   planUnitIndex,
   persistV3OperatorFailureTranscript,
   semanticPlanOf,
@@ -1424,6 +1427,108 @@ describe("提示词字节（Mental 不被改动；Tool 只做追加）", () => {
     expect(call).toBe(2)
     expect(promptsSeen[1]).toContain("unconditional declareEnd inside intent")
     expect(promptsSeen[1]).toContain("forbid_def_ids retains 3/13")
+    expect(res.variants).toHaveLength(1)
+  })
+
+  it("normalizeV3PopArtifactPlan 仅在 fallback 缺失时补默认值，保留显式合法或非法值", () => {
+    const base = makeGeneral({ intentId: "setup" }) as unknown as Record<string, unknown>
+    const omitted = { ...base }
+    delete omitted.fallback
+    expect(normalizeV3PopArtifactPlan(omitted as unknown as GamePlanV1).fallback).toEqual(DEFAULT_V3_POP_FALLBACK)
+
+    const custom = { policy: "declare_end" as const }
+    expect(normalizeV3PopArtifactPlan(omitted as unknown as GamePlanV1, { fallback: custom }).fallback).toEqual(custom)
+
+    const explicitValid = { ...base, fallback: { policy: "baseline" } }
+    expect(normalizeV3PopArtifactPlan(explicitValid as unknown as GamePlanV1).fallback).toEqual({ policy: "baseline" })
+
+    const explicitBad = { ...base, fallback: { policy: "invalid_mode" } }
+    expect(normalizeV3PopArtifactPlan(explicitBad as unknown as GamePlanV1).fallback).toEqual({ policy: "invalid_mode" })
+  })
+
+  it("operatorPlanValidationIssues 拦截非法 intent kind、未知字段与非法 predictions.keyThreats", () => {
+    const cfg = makeConfig({ gameVersion: "v4.0.0" })
+    const valid = { ...makeGeneral({ intentId: "setup" }), context: { gameVersion: "v4.0.0", deckCode: OWN_DECK, opponent: { kind: "unknown_deck" } } }
+    expect(operatorPlanValidationIssues(valid, cfg)).toEqual([])
+
+    const badKind = {
+      ...valid,
+      intents: [{ id: "setup", kind: "defense", entry_priority: 100, entry_when: [], rules: [{ priority: 1, when: [], then: { action_case: "useSkill" }, reason: "x" }] }],
+    }
+    expect(operatorPlanValidationIssues(badKind, cfg).some((s) => s.includes("unknown intent kind"))).toBe(true)
+
+    const badField = {
+      ...valid,
+      rules: [{ priority: 10, when: [{ field: "self.actionsThisRound", op: ">=", value: 1 }], then: { action_case: "declareEnd" }, reason: "x" }],
+    }
+    expect(operatorPlanValidationIssues(badField, cfg).some((s) => s.includes("unknown field"))).toBe(true)
+
+    const badPred = {
+      ...valid,
+      predictions: { winRateEstimate: 0.5, expectedRounds: 5, confidence: 0.5, keyThreats: "not-an-array" },
+    }
+    expect(operatorPlanValidationIssues(badPred, cfg).some((s) => s.includes("predictions.keyThreats"))).toBe(true)
+  })
+
+  it("insightMappingRaw 在 strictPlanValidation: true 时于 COR 内拒绝非法 intent kind 并修复", async () => {
+    const cfg = makeConfig({ gameVersion: "v4.0.0" })
+    const hStar = {
+      ...makeGeneral({ intentId: "setup" }),
+      context: { gameVersion: "v4.0.0", deckCode: OWN_DECK, opponent: { kind: "unknown_deck" } },
+    }
+    hStar.planId = computePlanId(hStar as unknown as PlanIdInput)
+
+    const badVariant = {
+      ...hStar,
+      intents: [{ id: "guard", kind: "defense", entry_priority: 100, entry_when: [], rules: [{ priority: 1, when: [], then: { action_case: "useSkill" }, reason: "x" }] }],
+    }
+    badVariant.planId = computePlanId(badVariant as unknown as PlanIdInput)
+
+    const goodVariant = {
+      ...hStar,
+      intents: [{ id: "guard", kind: "survive", entry_priority: 100, entry_when: [], rules: [{ priority: 1, when: [], then: { action_case: "useSkill" }, reason: "x" }] }],
+    }
+    goodVariant.planId = computePlanId(goodVariant as unknown as PlanIdInput)
+
+    const promptsSeen: string[] = []
+    let call = 0
+    const ops = createV3PopulationOperators({
+      config: cfg,
+      ownCardFaces: "卡面",
+      strictPlanValidation: true,
+      llm: async (req) => {
+        promptsSeen.push(req.user)
+        call += 1
+        return {
+          content: JSON.stringify({
+            schema: V3_INSIGHT_MAPPING_SCHEMA,
+            variants: [{
+              fromInsight: ["D1"],
+              variantNote: "fix intent kind enum from defense to survive",
+              plan: call === 1 ? badVariant : goodVariant,
+              thoughtSummary: Array.from({ length: 220 }, (_, i) => `word${i}`).join(" "),
+            }],
+          }),
+        }
+      },
+    })
+
+    const res = await ops.insightMappingRaw({
+      count: 1,
+      insight: {
+        schema: V3_META_INSIGHT_SCHEMA,
+        convergence: "stagnation",
+        strongComponents: ["opening"],
+        blindSpots: ["validation"],
+        directions: [{ id: "D1", name: "valid kind", rationale: "r", changes: ["use survive kind"] }],
+        publicSummary: "public summary",
+      } as unknown as V3MetaInsight,
+      ownCardFaces: "卡面",
+      hStar: { planId: hStar.planId, plan: hStar as unknown as GamePlanV1 },
+    })
+
+    expect(call).toBe(2)
+    expect(promptsSeen[1]).toContain("unknown intent kind")
     expect(res.variants).toHaveLength(1)
   })
 })

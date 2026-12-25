@@ -80,7 +80,10 @@ import type { GamePlanV1 } from "../game-plan-v1.js"
 import type { GamePlanV2 } from "../game-plan-v2.js"
 import { intentMeshIssues } from "../plan-graft.js"
 import { loadPortfolioWithValidation } from "../portfolio.js"
-import { computePlanId, stableStringify } from "../validate.js"
+import { DEFAULT_ASSETS_MANAGER } from "@gi-tcg/assets-manager"
+import type { Version } from "@gi-tcg/core"
+import getData from "@gi-tcg/data"
+import { computePlanId, normalizePlanNumericFields, stableStringify, validateGamePlan } from "../validate.js"
 import { v3ActorModelOf, type V3ActorModel } from "./v3-actors.js"
 import {
   forbiddenPoolTokenOf,
@@ -1790,6 +1793,10 @@ export const DEFAULT_V3_POP_PREDICTIONS = {
   keyThreats: [] as string[],
 } as const
 
+export const DEFAULT_V3_POP_FALLBACK = {
+  policy: "conservative",
+} as const
+
 /** 补齐模型无需自行计算的产物元数据，并始终以行为内容重算 planId。 */
 export function normalizeV3PopArtifactPlan(
   plan: GamePlanV1 | GamePlanV2,
@@ -1799,6 +1806,7 @@ export function normalizeV3PopArtifactPlan(
     parentPlanId?: string | null
     context?: GamePlanV1["context"]
     predictions?: GamePlanV1["predictions"]
+    fallback?: GamePlanV1["fallback"]
   } = {},
 ): GamePlanV1 | GamePlanV2 {
   const raw = plan as GamePlanV1 & {
@@ -1807,6 +1815,7 @@ export function normalizeV3PopArtifactPlan(
     parentPlanId?: unknown
     context?: unknown
     predictions?: unknown
+    fallback?: unknown
   }
   const context = options.context === undefined
     ? raw.context
@@ -1817,10 +1826,14 @@ export function normalizeV3PopArtifactPlan(
         ...DEFAULT_V3_POP_PREDICTIONS,
         keyThreats: [...DEFAULT_V3_POP_PREDICTIONS.keyThreats],
       }
+  const fallback = raw.fallback !== undefined
+    ? raw.fallback
+    : options.fallback ?? { ...DEFAULT_V3_POP_FALLBACK }
   const normalized = {
     ...raw,
     ...(context !== undefined ? { context } : {}),
     predictions,
+    fallback,
     createdAt: typeof raw.createdAt === "string" && raw.createdAt.trim().length > 0
       ? raw.createdAt
       : options.createdAt ?? new Date().toISOString(),
@@ -1832,6 +1845,24 @@ export function normalizeV3PopArtifactPlan(
       : options.parentPlanId ?? null,
   }
   return { ...normalized, planId: computePlanId(normalized) }
+}
+
+/**
+ * Pure validator that normalizes omitted operator metadata (`context`, `predictions`, `fallback`,
+ * `createdAt`, `author`, `parentPlanId`) and runs full production `validateGamePlan` so errors like
+ * `unknown intent kind`, `unknown field`, or malformed `predictions.keyThreats` are caught inside COR.
+ */
+export function operatorPlanValidationIssues(plan: unknown, config: V3ConfigV1): string[] {
+  if (!plan || typeof plan !== "object" || Array.isArray(plan)) return ["plan: expected an object"]
+  const normalized = normalizePlanNumericFields(
+    normalizeV3PopArtifactPlan(plan as GamePlanV2, {
+      context: { deckCode: config.deckCode, gameVersion: config.gameVersion, opponent: { kind: "unknown_deck" } },
+    }),
+  )
+  const deck = DEFAULT_ASSETS_MANAGER.decode(config.deckCode)
+  const data = getData(config.gameVersion as Version)
+  const result = validateGamePlan(normalized, { deck, data })
+  return result.ok ? [] : result.issues.map((issue) => `${issue.path}: ${issue.message}`)
 }
 
 /**
@@ -2016,6 +2047,10 @@ export interface CreateV3PopulationOperatorsOptions {
    * Opt-in ME1/ME2 时序与不变量保护护栏。缺省 `false`：提示词与校验逐字节不变。
    */
   readonly me2Guardrails?: boolean
+  /**
+   * Opt-in 算子内完整生产校验（`operatorPlanValidationIssues`）。缺省 `false`：行为不变。
+   */
+  readonly strictPlanValidation?: boolean
 }
 
 /** 卡面取值：字符串、惰性函数、或未配置（null） */
@@ -2165,6 +2200,7 @@ export function createV3PopulationOperators(options: CreateV3PopulationOperators
           candidateIssues: [[
             ...verifyCrossoverPayload({ child: payload, parentA: input.parentA, parentB: input.parentB, evolutionV4 }),
             ...expressionIssues(payload.plan),
+            ...(options.strictPlanValidation === true ? operatorPlanValidationIssues(payload.plan, config) : []),
           ]],
         }),
       })
@@ -2231,6 +2267,11 @@ export function createV3PopulationOperators(options: CreateV3PopulationOperators
           if (options.me2Guardrails === true && Array.isArray(payload.variants)) {
             for (const [i, variant] of payload.variants.entries()) {
               issues.push(...me2GuardrailIssues(variant?.plan, { hStar: input.hStar?.plan }).map(issue => `variants[${i}].plan: ${issue}`))
+            }
+          }
+          if (options.strictPlanValidation === true && Array.isArray(payload.variants)) {
+            for (const [i, variant] of payload.variants.entries()) {
+              issues.push(...operatorPlanValidationIssues(variant?.plan, config).map(issue => `variants[${i}].plan: ${issue}`))
             }
           }
           if (!Array.isArray(payload.variants) || payload.variants.length !== count) {

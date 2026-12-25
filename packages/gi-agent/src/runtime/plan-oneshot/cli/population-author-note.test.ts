@@ -316,4 +316,22 @@ describe("分层多样性与行为开局签名（领域无关）", () => {
     expect(a).toBe(renamed)
     expect(a).not.toBe(different)
   })
+
+  it("formatPopulationExcludeSection 缺省逐字节不变；给出 stratifiedGuidance 时追加段且经 populationPromptSections 透传", () => {
+    const without = formatPopulationExcludeSection(["m1"])
+    expect(without).not.toContain("## Stratified diversity objective")
+    const withBlank = formatPopulationExcludeSection(["m1"], "   ")
+    expect(withBlank).toBe(without)
+
+    const withGuide = formatPopulationExcludeSection(["m1"], "Rotate opener #1405")
+    expect(withGuide).toContain("## Stratified diversity objective")
+    expect(withGuide).toContain("Rotate opener #1405")
+
+    const sections = populationPromptSections(authorArgs({
+      populationExclude: ["m1"],
+      populationStratifiedGuidance: "Rotate opener #1405",
+    }))
+    expect(sections).toHaveLength(1)
+    expect(sections[0]).toBe(withGuide)
+  })
 })

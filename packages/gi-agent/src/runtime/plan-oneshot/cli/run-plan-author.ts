@@ -108,6 +108,7 @@ import {
   formatPopulationThoughtSummarySection,
   formatPopulationThForwardSection,
   parsePopulationExclude,
+  parsePopulationExcludeEnvelope,
   parsePopulationThForward,
   populationThoughtSummaryIssues,
 } from "./population-author-note.js"
@@ -306,6 +307,8 @@ export interface AuthorArgs {
   populationExcludeFile?: string
   /** `main()` 读入并校验后的机制排除表（空数组 = 初代无排除，仍然照常回注结构差异段） */
   populationExclude?: string[]
+  /** 可选：来自 `population.exclude.json` 的分层多样性引导（缺省 undefined，提示词逐字节不变） */
+  populationStratifiedGuidance?: string
   populationAuthorNote?: string
   populationThForwardFile?: string
   /** `main()` 读入并校验后的 TH 正文（只有 `--population-th-forward` 路径有值） */
@@ -966,7 +969,7 @@ export function assessAuthorArtifact(plan: GamePlanV1, terminatedBy: ArtifactQua
 export function populationPromptSections(args: AuthorArgs): string[] {
   const sections: string[] = []
   if (args.populationExclude !== undefined) {
-    sections.push(formatPopulationExcludeSection(args.populationExclude))
+    sections.push(formatPopulationExcludeSection(args.populationExclude, args.populationStratifiedGuidance))
   }
   if (args.populationThForward !== undefined) {
     sections.push(formatPopulationThForwardSection(args.populationThForward))
@@ -2558,7 +2561,11 @@ async function main() {
   //    避免将来放宽那条前置条件时悄悄退化）。
   if (args.populationExcludeFile !== undefined) {
     try {
-      args.populationExclude = parsePopulationExclude(await readFile(args.populationExcludeFile, "utf-8"))
+      const envelope = parsePopulationExcludeEnvelope(await readFile(args.populationExcludeFile, "utf-8"))
+      args.populationExclude = envelope.mechanisms
+      if (envelope.stratifiedGuidance !== undefined) {
+        args.populationStratifiedGuidance = envelope.stratifiedGuidance
+      }
       console.log(`[population] 机制排除表 ${args.populationExclude.length} 条（${args.populationExcludeFile}）`)
     } catch (e) {
       console.error(`--population-exclude 读取或解析失败：${args.populationExcludeFile}（${e instanceof Error ? e.message : String(e)}）`)

@@ -1185,4 +1185,43 @@ describe("旁档可被 auditV3ToolArm 读（不另造 schema）", () => {
     expect(artifacts).toHaveLength(1)
     expect(users[1]).toContain("沙盒请求被拒")
   })
+
+  it("strictPlanValidation 选项正确透传进 createV3PopulationOperators 并在 COR 内拦截非法 intent kind", async () => {
+    const outDir = await makeDir()
+    const bad = makeGeneral("bad-kind") as unknown as Record<string, unknown>
+    bad.context = { gameVersion: "v4.0.0", deckCode: OWN_DECK, opponent: { kind: "unknown_deck" } }
+    bad.intents = [{ id: "guard", kind: "defense", entry_priority: 100, entry_when: [], rules: [{ priority: 1, when: [], then: { action_case: "useSkill" }, reason: "x" }] }]
+    const good = makeGeneral("good-kind") as unknown as Record<string, unknown>
+    good.context = { gameVersion: "v4.0.0", deckCode: OWN_DECK, opponent: { kind: "unknown_deck" } }
+    good.intents = [{ id: "guard", kind: "survive", entry_priority: 100, entry_when: [], rules: [{ priority: 1, when: [], then: { action_case: "useSkill" }, reason: "x" }] }]
+
+    const seenUsers: string[] = []
+    let call = 0
+    const ports = createV3PopulationOperatorPorts({
+      config: { ...makeConfig(), gameVersion: "v4.0.0", arm: "v3-me-mental" },
+      strictPlanValidation: true,
+      workspaceRoot: outDir,
+      ledger,
+      ownCardFaces: "卡面",
+      llm: async (req) => {
+        seenUsers.push(req.user)
+        call += 1
+        return {
+          content: JSON.stringify({
+            schema: V3_INSIGHT_MAPPING_SCHEMA,
+            variants: [{
+              fromInsight: ["D1"],
+              variantNote: "repair intent kind enum via strictPlanValidation passthrough",
+              thoughtSummary: TH,
+              plan: call === 1 ? bad : good,
+            }],
+          }),
+        }
+      },
+    })
+    const artifacts = await ports.metaInject({ generation: 1, insight: INSIGHT, ownFaces: ["卡面"], best: null, count: 1, outDir })
+    expect(call).toBe(2)
+    expect(seenUsers[1]).toContain("unknown intent kind")
+    expect(artifacts).toHaveLength(1)
+  })
 })

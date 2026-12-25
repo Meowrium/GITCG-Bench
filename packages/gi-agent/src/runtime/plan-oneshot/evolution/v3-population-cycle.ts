@@ -227,6 +227,8 @@ export interface V3PopPorts {
     generation: number
     index: number
     previousMechanisms: readonly string[]
+    stratifiedDiversity?: boolean
+    previousOpeners?: readonly number[]
     outDir: string
   }): Promise<V3PopArtifact>
 
@@ -773,6 +775,10 @@ export interface V3PopCycleInput {
   rngSeed?: number
   /** Registered comparison arms share operator draws; legacy runs are seeded by runId. */
   operatorSeedKey?: string
+  /** Opt-in：`g0` 起草启用领域无关分层多样性引导（缺省 false） */
+  stratifiedDiversity?: boolean
+  /** Opt-in：`MetaInsight` 压缩历史附带通用机制摘要并保留旧代异构路线代表（缺省 false） */
+  includeMechanismTelemetry?: boolean
   /** ME2 的己方卡面 */
   ownFaces?: readonly string[]
   /**
@@ -1417,6 +1423,7 @@ export async function runV3PopulationCycle(input: V3PopCycleInput): Promise<V3Po
   // ══ g0：N0 全员 Q → ≤K 入围 → 只入围者补 C+公参 → C 终局 top 当冠军 ══
   const scope0 = scopeOf(0, reflectEvidenceSeedsOf(seedPools, 0), join(outDir, "g0"))
   const mechanisms: string[] = []
+  const openers: number[] = []
   for (let index = 0; index < population.n0; index++) {
     // 起草位：**固定次数**尝试；内容级失败换独立目录再来一次，耗尽就留空位。
     const authored = await attemptStage({
@@ -1430,6 +1437,7 @@ export async function runV3PopulationCycle(input: V3PopCycleInput): Promise<V3Po
           generation: 0,
           index,
           previousMechanisms: [...mechanisms],
+          ...(input.stratifiedDiversity === true ? { stratifiedDiversity: true, previousOpeners: [...openers] } : {}),
           // 第 2 次尝试换目录：actor 端口对"试验区已有旧产物"是 stale-output fail closed，
           // 复用同一目录会让重试必败；独立目录也让失败尝试的半成品永远不会被引用。
           outDir: join(scope0.dir, "proposal", attempt === 1 ? `candidate-${index}` : `candidate-${index}-retry${attempt - 1}`),
@@ -1445,6 +1453,10 @@ export async function runV3PopulationCycle(input: V3PopCycleInput): Promise<V3Po
     if (!authored.ok) continue
     const artifact = authored.value
     mechanisms.push(topologyOf(artifact).summaryLine)
+    if (input.stratifiedDiversity === true) {
+      const lead = (artifact.plan as { opening?: { chooseActive?: Array<{ characterDefId?: unknown }> } } | undefined)?.opening?.chooseActive?.[0]?.characterDefId
+      if (typeof lead === "number" && !openers.includes(lead)) openers.push(lead)
+    }
     // 血缘：起草也要记（否则 ME 看不到候选从哪来）
     await recordLineage(artifact, 0, "author", [])
     artifactById.set(artifact.behaviorId, artifact)
@@ -1665,7 +1677,11 @@ export async function runV3PopulationCycle(input: V3PopCycleInput): Promise<V3Po
         attempts: V3_POP_CHILD_ATTEMPTS_PER_SLOT,
         exhaustionCode: "me-insight-exhausted",
         run: async (attempt) => {
-          const modelView = historyForModel({ history, generation })
+          const modelView = historyForModel({
+            history,
+            generation,
+            ...(input.includeMechanismTelemetry === true ? { includeMechanismTelemetry: true } : {}),
+          })
           return ports.metaInsight({
             generation,
             history,

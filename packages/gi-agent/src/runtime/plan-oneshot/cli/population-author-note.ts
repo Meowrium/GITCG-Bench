@@ -301,15 +301,17 @@ export function populationAuthorNoteIssues(
  * 空表也照样成段（"本代第一个个体"要有明确交代），但不改变"任何结构完整的树都合格"的
  * 语义——初代互异仍由适配器比拓扑/机制指纹。
  */
-export function formatPopulationExcludeSection(mechanisms: readonly string[]): string {
+export function formatPopulationExcludeSection(mechanisms: readonly string[], stratifiedGuidance?: string): string {
   const body = mechanisms.length === 0
     ? "(the exclusion list is empty: this is the first candidate of the generation, so any structurally complete V3 tree is acceptable)"
     : mechanisms.map((mechanism) => `- ${mechanism}`).join("\n")
-  return `# Population mechanism exclusion (structural difference required)
+  const base = `# Population mechanism exclusion (structural difference required)
 
 This candidate belongs to a population, not to a single lineage. It must differ **structurally** from every accepted mechanism fingerprint listed below. The list holds opaque fingerprints (opening order + intent topology + decision-surface axis), not plans and not scores: do not try to reconstruct them, and do not treat them as evaluations. Pick a different structural axis instead of restyling the prose of a listed structure — repeating a listed structure is rejected by the pipeline.
 
 ${body}`
+  const guidance = typeof stratifiedGuidance === "string" ? stratifiedGuidance.trim() : ""
+  return guidance.length > 0 ? `${base}\n\n## Stratified diversity objective\n\n${guidance}` : base
 }
 
 /**

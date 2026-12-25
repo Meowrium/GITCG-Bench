@@ -620,6 +620,37 @@ describe("V3 种群演员（General-only）", () => {
     }
   })
 
+  it("authorGeneral：stratifiedDiversity 默认不写 guidance；开启时在 population.exclude.json 写入分层引导", async () => {
+    const parentPlan = makePlan({ opponent: { kind: "unknown_deck" } })
+    const bench = await harness()
+    const actors = createV3PopulationActors(
+      bench.options({
+        transport: async (command) => {
+          const out = flagOf(command.args, "--out")!
+          await writeDraft(command, parentPlan)
+          await writeFile(join(out, "..", "..", "..", V3_POPULATION_AUTHOR_NOTE), `${JSON.stringify({ summary: makePublicSummary() })}\n`, "utf-8")
+          return { code: 0, stdout: "", stderr: "", timedOut: false }
+        },
+      }),
+    )
+    const offDir = join(bench.root, "strat-off")
+    await actors.authorGeneral({ generation: 0, index: 0, previousMechanisms: [], outDir: offDir })
+    const offExclude = JSON.parse(await readFile(join(offDir, "population.exclude.json"), "utf-8")) as Record<string, unknown>
+    expect(offExclude.stratifiedGuidance).toBeUndefined()
+
+    const onDir = join(bench.root, "strat-on")
+    await actors.authorGeneral({
+      generation: 0,
+      index: 1,
+      previousMechanisms: ["prior-mech"],
+      stratifiedDiversity: true,
+      outDir: onDir,
+    })
+    const onExclude = JSON.parse(await readFile(join(onDir, "population.exclude.json"), "utf-8")) as Record<string, unknown>
+    expect(typeof onExclude.stratifiedGuidance).toBe("string")
+    expect(String(onExclude.stratifiedGuidance)).toContain("persistent-status producer → consumer synergy")
+  })
+
   it("mutate：机制没变 ⇒ 拒（只改措辞不算变异）", async () => {
     const parentPlan = makePlan({ opponent: { kind: "unknown_deck" } })
     const bench = await harness()

@@ -25,11 +25,14 @@
 
 import { describe, expect, it } from "vitest"
 import {
+  behavioralOpeningSignatureOf,
   buildPopulationAuthorNote,
+  buildStratifiedDiversityGuidance,
   formatPopulationExcludeSection,
   formatPopulationThForwardSection,
   formatPopulationThoughtSummarySection,
   parsePopulationExclude,
+  parsePopulationExcludeEnvelope,
   parsePopulationThForward,
   populationAuthorNoteIssues,
   populationThoughtSummaryIssues,
@@ -37,6 +40,7 @@ import {
   V3_POPULATION_AUTHOR_NOTE_KEYS,
   V3_POPULATION_EXCLUDE_SCHEMA,
 } from "./population-author-note.js"
+import type { GamePlanV2 } from "../game-plan-v2.js"
 import { parseArgs, populationPromptSections } from "./run-plan-author.js"
 import type { AuthorArgs } from "./run-plan-author.js"
 import { measureWordsOf } from "../evolution/v3-population-history.js"
@@ -254,5 +258,62 @@ describe("argv：三个 --population-* 旗标都是 V3-only", () => {
     expect("populationThForwardFile" in args).toBe(false)
     expect(args.populationExclude).toBeUndefined()
     expect(args.populationThForward).toBeUndefined()
+  })
+})
+
+describe("分层多样性与行为开局签名（领域无关）", () => {
+  it("parsePopulationExcludeEnvelope 保留可选 stratifiedGuidance 且兼容旧格式", () => {
+    const legacy = JSON.stringify({ version: V3_POPULATION_EXCLUDE_SCHEMA, mechanisms: ["m1"] })
+    expect(parsePopulationExcludeEnvelope(legacy)).toEqual({ version: V3_POPULATION_EXCLUDE_SCHEMA, mechanisms: ["m1"] })
+    expect(parsePopulationExclude(legacy)).toEqual(["m1"])
+
+    const withGuide = JSON.stringify({
+      version: V3_POPULATION_EXCLUDE_SCHEMA,
+      mechanisms: ["m1"],
+      stratifiedGuidance: "rotate opener",
+    })
+    expect(parsePopulationExcludeEnvelope(withGuide).stratifiedGuidance).toBe("rotate opener")
+  })
+
+  it("buildStratifiedDiversityGuidance 轮换未覆盖首发且在奇数槽强调跨角色持续状态协同", () => {
+    const slot0 = buildStratifiedDiversityGuidance({
+      slotIndex: 0,
+      totalSlots: 4,
+      characterIds: [1101, 1202, 1303],
+      previousMechanisms: [],
+    })
+    expect(slot0).toContain("#1101")
+    expect(slot0).toContain("key-card-independent")
+
+    const slot1 = buildStratifiedDiversityGuidance({
+      slotIndex: 1,
+      totalSlots: 4,
+      characterIds: [1101, 1202, 1303],
+      previousMechanisms: ["m0"],
+      previousOpeners: [1101],
+    })
+    expect(slot1).toContain("#1303")
+    expect(slot1).toContain("persistent-status producer → consumer synergy")
+    expect(slot1).not.toMatch(/chongyun|beidou|razor|211041|11042|14053/i)
+  })
+
+  it("behavioralOpeningSignatureOf 按真实行为而非意图名区分计划", () => {
+    const makeTree = (intentId: string, lead: number, switchTarget: number, skillId: number) => ({
+      version: "GamePlanV2",
+      opening: { chooseActive: [{ characterDefId: lead }], mulligan: [], reroll: [] },
+      rules: [{ priority: 1, when: [], then: { action_case: "switchActive", target: switchTarget }, reason: "sw" }],
+      intents: [{
+        id: intentId,
+        entry_priority: 100,
+        entry_when: [],
+        rules: [{ priority: 1, when: [], then: { action_case: "useSkill", skill_def_id: skillId }, reason: "sk" }],
+      }],
+    }) as unknown as GamePlanV2
+
+    const a = behavioralOpeningSignatureOf(makeTree("alpha", 1101, 1202, 11012))
+    const renamed = behavioralOpeningSignatureOf(makeTree("beta", 1101, 1202, 11012))
+    const different = behavioralOpeningSignatureOf(makeTree("alpha", 1303, 1202, 13033))
+    expect(a).toBe(renamed)
+    expect(a).not.toBe(different)
   })
 })

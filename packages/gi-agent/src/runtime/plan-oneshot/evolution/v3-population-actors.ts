@@ -72,7 +72,12 @@ import {
   V3_THOUGHT_SUMMARY_MAX_WORDS,
 } from "./v3-population-history.js"
 import { mechanismSummaryOf } from "./v3-population-selection.js"
-import { buildPopulationAuthorNote, populationAuthorNoteIssues } from "../cli/population-author-note.js"
+import { DEFAULT_ASSETS_MANAGER } from "@gi-tcg/assets-manager"
+import {
+  buildPopulationAuthorNote,
+  buildStratifiedDiversityGuidance,
+  populationAuthorNoteIssues,
+} from "../cli/population-author-note.js"
 import { loadPortfolioWithValidation, type ResolvedPortfolio } from "../portfolio.js"
 import { portfolioPlanPaths, writePortfolioManifest, type WorkingPortfolio } from "../cli/reflect-portfolio.js"
 import type { GamePlanV1 } from "../game-plan-v1.js"
@@ -141,6 +146,10 @@ export interface V3PopAuthorInput {
   readonly index: number
   /** 已用机制指纹（**只传结构字符串**，不传任何读数/参照树）；空数组 = 无排除 */
   readonly previousMechanisms: readonly string[]
+  /** Opt-in：启用领域无关 `g0` 分层多样性提示（缺省 false ⇒ 零改动） */
+  readonly stratifiedDiversity?: boolean
+  /** 仅 `stratifiedDiversity: true` 时使用：先前候选已覆盖的首发角色 ID */
+  readonly previousOpeners?: readonly number[]
   /** 本个体的产物目录（必须不存在） */
   readonly outDir: string
 }
@@ -664,9 +673,24 @@ async function runAuthorGeneral(ctx: V3PopContext, input: V3PopAuthorInput): Pro
   // 排除表：单独文件交给 CLI（argv 里只出现路径，不把字符串塞进命令行）
   const excludePath = join(outDir, "population.exclude.json")
   await mkdir(dirname(excludePath), { recursive: true })
+  const excludePayload: {
+    version: "V3PopulationExcludeV1"
+    mechanisms: string[]
+    stratifiedGuidance?: string
+  } = { version: "V3PopulationExcludeV1", mechanisms: previousMechanisms }
+  if (input.stratifiedDiversity === true) {
+    const deck = DEFAULT_ASSETS_MANAGER.decode(ctx.config.deckCode)
+    excludePayload.stratifiedGuidance = buildStratifiedDiversityGuidance({
+      slotIndex: index,
+      totalSlots: ctx.config.population?.n0 ?? Math.max(index + 1, 1),
+      characterIds: deck.characters,
+      previousMechanisms,
+      ...(input.previousOpeners !== undefined ? { previousOpeners: input.previousOpeners } : {}),
+    })
+  }
   await writeFile(
     excludePath,
-    `${JSON.stringify({ version: "V3PopulationExcludeV1", mechanisms: previousMechanisms }, null, 2)}\n`,
+    `${JSON.stringify(excludePayload, null, 2)}\n`,
     "utf-8",
   )
 

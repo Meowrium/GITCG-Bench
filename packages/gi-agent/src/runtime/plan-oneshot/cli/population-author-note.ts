@@ -36,6 +36,8 @@
  * （TH 进共享历史的判据与这里**同源**，避免"历史收、起草不收"的分裂）。
  */
 
+import type { GamePlanV1 } from "../game-plan-v1.js"
+import type { GamePlanV2 } from "../game-plan-v2.js"
 import {
   forbiddenPoolTokenOf,
   measureWordsOf,
@@ -94,8 +96,15 @@ export function populationThoughtSummaryIssues(text: unknown): string[] {
   return issues
 }
 
-/** 解析机制排除表文件（`{ version, mechanisms: string[] }`；空数组合法 = 初代无排除） */
-export function parsePopulationExclude(text: string): string[] {
+/** 机制排除表信封（向后兼容旧的 `{ version, mechanisms }` 形态） */
+export interface V3PopulationExcludeEnvelope {
+  readonly version: typeof V3_POPULATION_EXCLUDE_SCHEMA
+  readonly mechanisms: string[]
+  readonly stratifiedGuidance?: string
+}
+
+/** 解析机制排除表信封（保留可选 `stratifiedGuidance`，不破坏旧校验） */
+export function parsePopulationExcludeEnvelope(text: string): V3PopulationExcludeEnvelope {
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
@@ -105,19 +114,94 @@ export function parsePopulationExclude(text: string): string[] {
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("顶层必须是 JSON 对象：{\"version\":\"V3PopulationExcludeV1\",\"mechanisms\":[...]}")
   }
-  const record = parsed as { version?: unknown; mechanisms?: unknown }
+  const record = parsed as { version?: unknown; mechanisms?: unknown; stratifiedGuidance?: unknown }
   if (record.version !== V3_POPULATION_EXCLUDE_SCHEMA) {
     throw new Error(`version 必须是 ${JSON.stringify(V3_POPULATION_EXCLUDE_SCHEMA)}（实为 ${JSON.stringify(record.version)}）`)
   }
   if (!Array.isArray(record.mechanisms)) {
     throw new Error("mechanisms 必须是字符串数组（初代无排除时用空数组）")
   }
-  return record.mechanisms.map((entry, index) => {
+  const mechanisms = record.mechanisms.map((entry, index) => {
     if (typeof entry !== "string" || entry.trim().length === 0) {
       throw new Error(`mechanisms[${index}] 必须是非空字符串（排除表只收结构指纹，不收对象）`)
     }
     return entry.trim()
   })
+  if (record.stratifiedGuidance !== undefined && typeof record.stratifiedGuidance !== "string") {
+    throw new Error("stratifiedGuidance 给出时必须是字符串")
+  }
+  return record.stratifiedGuidance !== undefined
+    ? { version: V3_POPULATION_EXCLUDE_SCHEMA, mechanisms, stratifiedGuidance: record.stratifiedGuidance }
+    : { version: V3_POPULATION_EXCLUDE_SCHEMA, mechanisms }
+}
+
+/** 解析机制排除表文件（`{ version, mechanisms: string[] }`；空数组合法 = 初代无排除） */
+export function parsePopulationExclude(text: string): string[] {
+  return parsePopulationExcludeEnvelope(text).mechanisms
+}
+
+/**
+ * Pure domain-agnostic `g0` stratified diversity guidance (zero deck/card hardcoding).
+ * Rotates across uncovered legal openers, ensures a key-card-independent line, and asks
+ * complementary slots to evaluate cross-character persistent-status producer → consumer synergy.
+ */
+export function buildStratifiedDiversityGuidance(input: {
+  readonly slotIndex: number
+  readonly totalSlots: number
+  readonly characterIds: readonly number[]
+  readonly previousMechanisms: readonly string[]
+  readonly previousOpeners?: readonly number[]
+}): string {
+  const uniqueChars = [...new Set(input.characterIds)]
+  const covered = new Set(input.previousOpeners ?? [])
+  const uncovered = uniqueChars.filter((id) => !covered.has(id))
+  const targetOpener = uncovered.length > 0
+    ? uncovered[input.slotIndex % uncovered.length]
+    : uniqueChars.length > 0
+      ? uniqueChars[input.slotIndex % uniqueChars.length]
+      : undefined
+  const lines = [
+    `Population slot ${input.slotIndex + 1}/${Math.max(1, input.totalSlots)} diversity objective (domain-agnostic):`,
+    ...(targetOpener !== undefined
+      ? [`- Prioritize exploring legal opener character #${targetOpener} as the default lead when key combo cards are absent (uncovered leads: ${uncovered.length > 0 ? uncovered.map((id) => `#${id}`).join(", ") : "all covered — rotate"}).`]
+      : []),
+    "- Include at least one key-card-independent baseline line (must function reliably without drawing a specific talent or single-copy card).",
+    ...(input.slotIndex % 2 === 1
+      ? ["- Focus this slot on a cross-character persistent-status producer → consumer synergy: explicitly compare dice cost, energy timeline, switch cost, and expected trigger count until each persistent status expires."]
+      : ["- Focus this slot on tempo/energy-ramp clarity and distinct action sequencing relative to prior mechanisms."]),
+    `- Previously used mechanism count: ${input.previousMechanisms.length}. Differentiate by actual behavioral opening and action/switch topology, not by renaming intents.`,
+  ]
+  return lines.join("\n")
+}
+
+/** Behavior-based opening/skill signature (distinguishes plans by actual leads, switches, and skill targets rather than intent names). */
+export function behavioralOpeningSignatureOf(plan: GamePlanV1 | GamePlanV2): string {
+  const v2 = plan as GamePlanV2
+  const choose = Array.isArray(v2.opening?.chooseActive) ? v2.opening.chooseActive : []
+  const leads = choose
+    .map((c) => c?.characterDefId)
+    .filter((id): id is number => typeof id === "number")
+  const condCount = choose.filter((c) => Array.isArray(c?.when) && c.when.length > 0).length
+  const switchTargets = new Set<number>()
+  const skillChars = new Set<number>()
+  const visit = (rules: unknown): void => {
+    if (!Array.isArray(rules)) return
+    for (const r of rules) {
+      const thenObj = (r as { then?: { action_case?: unknown; target?: unknown; skill_def_id?: unknown } } | null)?.then
+      if (!thenObj) continue
+      if (thenObj.action_case === "switchActive" && typeof thenObj.target === "number") {
+        switchTargets.add(thenObj.target)
+      }
+      if (thenObj.action_case === "useSkill" && typeof thenObj.skill_def_id === "number") {
+        skillChars.add(Math.floor(thenObj.skill_def_id / 10))
+      }
+    }
+  }
+  visit(v2.rules)
+  if (Array.isArray(v2.intents)) {
+    for (const intent of v2.intents) visit(intent?.rules)
+  }
+  return `leads=${leads.join(",") || "none"}|cond=${condCount}|sw=${[...switchTargets].sort((a, b) => a - b).join(",") || "none"}|skc=${[...skillChars].sort((a, b) => a - b).join(",") || "none"}`
 }
 
 /**

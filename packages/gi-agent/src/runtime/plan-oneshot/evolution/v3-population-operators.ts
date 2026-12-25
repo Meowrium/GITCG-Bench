@@ -389,6 +389,15 @@ export const V3_OPERATOR_ME2_GUARDRAIL = [
   "6. **Intent priority hierarchy**: any newly added transition, cleanup, or pivot intent (such as `post_burst_pivot`, `tuning_gate`, or late-round cleanup) must NOT assign an `entry_priority` higher than `h*`'s core setup/engine intents (e.g., `food_line`, `talent_line`, `beidou_charge`, `beidou_burst`, `chongyun_field`), so secondary intents never preempt active combo windows.",
 ].join("\n")
 
+/** Opt-in strict schema enum reminder (appended only when `strictPlanValidation: true`). */
+export const V3_OPERATOR_STRICT_SCHEMA_HINT = [
+  "## Strict schema constraints (strictPlanValidation, opt-in)",
+  "",
+  "- `intents[].kind`: when present, MUST be one of `setup | pivot | convert | burst | survive | exit` (never `defend`, `defense`, `finish`, or `transition`). Otherwise omit `kind`.",
+  "- `predictions.keyThreats`: MUST be a JSON array of strings (e.g. `[]`).",
+  "- `fallback.policy`: MUST be one of `conservative | baseline | declare_end` (prefer `conservative` or `declare_end`).",
+].join("\n")
+
 interface GuardrailAtom {
   readonly field: string
   readonly op: string
@@ -2142,13 +2151,20 @@ export function createV3PopulationOperators(options: CreateV3PopulationOperators
         insightMapping: `${promptsWithTelemetry.insightMapping}${V3_OPERATOR_REFLEX_SECTION}`,
       }
     : promptsWithTelemetry
-  const prompts: V3OperatorPrompts = options.me2Guardrails === true
+  const promptsWithGuardrails: V3OperatorPrompts = options.me2Guardrails === true
     ? {
         crossover: promptsWithReflex.crossover,
         metaInsight: `${promptsWithReflex.metaInsight}\n\n${V3_OPERATOR_ME1_TIMING_GUARDRAIL}`,
         insightMapping: `${promptsWithReflex.insightMapping}\n\n${V3_OPERATOR_ME2_GUARDRAIL}`,
       }
     : promptsWithReflex
+  const prompts: V3OperatorPrompts = options.strictPlanValidation === true
+    ? {
+        crossover: `${promptsWithGuardrails.crossover}\n\n${V3_OPERATOR_STRICT_SCHEMA_HINT}`,
+        metaInsight: promptsWithGuardrails.metaInsight,
+        insightMapping: `${promptsWithGuardrails.insightMapping}\n\n${V3_OPERATOR_STRICT_SCHEMA_HINT}`,
+      }
+    : promptsWithGuardrails
   const expressionIssues = (raw: unknown): string[] => {
     if (!evolutionV4 && !options.strictV3Control) return []
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return ["plan: expected an object"]

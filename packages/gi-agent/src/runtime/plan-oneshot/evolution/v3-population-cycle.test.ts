@@ -26,6 +26,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import {
+  defaultOpenerCharacterIdOf,
   gameAllocationOf,
   incrementPlanOf,
   mergeResultsOf,
@@ -808,5 +809,41 @@ describe("v3-population-cycle：早期指标投影与 rated 字段", () => {
     expect(counts).toEqual([2, 1])
     expect(result.history.events.filter((e) => e.kind === "lineage" && e.origin === "metaInject")).toHaveLength(0)
     expect(result.history.events.some((e) => e.kind === "error" && e.code === "me-inject-exhausted")).toBe(true)
+  })
+})
+
+describe("defaultOpenerCharacterIdOf", () => {
+  it("跳过带条件的 chooseActive[0]，返回首个无条件默认首发", () => {
+    expect(defaultOpenerCharacterIdOf({
+      opening: {
+        chooseActive: [
+          { characterDefId: 1104, when: [{ field: "hand.countCard.211041", op: ">=", value: 1 }] },
+          { characterDefId: 1405, when: [] },
+          { characterDefId: 1402 },
+        ],
+      },
+    })).toBe(1405)
+    expect(defaultOpenerCharacterIdOf({
+      opening: {
+        chooseActive: [
+          { characterDefId: 1104, when: [{ field: "round", op: "==", value: 1 }] },
+          { characterDefId: 1402 },
+        ],
+      },
+    })).toBe(1402)
+  })
+
+  it("全为条件分支时回退到最后一个数值 characterDefId；空数组或无效输入返回 null", () => {
+    expect(defaultOpenerCharacterIdOf({
+      opening: {
+        chooseActive: [
+          { characterDefId: 1104, when: [{ field: "round", op: "==", value: 1 }] },
+          { characterDefId: 1405, when: [{ field: "round", op: "==", value: 2 }] },
+        ],
+      },
+    })).toBe(1405)
+    expect(defaultOpenerCharacterIdOf({ opening: { chooseActive: [] } })).toBeNull()
+    expect(defaultOpenerCharacterIdOf({ opening: {} })).toBeNull()
+    expect(defaultOpenerCharacterIdOf(null)).toBeNull()
   })
 })

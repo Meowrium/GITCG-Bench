@@ -55,6 +55,7 @@ import {
   V3_INSIGHT_MAPPING_SCHEMA,
   V3_OPERATOR_ME1_TIMING_GUARDRAIL,
   V3_OPERATOR_ME2_GUARDRAIL,
+  V3_OPERATOR_STRICT_SCHEMA_HINT,
   V3OperatorError,
   type V3MetaInsight,
   type V3OperatorLlmPort,
@@ -1530,5 +1531,82 @@ describe("提示词字节（Mental 不被改动；Tool 只做追加）", () => {
     expect(call).toBe(2)
     expect(promptsSeen[1]).toContain("unknown intent kind")
     expect(res.variants).toHaveLength(1)
+  })
+
+  it("V3_OPERATOR_STRICT_SCHEMA_HINT 仅在 strictPlanValidation: true 时注入 crossover 与 insightMapping", async () => {
+    const cfg = makeConfig({ gameVersion: "v4.0.0" })
+    const hStar = {
+      ...makeGeneral({ intentId: "setup" }),
+      context: { gameVersion: "v4.0.0", deckCode: OWN_DECK, opponent: { kind: "unknown_deck" } },
+    }
+    hStar.planId = computePlanId(hStar as unknown as PlanIdInput)
+    const parentB = {
+      ...makeGeneral({ intentId: "pressure", rulePriority: 70, extraRule: true }),
+      context: { gameVersion: "v4.0.0", deckCode: OWN_DECK, opponent: { kind: "unknown_deck" } },
+    }
+    parentB.planId = computePlanId(parentB as unknown as PlanIdInput)
+    const insight = {
+      schema: V3_META_INSIGHT_SCHEMA,
+      convergence: "stagnation",
+      strongComponents: ["opening"],
+      blindSpots: ["validation"],
+      directions: [{ id: "D1", name: "valid kind", rationale: "r", changes: ["keep enum valid"] }],
+      publicSummary: "public summary",
+    } as unknown as V3MetaInsight
+
+    const crossOff: string[] = []
+    const mapOff: string[] = []
+    const opsOff = createV3PopulationOperators({
+      config: cfg,
+      prompts: PROMPTS,
+      ownCardFaces: "卡面",
+      repairs: 0,
+      llm: async (req) => {
+        if (req.system.startsWith(PROMPTS.crossover)) crossOff.push(req.system)
+        else mapOff.push(req.system)
+        return { content: "not-json" }
+      },
+    })
+    await expect(opsOff.crossoverRaw({
+      parentA: { planId: hStar.planId, plan: hStar as unknown as GamePlanV1 },
+      parentB: { planId: parentB.planId, plan: parentB as unknown as GamePlanV1 },
+    })).rejects.toThrow()
+    await expect(opsOff.insightMappingRaw({
+      count: 1,
+      insight,
+      ownCardFaces: "卡面",
+      hStar: { planId: hStar.planId, plan: hStar as unknown as GamePlanV1 },
+    })).rejects.toThrow()
+    expect(crossOff[0]).toBe(PROMPTS.crossover)
+    expect(crossOff[0]).not.toContain(V3_OPERATOR_STRICT_SCHEMA_HINT)
+    expect(mapOff[0]).toBe(PROMPTS.insightMapping)
+    expect(mapOff[0]).not.toContain(V3_OPERATOR_STRICT_SCHEMA_HINT)
+
+    const crossOn: string[] = []
+    const mapOn: string[] = []
+    const opsOn = createV3PopulationOperators({
+      config: cfg,
+      prompts: PROMPTS,
+      ownCardFaces: "卡面",
+      repairs: 0,
+      strictPlanValidation: true,
+      llm: async (req) => {
+        if (req.system.startsWith(PROMPTS.crossover)) crossOn.push(req.system)
+        else mapOn.push(req.system)
+        return { content: "not-json" }
+      },
+    })
+    await expect(opsOn.crossoverRaw({
+      parentA: { planId: hStar.planId, plan: hStar as unknown as GamePlanV1 },
+      parentB: { planId: parentB.planId, plan: parentB as unknown as GamePlanV1 },
+    })).rejects.toThrow()
+    await expect(opsOn.insightMappingRaw({
+      count: 1,
+      insight,
+      ownCardFaces: "卡面",
+      hStar: { planId: hStar.planId, plan: hStar as unknown as GamePlanV1 },
+    })).rejects.toThrow()
+    expect(crossOn[0]).toBe(`${PROMPTS.crossover}\n\n${V3_OPERATOR_STRICT_SCHEMA_HINT}`)
+    expect(mapOn[0]).toBe(`${PROMPTS.insightMapping}\n\n${V3_OPERATOR_STRICT_SCHEMA_HINT}`)
   })
 })

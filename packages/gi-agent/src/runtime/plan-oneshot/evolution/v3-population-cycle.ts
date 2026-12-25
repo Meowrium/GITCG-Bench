@@ -836,6 +836,25 @@ export function populationOperatorSeed(runId: string, pairedKey?: string, overri
   return override ?? Number.parseInt(createHash("sha256").update(pairedKey ?? runId).digest("hex").slice(0, 8), 16)
 }
 
+/**
+ * Extract the unconditional default opener `characterDefId` from `plan.opening.chooseActive`.
+ * Skips conditional entries (`when` is a non-empty array); if every entry is conditional,
+ * falls back to the last numeric `characterDefId` (or `null` when none is present).
+ */
+export function defaultOpenerCharacterIdOf(plan: unknown): number | null {
+  const chooseActive = (plan as { opening?: { chooseActive?: unknown } } | null | undefined)?.opening?.chooseActive
+  if (!Array.isArray(chooseActive)) return null
+  let fallback: number | null = null
+  for (const entry of chooseActive) {
+    if (!entry || typeof entry !== "object") continue
+    const rec = entry as { characterDefId?: unknown; when?: unknown }
+    if (typeof rec.characterDefId !== "number" || !Number.isFinite(rec.characterDefId)) continue
+    if (!Array.isArray(rec.when) || rec.when.length === 0) return rec.characterDefId
+    fallback = rec.characterDefId
+  }
+  return fallback
+}
+
 export async function runV3PopulationCycle(input: V3PopCycleInput): Promise<V3PopCycleResult> {
   const { config, seedPools, outDir, ports } = input
   const populationRaw = config.population
@@ -1454,8 +1473,8 @@ export async function runV3PopulationCycle(input: V3PopCycleInput): Promise<V3Po
     const artifact = authored.value
     mechanisms.push(topologyOf(artifact).summaryLine)
     if (input.stratifiedDiversity === true) {
-      const lead = (artifact.plan as { opening?: { chooseActive?: Array<{ characterDefId?: unknown }> } } | undefined)?.opening?.chooseActive?.[0]?.characterDefId
-      if (typeof lead === "number" && !openers.includes(lead)) openers.push(lead)
+      const lead = defaultOpenerCharacterIdOf(artifact.plan)
+      if (lead !== null && !openers.includes(lead)) openers.push(lead)
     }
     // 血缘：起草也要记（否则 ME 看不到候选从哪来）
     await recordLineage(artifact, 0, "author", [])

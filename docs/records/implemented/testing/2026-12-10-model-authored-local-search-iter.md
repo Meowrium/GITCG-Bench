@@ -20,7 +20,7 @@ Status: implemented — 已完成 `LocalSearchV1` 运行时/校验/补丁组件�
 
 ### 真实三轮迭代演进与 768 局实测结果
 
-[主实验报告](../../../../packages/gi-agent/output/local-search-iter-01/report.json)与[实测台账](../../../../packages/gi-agent/output/local-search-iter-01/budget/ledger.json)显示：3 轮修改均在首轮尝试即一次通过校验（合计 3 笔请求、`callsReserved=3`、`callsSettled=3`、`openCalls=0`、`openGames=0`、`gamesSettled=768`），累计消耗 57,466 token（含推理 44,887 token），实际结算费用 **¥0.389538**（远低于 ¥10 上限）。三轮演进与各臂指标如下：
+主实验报告（`packages/gi-agent/output/local-search-iter-01/report.json`）与实测台账（`packages/gi-agent/output/local-search-iter-01/budget/ledger.json`）显示：3 轮修改均在首轮尝试即一次通过校验（合计 3 笔请求、`callsReserved=3`、`callsSettled=3`、`openCalls=0`、`openGames=0`、`gamesSettled=768`），累计消耗 57,466 token（含推理 44,887 token），实际结算费用 **¥0.389538**（远低于 ¥10 上限）。三轮演进与各臂指标如下：
 
 | 轮次 / 臂 | 组合标识 | 关键结构与策略改动 | 64 局证据池得分率 | 128 局未见评分池胜/负（得分率） | 相对 `base` 差值（95% 区间，百分点） | 搜索运行 / 改写次数（128 局） | 无立本空花 `330002 -> end`（128 局） |
 |---|---|---|---:|---:|---:|---:|---:|
@@ -29,7 +29,7 @@ Status: implemented — 已完成 `LocalSearchV1` 运行时/校验/补丁组件�
 | `r1` | `1d1de4ed95f9` | 针对 `r0` 过度改写诊断，收窄为 `on_dice_producer`、移除 `switchActive`、`depth=2, beam=3, maxNodes=12, cap=6, oppReply=false, margin=6`、提升 `diceGainUtilizationBonus=5` | 75.00% | 94 / 34（73.44%） | +2.34（[0.00, +6.25]） | 247 / 77 | 32 |
 | `r2` | `d7912f2d7c3b` | 针对 `r1` 样本负局中的 `playCard -> declareEnd` 移除 `declareEnd` 候选，只保留 `useSkill/playCard/elementalTuning` | 75.00% | 92 / 36（71.88%） | +0.78（[−2.34, +4.69]） | 135 / 40 | 48 |
 
-在 128 局未见开发池按对手拆分中，`r1` 相比 `base` 在 `train`（62.50% vs 59.38%，+3.13 pp）、`pub-a`（93.75% vs 87.50%，+6.25 pp）、`pub-b`（87.50% vs 87.50%，0.00 pp）与 `mirror`（50.00% vs 50.00%，0.00 pp）上整体净胜 3 局；而 `r2` 相对 `r1` 下降 1.56 个百分点（`pub-a` 93.75% 回落至 84.38%，95% 区间 `[−3.91, 0.00]` pp），证伪了 `r2` 禁用 `declareEnd` 候选的假设——恰恰需要允许局部搜索在无可用后续时把无效产骰盖牌改写为 `declareEnd`。详细提案正文见 [r0 回复](../../../../packages/gi-agent/output/local-search-iter-01/rounds/r0/reply-1.json)、[r1 回复](../../../../packages/gi-agent/output/local-search-iter-01/rounds/r1/reply-1.json)与 [r2 回复](../../../../packages/gi-agent/output/local-search-iter-01/rounds/r2/reply-1.json)。
+在 128 局未见开发池按对手拆分中，`r1` 相比 `base` 在 `train`（62.50% vs 59.38%，+3.13 pp）、`pub-a`（93.75% vs 87.50%，+6.25 pp）、`pub-b`（87.50% vs 87.50%，0.00 pp）与 `mirror`（50.00% vs 50.00%，0.00 pp）上整体净胜 3 局；而 `r2` 相对 `r1` 下降 1.56 个百分点（`pub-a` 93.75% 回落至 84.38%，95% 区间 `[−3.91, 0.00]` pp），证伪了 `r2` 禁用 `declareEnd` 候选的假设——恰恰需要允许局部搜索在无可用后续时把无效产骰盖牌改写为 `declareEnd`。详细提案正文见 r0 回复（`packages/gi-agent/output/local-search-iter-01/rounds/r0/reply-1.json`）、r1 回复（`packages/gi-agent/output/local-search-iter-01/rounds/r1/reply-1.json`）与 r2 回复（`packages/gi-agent/output/local-search-iter-01/rounds/r2/reply-1.json`）。
 
 ## Alternatives considered
 

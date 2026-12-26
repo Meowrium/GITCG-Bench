@@ -948,6 +948,83 @@ export interface DiceQualityMetrics {
   qualityScore: number
 }
 
+function buildDicePool(diceValues: readonly number[], fallbackOmniCount = 0): {
+  diceCounts: Map<number, number>
+  omniAvailable: number
+} {
+  const diceCounts = new Map<number, number>()
+  let omniAvailable = 0
+  if (diceValues.length > 0) {
+    for (const d of diceValues) {
+      const key = Number(d)
+      if (!Number.isFinite(key)) continue
+      if (key === DiceType.Omni) {
+        omniAvailable++
+      } else if (key >= DiceType.Cryo && key <= DiceType.Dendro) {
+        diceCounts.set(key, (diceCounts.get(key) ?? 0) + 1)
+      }
+    }
+  } else if (fallbackOmniCount > 0) {
+    omniAvailable = fallbackOmniCount
+  }
+  return { diceCounts, omniAvailable }
+}
+
+function candidateDeficitByElement(
+  cost: Map<number, number>,
+  diceValues: readonly number[],
+  fallbackOmniCount: number,
+): Map<number, number> {
+  const { diceCounts, omniAvailable } = buildDicePool(diceValues, fallbackOmniCount)
+  let remainingOmni = omniAvailable
+  const deficits = new Map<number, number>()
+  // 1) Specific elements (1..7)
+  for (const [type, count] of cost) {
+    if (type < DiceType.Cryo || type > DiceType.Dendro) continue
+    const available = diceCounts.get(type) ?? 0
+    if (available >= count) {
+      diceCounts.set(type, available - count)
+      continue
+    }
+    diceCounts.set(type, 0)
+    const shortfall = count - available
+    const omniUsed = Math.min(remainingOmni, shortfall)
+    remainingOmni -= omniUsed
+    const missing = shortfall - omniUsed
+    if (missing > 0) deficits.set(type, (deficits.get(type) ?? 0) + missing)
+  }
+  // 2) ALIGNED (8): any single remaining element + remaining omni
+  const alignedNeeded = cost.get(DiceType.Aligned) ?? 0
+  if (alignedNeeded > 0) {
+    let bestSingle = 0
+    let bestElem = 0
+    for (let elem = DiceType.Cryo; elem <= DiceType.Dendro; elem++) {
+      const avail = diceCounts.get(elem) ?? 0
+      if (avail > bestSingle) {
+        bestSingle = avail
+        bestElem = elem
+      }
+    }
+    const useSingle = Math.min(bestSingle, alignedNeeded)
+    if (bestElem > 0) diceCounts.set(bestElem, bestSingle - useSingle)
+    const shortfall = alignedNeeded - useSingle
+    const omniUsed = Math.min(remainingOmni, shortfall)
+    remainingOmni -= omniUsed
+    const missing = shortfall - omniUsed
+    if (missing > 0) deficits.set(DiceType.Aligned, missing)
+  }
+  // 3) VOID (0): any remaining dice (specific + omni)
+  const voidNeeded = cost.get(DiceType.Void) ?? 0
+  if (voidNeeded > 0) {
+    let remainingDice = remainingOmni
+    for (const avail of diceCounts.values()) remainingDice += avail
+    const missing = Math.max(0, voidNeeded - remainingDice)
+    if (missing > 0) deficits.set(DiceType.Void, missing)
+  }
+  // ENERGY (9) and LEGEND (10) are not dice costs and are skipped.
+  return deficits
+}
+
 export function computeDiceQualityMetrics(digest: PolicyTurnDigest): DiceQualityMetrics {
   const summary = digest.resource_summary as Record<string, unknown>
   const totalDice = safeNumber(summary.dice_count)
@@ -957,20 +1034,16 @@ export function computeDiceQualityMetrics(digest: PolicyTurnDigest): DiceQuality
     : []
 
   const deficitByElement: Record<number, number> = {}
-  let totalDeficit = 0
   for (const candidate of digest.candidate_actions) {
     if (candidate.is_valid === false) continue
     if (candidate.action_case === "elementalTuning" || candidate.action_case === "declareEnd") continue
     const cost = buildCostMapFromCandidate(candidate)
-    for (const [type, count] of cost) {
-      const current = deficitByElement[type] ?? 0
-      const deficit = Math.max(0, count - (deficitByElement[type] ?? 0))
-      if (deficit > 0) {
-        deficitByElement[type] = Math.max(current, count)
-        totalDeficit += deficit
-      }
+    const candidateDeficits = candidateDeficitByElement(cost, diceValues, omniCount)
+    for (const [type, missing] of candidateDeficits) {
+      deficitByElement[type] = Math.max(deficitByElement[type] ?? 0, missing)
     }
   }
+  const totalDeficit = Object.values(deficitByElement).reduce((sum, v) => sum + v, 0)
 
   let unlockPotential = 0
   const activeElement = activeCharacterElementFromDigest(digest)
@@ -992,7 +1065,6 @@ export function computeDiceQualityMetrics(digest: PolicyTurnDigest): DiceQuality
     }
   }
 
-  const maxDeficit = Math.max(totalDeficit, 1)
   const qualityScore = totalDice > 0
     ? Math.max(0, Math.min(1, 1 - totalDeficit / (totalDice * 2) + omniCount / totalDice * 0.5))
     : 0
@@ -1006,7 +1078,7 @@ export function computeDiceQualityMetrics(digest: PolicyTurnDigest): DiceQuality
   }
 }
 
-function buildCostMapFromCandidate(candidate: PolicyCandidateAction): Map<number, number> {
+export function buildCostMapFromCandidate(candidate: PolicyCandidateAction): Map<number, number> {
   const result = new Map<number, number>()
   const requiredCost = Array.isArray(candidate.required_cost)
     ? candidate.required_cost
@@ -1016,34 +1088,53 @@ function buildCostMapFromCandidate(candidate: PolicyCandidateAction): Map<number
     const type = Number((item as Record<string, unknown>).type ?? 0)
     const count = Number((item as Record<string, unknown>).count ?? 0)
     if (!Number.isFinite(type) || !Number.isFinite(count) || count <= 0) continue
-    result.set(type, count)
+    if (type === DiceType.Energy || type === DiceType.Legend) continue
+    result.set(type, (result.get(type) ?? 0) + count)
   }
   return result
 }
 
-function hasPayableDiceCost(cost: Map<number, number>, diceValues: readonly number[]): boolean {
-  let omniAvailable = 0
-  const diceCounts = new Map<number, number>()
-  for (const d of diceValues) {
-    const key = Number(d)
-    diceCounts.set(key, (diceCounts.get(key) ?? 0) + 1)
-    if (key === 8) omniAvailable++
-  }
+export function hasPayableDiceCost(cost: Map<number, number>, diceValues: readonly number[]): boolean {
+  const { diceCounts, omniAvailable } = buildDicePool(diceValues)
   let remainingOmni = omniAvailable
+  // 1) Specific element costs (1..7); fill shortfall from omni.
   for (const [type, count] of cost) {
-    let needed = count
+    if (type < DiceType.Cryo || type > DiceType.Dendro) continue
     const available = diceCounts.get(type) ?? 0
-    if (available >= needed) {
-      needed = 0
+    if (available >= count) {
+      diceCounts.set(type, available - count)
     } else {
-      needed -= available
-      if (remainingOmni >= needed) {
-        remainingOmni -= needed
-        needed = 0
+      const shortfall = count - available
+      diceCounts.set(type, 0)
+      if (remainingOmni < shortfall) return false
+      remainingOmni -= shortfall
+    }
+  }
+  // 2) ALIGNED (8): any single remaining color + remaining omni.
+  const alignedNeeded = cost.get(DiceType.Aligned) ?? 0
+  if (alignedNeeded > 0) {
+    let bestSingle = 0
+    let bestElem = 0
+    for (let elem = DiceType.Cryo; elem <= DiceType.Dendro; elem++) {
+      const avail = diceCounts.get(elem) ?? 0
+      if (avail > bestSingle) {
+        bestSingle = avail
+        bestElem = elem
       }
     }
-    if (needed > 0) return false
+    if (bestSingle + remainingOmni < alignedNeeded) return false
+    const useSingle = Math.min(bestSingle, alignedNeeded)
+    if (bestElem > 0) diceCounts.set(bestElem, bestSingle - useSingle)
+    remainingOmni -= (alignedNeeded - useSingle)
   }
+  // 3) VOID (0): any remaining dice (specific + omni).
+  const voidNeeded = cost.get(DiceType.Void) ?? 0
+  if (voidNeeded > 0) {
+    let totalRemaining = remainingOmni
+    for (const avail of diceCounts.values()) totalRemaining += avail
+    if (totalRemaining < voidNeeded) return false
+  }
+  // 4) ENERGY (9) and LEGEND (10) are not dice costs.
   return true
 }
 

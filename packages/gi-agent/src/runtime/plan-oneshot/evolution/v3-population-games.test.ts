@@ -32,7 +32,13 @@ import type { V3ConfigV1, V3OpponentV1 } from "./v3-config.js"
 import type { V3PopArtifact, V3PopResult } from "./v3-population-cycle.js"
 import { loadPortfolioWithValidation } from "../portfolio.js"
 import { behaviorIdOf } from "./v4-behavior-id.js"
-import { createV3PopulationGamePorts, V3_POP_RUN_DIRS } from "./v3-population-games.js"
+import {
+  createV3PopulationGamePorts,
+  fallbackRateOfSummaries,
+  metricsOfEvidence,
+  V3_POP_RUN_DIRS,
+} from "./v3-population-games.js"
+import { judgeV3SinglesRefresh, screenV3QuickCrashFilter } from "./v3-population-cycle.js"
 
 const DECK = "APBw4CAOAABA8Y4PCBDg9JcPCUBw9b0PDFAg9sIPDIGQCskQDKHQC80QDbHQDt8QDeAA"
 const root = mkdtempSync(join(tmpdir(), "v3-pop-games-"))
@@ -543,4 +549,56 @@ describe("真实指标集端到端（不 mock 装载器）", () => {
     expect(trace.entries.length).toBeGreaterThan(0)
     expect(trace.entries.every((e) => e.sigHash !== undefined && e.stateSignature === undefined)).toBe(true)
   }, 240_000)
+
+  it("P0-6：fallbackRateOfSummaries / metricsOfEvidence 回填 fallbackRate 并联动崩溃过滤与 Singles 回退守卫", () => {
+    expect(fallbackRateOfSummaries([])).toBeNull()
+    expect(fallbackRateOfSummaries([
+      { games: 10, fallbackRate: 0.5 },
+      { games: 10, fallbackRate: 0.6 },
+    ])).toBeCloseTo(0.55)
+    expect(fallbackRateOfSummaries([
+      { actionDecisionCounts: { total: 40, fallback: 22 } },
+      { actionDecisionCounts: { total: 60, fallback: 33 } },
+    ])).toBeCloseTo(0.55)
+
+    const evidence = fakeEvidence([]) as never
+    const metrics = metricsOfEvidence(evidence, [], 0.55)
+    expect(metrics.fallbackRate).toBe(0.55)
+
+    const crash = screenV3QuickCrashFilter({
+      candidates: [
+        { candidateId: "bad", winRate: 0.3, fallbackRate: Number(metrics.fallbackRate) },
+        { candidateId: "ok", winRate: 0.6, fallbackRate: 0.02 },
+      ],
+      parentBaselineWinRate: 0.5,
+    })
+    expect(crash.culled.map((c) => c.candidateId)).toEqual(["bad"])
+    expect(crash.culled[0]!.reason).toContain("fallbackRate")
+
+    const pairedGames = [1, 2, 3, 4].flatMap((seed) => ([
+      { opponentId: "ref-a", seed, planSide: 0 as const, winner: 0 as const, rounds: 5 },
+      { opponentId: "ref-a", seed, planSide: 1 as const, winner: 1 as const, rounds: 5 },
+    ]))
+    const judge = judgeV3SinglesRefresh({
+      champion: {
+        behaviorId: "champ",
+        stage: "confirm",
+        opponentIds: ["ref-a"],
+        games: pairedGames,
+        trainingDirs: [],
+        metrics: metricsOfEvidence(evidence, [], 0.01),
+      },
+      published: {
+        behaviorId: "pub",
+        stage: "confirm",
+        opponentIds: ["ref-a"],
+        games: pairedGames,
+        trainingDirs: [],
+        metrics: metricsOfEvidence(evidence, [], 0.55),
+      },
+      opponents: [OPPONENTS[0]!],
+    })
+    expect(judge.adopt).toBe(false)
+    expect(judge.guard).toBe("fallback-regressed")
+  })
 })

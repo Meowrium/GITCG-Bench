@@ -188,7 +188,20 @@ export async function evolveV3(options: V3CliOptions) {
   const paths = v3ResolvePathsOf(configIn, options.workspaceRoot)
   const seedBytes = await readFile(paths.seedPools)
   const poolConfig = assertSeedPoolsV1(JSON.parse(seedBytes.toString("utf8")))
-  const comparison = options.comparisonManifest ? await preflightV3Comparison(options.comparisonManifest, configIn, options.workspaceRoot, poolConfig) : null
+  const isPopulationArm = v3ArmPartsOf(configIn.arm).population
+  if (!isPopulationArm) {
+    const unsupportedFlags: string[] = []
+    if (options.strictPlanValidation === true) unsupportedFlags.push("--strict-plan-validation")
+    if (options.stratifiedDiversity === true) unsupportedFlags.push("--stratified-diversity")
+    if (options.includeMechanismTelemetry === true) unsupportedFlags.push("--include-mechanism-telemetry")
+    if (options.me2NarrowGlobalGuard === true) unsupportedFlags.push("--me2-narrow-global-guard")
+    if (unsupportedFlags.length > 0) {
+      throw new Error(`flag(s) ${unsupportedFlags.join(", ")} are only supported for population arms (arm=${configIn.arm})`)
+    }
+  }
+  // Compare against parsedConfig before applying CLI-only telemetry overrides so
+  // --v3-telemetry-* flags do not break --comparison-manifest configId identity.
+  const comparison = options.comparisonManifest ? await preflightV3Comparison(options.comparisonManifest, parsedConfig, options.workspaceRoot, poolConfig) : null
   const routeA = comparison?.schema === "v4-route-a-freeze/1"
   if (configIn.arm === "v4-me-mental" && !routeA) throw new Error("v4-me-mental requires route A registration")
   const validation = validateV3Config(configIn, { workspaceRoot: options.workspaceRoot, seedPools: poolConfig, trainingOnly: routeA })
@@ -222,7 +235,7 @@ export async function evolveV3(options: V3CliOptions) {
   const effectiveRewriteTurns = v3EffectiveRewriteTurnsOf(configIn)
   const effectiveModelBudgets = v3EffectiveModelBudgetsOf(configIn)
   const effectiveTraceSignatures = options.traceSignatures ?? configIn.traceSignatures ?? "full"
-  const record = { arm: configIn.arm, authorTurns: effectiveAuthorTurns, fastTurns: effectiveFastTurns, rewriteTurns: effectiveRewriteTurns, modelBudgets: effectiveModelBudgets, traceSignatures: effectiveTraceSignatures, ...(options.strictPlanValidation === true ? { strictPlanValidation: true } : {}), ...(options.stratifiedDiversity === true ? { stratifiedDiversity: true } : {}), ...(options.includeMechanismTelemetry === true ? { includeMechanismTelemetry: true } : {}), ...(options.me2NarrowGlobalGuard === true ? { me2NarrowGlobalGuard: true } : {}), ...(comparison ? { comparisonSha256: comparison.sha256 } : {}), configId: v3ConfigIdOf(configIn), manifestSha256: digest(manifestBytes), gameCostUpperBound: validation.gameCost, poolSha256: digest(seedBytes), metricSha256: digest(metricBytes), referenceSha256: Object.fromEntries(Array.from(frozen, ([id, bytes]) => [id, digest(bytes)])), caps: configIn.caps, warnings: validation.warnings }
+  const record = { arm: configIn.arm, authorTurns: effectiveAuthorTurns, fastTurns: effectiveFastTurns, rewriteTurns: effectiveRewriteTurns, modelBudgets: effectiveModelBudgets, traceSignatures: effectiveTraceSignatures, ...(options.telemetryTool === true ? { telemetryTool: true } : {}), ...(options.telemetryPush === true ? { telemetryPush: true } : {}), ...(options.strictPlanValidation === true ? { strictPlanValidation: true } : {}), ...(options.stratifiedDiversity === true ? { stratifiedDiversity: true } : {}), ...(options.includeMechanismTelemetry === true ? { includeMechanismTelemetry: true } : {}), ...(options.me2NarrowGlobalGuard === true ? { me2NarrowGlobalGuard: true } : {}), ...(comparison ? { comparisonSha256: comparison.sha256 } : {}), configId: v3ConfigIdOf(parsedConfig), manifestSha256: digest(manifestBytes), gameCostUpperBound: validation.gameCost, poolSha256: digest(seedBytes), metricSha256: digest(metricBytes), referenceSha256: Object.fromEntries(Array.from(frozen, ([id, bytes]) => [id, digest(bytes)])), caps: configIn.caps, warnings: validation.warnings }
   const policy = options.costPolicy ? parseCostAuthorization(JSON.parse(await readFile(options.costPolicy, "utf8")), Object.values(configIn.models).map(ref => ref.model)) : {}
   if (!options.execute) return { preflight: record, executed: false }
   const providers = v3RunProviders(configIn.models, process.env, options.costPolicy ? policy : undefined)

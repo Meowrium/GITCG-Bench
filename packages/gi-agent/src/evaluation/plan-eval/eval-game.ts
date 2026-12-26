@@ -51,7 +51,8 @@ export interface EvalConfig {
   tau: number
   determinizations: number
   simulations: number
-  timeBudgetMs: number
+  timeBudgetMs?: number | undefined
+  seed?: number
 }
 
 /**
@@ -634,6 +635,27 @@ export function tallyDecisionPoint(tally: DecisionPointTally, outcome: DecisionP
   if (outcome.isBlunder) tally.blunders++
 }
 
+export function chosenRankOf(
+  oracle: Pick<OracleSearchResultView, "visitDistribution" | "meanQ">,
+  chosenIndex: number,
+): number | null {
+  if (!Number.isInteger(chosenIndex) || chosenIndex < 0 || chosenIndex >= oracle.visitDistribution.length) {
+    return null
+  }
+  const order = oracle.visitDistribution.map((_, i) => i)
+  order.sort((a, b) => {
+    const va = Number.isFinite(oracle.visitDistribution[a]) ? oracle.visitDistribution[a]! : -Infinity
+    const vb = Number.isFinite(oracle.visitDistribution[b]) ? oracle.visitDistribution[b]! : -Infinity
+    if (vb !== va) return vb - va
+    const qa = Number.isFinite(oracle.meanQ[a]) ? oracle.meanQ[a]! : -Infinity
+    const qb = Number.isFinite(oracle.meanQ[b]) ? oracle.meanQ[b]! : -Infinity
+    if (qb !== qa) return qb - qa
+    return a - b
+  })
+  const rank = order.indexOf(chosenIndex)
+  return rank >= 0 ? rank : null
+}
+
 export function ruleKeyOf(e: PlanTraceEntry): string | null {
   if (!e.matchedRule) return null
   // 拼键统一走 rule-key.ts（组合模式条目带层前缀；旧格式逐字节不变）
@@ -643,6 +665,7 @@ export function ruleKeyOf(e: PlanTraceEntry): string | null {
     phaseId: e.phaseId,
     layer: e.matchedRule.layer,
     layerLabel: e.matchedRule.layerLabel,
+    intentId: e.matchedRule.intentId,
   })
 }
 
@@ -734,6 +757,7 @@ export async function evalGameDir(
         determinizations: cfg.determinizations,
         simulations: cfg.simulations,
         timeBudgetMs: cfg.timeBudgetMs,
+        ...(cfg.seed !== undefined ? { seed: cfg.seed + entry.seq } : {}),
       },
     })
     // 2026-10-23：引擎侧 useSkill 目标 / 调和弃牌的换算表按本决策点的暂停状态现算
@@ -772,7 +796,7 @@ export async function evalGameDir(
       chosen: entry.chosen,
       oracleBest: JSON.stringify(summarizeEngineAction(res.rootActions[res.bestActionIndex] ?? { type: "none" }, defIdOf)),
       chosenInRoot: outcome.chosenIndex >= 0,
-      chosenRank: outcome.chosenIndex >= 0 ? outcome.chosenIndex : null,
+      chosenRank: chosenRankOf(res, outcome.chosenIndex),
       visitGap: outcome.visitGap,
       isDivergence: outcome.isDivergence,
       isBlunder: outcome.isBlunder,

@@ -229,7 +229,7 @@ export async function evaluateCounterfactualClaim(raw: unknown, ctx: CfClaimCont
   const engine = point.side === ctx.side
     ? ctx.engine
     : { ...ctx.engine }
-  const actions = await engineActions(engine, point.state)
+  const { actions, slate } = await engineActions(engine, point.state)
   const action = descriptionOf(claim.intervention)
   const resolution = resolveCfCandidate(actions, { kind: "actionDescription", action: action as never })
   if (!resolution.resolved) {
@@ -253,7 +253,7 @@ export async function evaluateCounterfactualClaim(raw: unknown, ctx: CfClaimCont
   }
   const outcome = await simulateCounterfactual(
     { entry: { seq: 0 }, state: point.state, side: point.side },
-    { kind: "actionIndex", actionIndex: resolution.index },
+    { kind: "actionIndex", actionIndex: resolution.index, slate },
     engine,
   )
   if (!outcome.feasible || outcome.deltas === null) {
@@ -288,13 +288,16 @@ export async function evaluateCounterfactualClaim(raw: unknown, ctx: CfClaimCont
   }
 }
 
-async function engineActions(engine: CfEngine, state: GameState) {
+async function engineActions(engine: CfEngine, state: GameState): Promise<{
+  actions: Awaited<ReturnType<CfEngine["legalActions"]>>
+  slate: "full" | "valid"
+}> {
   const allActions = engine.allActions
-  if (allActions === undefined) return engine.legalActions(state)
+  if (allActions === undefined) return { actions: await engine.legalActions(state), slate: "valid" }
   try {
-    return await allActions(state)
+    return { actions: await allActions(state), slate: "full" }
   } catch {
-    return engine.legalActions(state)
+    return { actions: await engine.legalActions(state), slate: "valid" }
   }
 }
 

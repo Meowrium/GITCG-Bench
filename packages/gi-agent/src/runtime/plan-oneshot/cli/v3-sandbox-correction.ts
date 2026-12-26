@@ -2426,7 +2426,7 @@ const DRAW_PROB_KEYS: ReadonlySet<string> = new Set([
   "action", "tool", "reason", "groups", "combine", "openingDraw", "mulligan", "extraDraws", "poolExcludeDefIds",
 ])
 const OPP_PROB_KEYS: ReadonlySet<string> = new Set([
-  "action", "tool", "reason", "targets", "scenarios",
+  "action", "tool", "reason", "targets", "scenarios", "opponentId", "deckCode",
 ])
 
 export function parseV3ProbCommand(
@@ -2528,6 +2528,8 @@ export function parseV3ProbCommand(
         tool,
         input: {
           targets: raw.targets as CalcOppHoldProbInput["targets"],
+          ...(typeof raw.opponentId === "string" && raw.opponentId.length > 0 ? { opponentId: raw.opponentId } : {}),
+          ...(typeof raw.deckCode === "string" && raw.deckCode.length > 0 ? { deckCode: raw.deckCode } : {}),
           ...(raw.scenarios !== undefined ? { scenarios: raw.scenarios as CalcOppHoldProbInput["scenarios"] } : {}),
         },
       },

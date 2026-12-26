@@ -198,4 +198,75 @@ describe("V3 production entry", () => {
     expect("me2NarrowGlobalGuard" in omitted).toBe(false)
     expect(parseV3EvolutionArgs([...base, "--me2-narrow-global-guard"]).me2NarrowGlobalGuard).toBe(true)
   })
+
+  it("P1-5: allows --v3-telemetry-* with --comparison-manifest and rejects population-only flags on single-line arms", async () => {
+    const tmp = await mkdtemp(join(tmpdir(), "v3-cli-p15-"))
+    try {
+      const fixture = await buildV3SmokeInputs({ outRoot: tmp, rounds: 1, gamesPerOpponentPerRound: 32, caps: { games: 10000, tokens: 10000000, calls: 1000 } })
+      const arms = ["v3-mental", "v3-tool", "v3-me-mental", "v3-me-tool"] as const
+      const configs = arms.map((arm, i) => ({
+        ...fixture.config,
+        runId: `p15-cmp-${i}`,
+        outDir: `outputs/${arm}`,
+        arm,
+        comparisonGroup: "p15-cmp",
+        ...(i >= 2 ? { population: { n0: 4, k: 3, npop: 3, neRounds: 2, meRounds: 1, pcStart: 0.7, pcEnd: 0.5 } } : {}),
+      }))
+      const manifests = arms.map((arm) => `${arm}.json`)
+      for (const [i, file] of manifests.entries()) {
+        await writeFile(join(fixture.dir, file), JSON.stringify(configs[i]))
+      }
+      await writeFile(join(fixture.dir, "group.json"), JSON.stringify({ schema: "v3-comparison/1", manifests }))
+
+      const base = await evolveV3({
+        configPath: join(fixture.dir, manifests[3]!),
+        workspaceRoot: fixture.dir,
+        execute: false,
+        comparisonManifest: join(fixture.dir, "group.json"),
+      })
+      const withTelemetry = await evolveV3({
+        configPath: join(fixture.dir, manifests[3]!),
+        workspaceRoot: fixture.dir,
+        execute: false,
+        comparisonManifest: join(fixture.dir, "group.json"),
+        telemetryTool: true,
+        telemetryPush: true,
+      })
+      expect(withTelemetry.preflight?.configId).toBe(base.preflight?.configId)
+      expect(withTelemetry.preflight?.comparisonSha256).toBe(base.preflight?.comparisonSha256)
+      expect(withTelemetry.preflight).toMatchObject({ telemetryTool: true, telemetryPush: true })
+
+      const mentalBase = await evolveV3({
+        configPath: join(fixture.dir, manifests[2]!),
+        workspaceRoot: fixture.dir,
+        execute: false,
+        comparisonManifest: join(fixture.dir, "group.json"),
+      })
+      const mentalPush = await evolveV3({
+        configPath: join(fixture.dir, manifests[2]!),
+        workspaceRoot: fixture.dir,
+        execute: false,
+        comparisonManifest: join(fixture.dir, "group.json"),
+        telemetryPush: true,
+      })
+      expect(mentalPush.preflight?.configId).toBe(mentalBase.preflight?.configId)
+      expect(mentalPush.preflight?.comparisonSha256).toBe(mentalBase.preflight?.comparisonSha256)
+      expect(mentalPush.preflight).toMatchObject({ telemetryPush: true })
+
+      for (const opt of [
+        { strictPlanValidation: true },
+        { stratifiedDiversity: true },
+        { includeMechanismTelemetry: true },
+        { me2NarrowGlobalGuard: true },
+      ]) {
+        await expect(evolveV3({
+          configPath: join(fixture.dir, manifests[0]!),
+          workspaceRoot: fixture.dir,
+          execute: false,
+          comparisonManifest: join(fixture.dir, "group.json"),
+          ...opt,
+        })).rejects.toThrow(/only supported for population arms/)
+      }
+    } finally { await rm(tmp, { recursive: true, force: true }) }
+  })
 })

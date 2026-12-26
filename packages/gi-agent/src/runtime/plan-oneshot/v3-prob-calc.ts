@@ -1095,6 +1095,8 @@ export interface OppHoldScenarioSpec {
 export interface CalcOppHoldProbInput {
   readonly targets: readonly OppHoldTargetSpec[]
   readonly scenarios?: readonly OppHoldScenarioSpec[]
+  readonly opponentId?: string
+  readonly deckCode?: string
 }
 
 export interface OppHoldScenarioReading {

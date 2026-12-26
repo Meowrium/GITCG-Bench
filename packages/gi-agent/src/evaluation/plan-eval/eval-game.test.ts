@@ -30,8 +30,10 @@ import { describe, expect, it } from "vitest"
 import {
   assessOracleSearch,
   chosenEqualsEngine,
+  chosenRankOf,
   classifyDecisionPoint,
   createDecisionPointTally,
+  ruleKeyOf,
   tallyDecisionPoint,
   visitGapOf,
   type EngineActionSummary,
@@ -531,5 +533,28 @@ describe("tallyDecisionPoint：无效读数不进 comparable / divergence / blun
       tau: 0.1,
     }))
     expect(tally).toMatchObject({ comparablePoints: 1, divergences: 0, blunders: 0 })
+  })
+})
+
+describe("P1-3：ruleKeyOf 透传 intentId 与 chosenRankOf 按访问量降序排名", () => {
+  it("ruleKeyOf 对 intent 规则包含 intentId", () => {
+    const entry = {
+      matchedRule: { scope: "global", priority: 10, layer: "intent", intentId: "burst_phase" },
+      phaseId: null,
+    } as unknown as PlanTraceEntry
+    expect(ruleKeyOf(entry)).toBe("intent:burst_phase:global:10")
+  })
+
+  it("chosenRankOf 返回按访问量降序（并列按 meanQ 降序）的真实名次", () => {
+    const oracle = {
+      visitDistribution: [10, 50, 10, 30],
+      meanQ: [0.2, 0.8, 0.6, 0.5],
+    }
+    // Order: idx 1 (50) -> rank 0; idx 3 (30) -> rank 1; idx 2 (10, Q=0.6) -> rank 2; idx 0 (10, Q=0.2) -> rank 3
+    expect(chosenRankOf(oracle, 1)).toBe(0)
+    expect(chosenRankOf(oracle, 3)).toBe(1)
+    expect(chosenRankOf(oracle, 2)).toBe(2)
+    expect(chosenRankOf(oracle, 0)).toBe(3)
+    expect(chosenRankOf(oracle, -1)).toBeNull()
   })
 })

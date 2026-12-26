@@ -1,5 +1,5 @@
 import { expect, test } from "vitest"
-import { chooseSearchGuidedActionIndex } from "./policy-player-io.js"
+import { chooseSearchGuidedActionIndex, PolicyPlayerIO } from "./policy-player-io.js"
 import type { PolicyDecision } from "../policy/types.js"
 import type { SearchResult } from "../search/types.js"
 
@@ -133,4 +133,24 @@ test("chooseSearchGuidedActionIndex matches elemental tuning by sacrificed card 
   const chosen = chooseSearchGuidedActionIndex(validActions, decision, searchResults, 1)
 
   expect(chosen).toBe(0)
+})
+
+test("PolicyPlayerIO switchHands returns empty mulligan list when gameData.entities is absent (P1-2a)", async () => {
+  const io = new PolicyPlayerIO({
+    side: 0,
+    policy: { choose: () => ({ selectedCandidateId: null, ranked: [], macroPlanState: null, guidanceNotes: [] }) },
+  })
+  const resp = await io.rpc({
+    request: {
+      $case: "switchHands",
+      value: {
+        handCardDefinitionIds: [332001, 332002],
+        handCardEntityIds: [101, 102],
+      },
+    },
+  } as never)
+  expect(resp.response).toEqual({
+    $case: "switchHands",
+    value: { removedHandIds: [] },
+  })
 })

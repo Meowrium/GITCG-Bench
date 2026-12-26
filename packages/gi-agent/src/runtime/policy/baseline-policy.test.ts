@@ -26,7 +26,13 @@
 
 import { describe, expect, it } from "vitest"
 import { deriveGameSeeds } from "@gi-tcg/core"
-import { BaselinePolicy } from "./baseline-policy.js"
+import { DiceType } from "@gi-tcg/typings"
+import {
+  BaselinePolicy,
+  buildCostMapFromCandidate,
+  computeDiceQualityMetrics,
+  hasPayableDiceCost,
+} from "./baseline-policy.js"
 import { MctsPolicy } from "./mcts-policy.js"
 import { PolicyPlayerIO, type PolicyLike } from "../io/policy-player-io.js"
 import { mulberry32 } from "../io/random-player-io.js"
@@ -187,5 +193,67 @@ describe("PolicyPlayerIO 种子注入", () => {
     const config = (policy as unknown as { mctsConfig: { rng?: () => number } }).mctsConfig
     const expected = mulberry32(derivation.seeds.search)
     expect(config.rng?.()).toBe(expected())
+  })
+})
+
+describe("P1-1：computeDiceQualityMetrics / buildCostMapFromCandidate / hasPayableDiceCost", () => {
+  it("buildCostMapFromCandidate 累加同类型费用并跳过 ENERGY/LEGEND", () => {
+    const cost = buildCostMapFromCandidate({
+      action_case: "useSkill",
+      required_cost: [
+        { type: DiceType.Pyro, count: 1 },
+        { type: DiceType.Pyro, count: 2 },
+        { type: DiceType.Void, count: 1 },
+        { type: DiceType.Energy, count: 2 },
+        { type: DiceType.Legend, count: 1 },
+      ],
+    })
+    expect(cost.get(DiceType.Pyro)).toBe(3)
+    expect(cost.get(DiceType.Void)).toBe(1)
+    expect(cost.has(DiceType.Energy)).toBe(false)
+    expect(cost.has(DiceType.Legend)).toBe(false)
+  })
+
+  it("hasPayableDiceCost 正确处理 VOID、ALIGNED 与万能骰", () => {
+    // [3, 3, 3] pays 1 PYRO (3) + 2 VOID (0)
+    const cost = new Map<number, number>([
+      [DiceType.Pyro, 1],
+      [DiceType.Void, 2],
+    ])
+    expect(hasPayableDiceCost(cost, [DiceType.Pyro, DiceType.Pyro, DiceType.Pyro])).toBe(true)
+    expect(hasPayableDiceCost(cost, [DiceType.Pyro, DiceType.Hydro])).toBe(false)
+
+    // ALIGNED (8) = 3 requires 3 matching color + omni
+    const aligned = new Map<number, number>([[DiceType.Aligned, 3]])
+    expect(hasPayableDiceCost(aligned, [DiceType.Cryo, DiceType.Cryo, DiceType.Omni])).toBe(true)
+    expect(hasPayableDiceCost(aligned, [DiceType.Cryo, DiceType.Hydro, DiceType.Pyro])).toBe(false)
+  })
+
+  it("computeDiceQualityMetrics 在 8 枚万能骰下 deficit 为 0", () => {
+    const digest: PolicyTurnDigest = {
+      round: 1,
+      turn: 0,
+      self_summary: {},
+      opponent_summary: {},
+      resource_summary: {
+        dice_count: 8,
+        omni_count: 8,
+        dice_values: Array(8).fill(DiceType.Omni),
+      },
+      candidate_actions: [
+        {
+          action_case: "useSkill",
+          is_valid: true,
+          required_cost: [
+            { type: DiceType.Pyro, count: 3 },
+            { type: DiceType.Void, count: 2 },
+            { type: DiceType.Energy, count: 2 },
+          ],
+        },
+      ],
+    }
+    const metrics = computeDiceQualityMetrics(digest)
+    expect(metrics.deficitByElement).toEqual({})
+    expect(metrics.qualityScore).toBe(1)
   })
 })

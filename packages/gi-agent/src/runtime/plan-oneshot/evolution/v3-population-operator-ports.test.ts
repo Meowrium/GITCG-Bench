@@ -1224,4 +1224,146 @@ describe("旁档可被 auditV3ToolArm 读（不另造 schema）", () => {
     expect(seenUsers[1]).toContain("unknown intent kind")
     expect(artifacts).toHaveLength(1)
   })
+
+  it("P1-6: attributes crossover telemetry per parent, clears activeTelemetryGames on error, and resolves multi-opponent deck by opponentId", async () => {
+    const outDir = await makeDir()
+    const planA = makeGeneral("pa", 50)
+    const planB = makeGeneral("pb", 51)
+    const parentA = await makeParent(outDir, "pa", planA)
+    const parentB = await makeParent(outDir, "pb", planB)
+    const OPP_B = "AnDgyQkMApCw24gOCJCA6Z0OCaDQ6rMOC9Aw9rgPC9CA/rsQCyGwC7wQC7HAD8cQDPAA"
+    const multiOppConfig: V3ConfigV1 = {
+      ...makeConfig(),
+      arm: "v3-me-tool-prob",
+      telemetryTool: true,
+      telemetryPush: true,
+      evolutionOpponents: [{
+        id: "train-group",
+        opponents: [
+          { id: "opp-a", deckCode: OPP_A, planPath: "train/a.plan.json", planId: "bbbbbbbbbbb1" },
+          { id: "opp-b", deckCode: OPP_B, planPath: "train/b.plan.json", planId: "bbbbbbbbbbb2" },
+        ],
+      }],
+    }
+    const seenUsers: string[] = []
+    let failFirstCrossover = true
+    let call = 0
+    const ports = createV3PopulationOperatorPorts({
+      config: multiOppConfig,
+      workspaceRoot: outDir,
+      ledger,
+      ownCardFaces: "卡面",
+      telemetryGamesLoader: async ({ trainingDirs, plan }) => {
+        const key = trainingDirs[0] ?? ""
+        const opp = key === "dirA" ? "opp-alpha-only" : "opp-beta-only"
+        const count = key === "dirA" ? 6 : 8
+        const games = Array.from({ length: count }, (_, i) => ({
+          gameId: `g-${key}-${i}`,
+          planId: plan.planId,
+          opponent: opp,
+          outcome: i % 2 === 0 ? "win" as const : "loss" as const,
+          steps: [{
+            seq: i + 1,
+            round: 1,
+            phase: "action",
+            matchedBranches: [{ branchId: key === "dirA" ? "ruleA:10" : "ruleB:20" }],
+            firedBranchId: key === "dirA" ? "ruleA:10" : "ruleB:20",
+          }],
+        }))
+        return { games: games as never, errors: [] }
+      },
+      evidenceLoader: async (input) => ({
+        records: [{ planId: input.runDirs[0] === "dirA" ? planA.planId : planB.planId }],
+        report: { metrics: [] },
+        errors: [],
+        poolId: "E1",
+      }) as unknown as LoadV3EvolutionEvidenceResult,
+      llm: async (req) => {
+        seenUsers.push(req.user)
+        call += 1
+        if (call === 1 && failFirstCrossover) {
+          failFirstCrossover = false
+          throw new Error("boom-inside-crossover")
+        }
+        // On call 2, test calc_opp_hold_prob with opponentId on multi-opponent config
+        if (call === 2) {
+          return {
+            content: JSON.stringify({
+              action: "sandbox",
+              tool: "calc_opp_hold_prob",
+              opponentId: "opp-b",
+              targets: [{ kind: "bucket", bucket: "heal" }],
+            }),
+          }
+        }
+        // On call 3, test calc_opp_hold_prob WITHOUT opponentId => unavailable_input
+        if (call === 3) {
+          return {
+            content: JSON.stringify({
+              action: "sandbox",
+              tool: "calc_opp_hold_prob",
+              targets: [{ kind: "bucket", bucket: "heal" }],
+            }),
+          }
+        }
+        const merged = makeGeneral("pb", 50) as unknown as {
+          intents: Array<{ rules: Array<{ priority: number; when: unknown[]; reason: string }> }>
+        }
+        merged.intents[0]!.rules[0]!.priority = 6
+        merged.intents[0]!.rules[0]!.when = [{ field: "round", op: ">=", value: 2 }]
+        merged.intents[0]!.rules[0]!.reason = "combined intent rule"
+        return {
+          content: JSON.stringify({
+            schema: V3_CROSSOVER_RESULT_SCHEMA,
+            thoughtSummary: TH,
+            provenance: {
+              units: [
+                { path: "opening", from: "parentA" },
+                { path: "fallback", from: "parentB" },
+                { path: "rule:50", from: "parentA" },
+                { path: "intent:pb", from: "novel" },
+              ],
+              improvements: [{
+                path: "intent:pb",
+                rationale: "combine rule:50 from parentA with revised intent:pb based on E1 telemetry readings",
+                expectedEffect: "improve winRate over both parents",
+              }],
+            },
+            plan: merged,
+          }),
+        }
+      },
+    })
+
+    // First call throws inside LLM — finally must clear activeTelemetryGames
+    await expect(ports.crossover({
+      generation: 1,
+      neRound: 1,
+      parents: [parentA, parentB],
+      parentTrainingDirs: [["dirA"], ["dirB"]],
+      outDir,
+    })).rejects.toThrow(/boom-inside-crossover/)
+
+    // Verify dual-parent telemetry attribution: each parent receives its own game count (6 vs 8, not lumped as 14)
+    const firstUser = seenUsers[0]!
+    const telemetryBlocks = firstUser.split("# Temporal telemetry (filtered E_r summary)")
+    expect(telemetryBlocks).toHaveLength(3)
+    expect(telemetryBlocks[1]).toContain("games=6, decisions=6")
+    expect(telemetryBlocks[1]).not.toContain("games=14")
+    expect(telemetryBlocks[1]).not.toContain("games=8")
+    expect(telemetryBlocks[2]).toContain("games=8, decisions=8")
+    expect(telemetryBlocks[2]).not.toContain("games=14")
+
+    // Second crossover succeeds and resolves opp-b deck explicitly while rejecting omitted opponentId
+    const artifact = await ports.crossover({
+      generation: 1,
+      neRound: 2,
+      parents: [parentA, parentB],
+      parentTrainingDirs: [["dirA"], ["dirB"]],
+      outDir,
+    })
+    expect(artifact.plan).toBeDefined()
+    expect(seenUsers[2]).toContain("exact-hypergeom-opp/1")
+    expect(seenUsers[3]).toContain("unavailable_input")
+  })
 })

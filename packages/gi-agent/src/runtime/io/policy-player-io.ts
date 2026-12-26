@@ -706,7 +706,7 @@ export class PolicyPlayerIO implements PlayerIO {
 
     // Fallback: cost >= 3 heuristic
     const entities = this.gameData?.entities
-    if (!entities) return handEntityIds
+    if (!entities) return []
 
     const toRemove: number[] = []
     for (let i = 0; i < handDefIds.length; i++) {

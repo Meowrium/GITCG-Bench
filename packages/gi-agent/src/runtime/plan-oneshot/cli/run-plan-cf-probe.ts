@@ -42,6 +42,7 @@
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
+import { pathToFileURL } from "node:url"
 import { CURRENT_VERSION, type GameData, type GameState } from "@gi-tcg/core"
 import getData from "@gi-tcg/data"
 import type { AnyGamePlanV1V2 } from "../game-plan-v2.js"
@@ -51,6 +52,7 @@ import { loadAlignedGameInput } from "../../../evaluation/plan-eval/eval-game.js
 import { getCachedLegalActions, getCachedLegalActionsWithMeta } from "../../adapters/legal-actions-cache.js"
 import { SimAdapter } from "../../adapters/sim-adapter.js"
 import {
+  CF_PROBE_GUARDS,
   CF_PROBE_SCHEMA,
   balanceCfProbeAnswers,
   blindDigestOf,
@@ -109,6 +111,15 @@ function positiveInt(raw: string | undefined, flag: string, fallback: number): n
   return value
 }
 
+function nonNegativeInt(raw: string | undefined, flag: string): number {
+  if (raw === undefined) throw new Error(flag + " 需要参数\n" + CF_PROBE_USAGE)
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 0) {
+    throw new Error(flag + " 需为非负整数，得到：" + raw + "\n" + CF_PROBE_USAGE)
+  }
+  return value
+}
+
 export function parseCfProbeArgs(argv: readonly string[]): CfProbeCliArgs {
   const args = argv.filter((arg) => arg !== "--")
   let runDir = ""
@@ -149,7 +160,7 @@ export function parseCfProbeArgs(argv: readonly string[]): CfProbeCliArgs {
         throw new Error("--evidence 需为 engine-only|oracle，得到：" + raw + "\n" + CF_PROBE_USAGE)
       }
       evidence = raw
-    } else if (arg === "--seed-base") seedBase = positiveInt(next(), "--seed-base", 0) - 1
+    } else if (arg === "--seed-base") seedBase = nonNegativeInt(next(), "--seed-base")
     else if (arg.startsWith("--")) throw new Error("未知参数：" + arg + "\n" + CF_PROBE_USAGE)
     else if (runDir === "") runDir = arg
     else throw new Error("多余的位置参数：" + arg + "\n" + CF_PROBE_USAGE)
@@ -163,6 +174,7 @@ export function parseCfProbeArgs(argv: readonly string[]): CfProbeCliArgs {
 interface GameProbeInput {
   game: string
   state: GameState
+  side: 0 | 1
   seq: number
   matchedRule: string | null
   phaseId: string | null
@@ -187,11 +199,12 @@ function oracleArtifactsOf(gameDir: string): string[] {
   return readdirSync(gameDir).filter((name) => /^plan_eval.*\.json$/.test(name))
 }
 
-function chosenDescriptionOf(chosen: {
+export function chosenDescriptionOf(chosen: {
   actionCase: string
   skillDefId?: number
   cardDefId?: number
   targetDefId?: number
+  discardDefId?: number
 } | null): CfActionDescription | null {
   if (chosen === null) return null
   switch (chosen.actionCase) {
@@ -208,8 +221,8 @@ function chosenDescriptionOf(chosen: {
         ? { type: "switchActive", definitionId: chosen.targetDefId }
         : null
     case "elementalTuning":
-      return typeof chosen.cardDefId === "number"
-        ? { type: "elementalTuning", definitionId: chosen.cardDefId }
+      return typeof chosen.discardDefId === "number"
+        ? { type: "elementalTuning", definitionId: chosen.discardDefId }
         : null
     case "declareEnd":
       return { type: "declareEnd", definitionId: 0 }
@@ -218,9 +231,28 @@ function chosenDescriptionOf(chosen: {
   }
 }
 
-async function collectPoints(input: {
+export function q2AnswerOptionOf(bOppHpDelta: number, cOppHpDelta: number): "B" | "C" {
+  // oppHpDelta is totalHp(opp, after) - totalHp(opp, before), so more negative means more damage.
+  return bOppHpDelta < cOppHpDelta ? "B" : "C"
+}
+
+export function traceFileNameForSide(side: 0 | 1): string {
+  return side === 0 ? "plan_trace.json" : "plan_trace.side1.json"
+}
+
+export function actualActionLabelOf(
+  chosenLabel: CfActionDescription | null,
+  valid: readonly Parameters<typeof describeCfAction>[0][],
+  actualIndex: number,
+): string {
+  if (chosenLabel === null || actualIndex < 0 || actualIndex >= valid.length) return "unknown"
+  return describeCfAction(valid[actualIndex]!).label
+}
+
+export async function collectPoints(input: {
   runDir: string
   side: 0 | 1
+  evidence: "engine-only" | "oracle"
   games: number
   warnings: string[]
   oracleWarnings: string[]
@@ -231,17 +263,18 @@ async function collectPoints(input: {
   const points: GameProbeInput[] = []
   let gameCount = 0
   let pairCount = 0
+  const traceFileName = traceFileNameForSide(input.side)
   for (const game of dirs.slice(0, input.games)) {
     const gameDir = join(input.runDir, game)
     const artifacts = oracleArtifactsOf(gameDir)
-    if (artifacts.length > 0 && input.side === input.side) {
-      // §3.4：oracle 产物在局内 ⇒ 剔除此局（不影响其它局）
+    if (input.evidence !== "oracle" && artifacts.length > 0) {
+      // §3.4：engine-only 模式下局内含 oracle 产物 ⇒ 剔除此局（不影响其它局）
       input.oracleWarnings.push(game + " 含 oracle 产物 " + artifacts.join(",") + "，整局剔除")
       continue
     }
     let aligned: Awaited<ReturnType<typeof loadAlignedGameInput>>
     try {
-      aligned = await loadAlignedGameInput(gameDir)
+      aligned = await loadAlignedGameInput(gameDir, { traceFileName })
     } catch (error) {
       input.warnings.push(game + " 读取对齐底座失败：" + (error instanceof Error ? error.message : String(error)))
       continue
@@ -254,6 +287,7 @@ async function collectPoints(input: {
       points.push({
         game,
         state: pair.state,
+        side: aligned.side,
         seq: pair.entry.seq,
         matchedRule: pair.entry.matchedRule === null ? null : String(pair.entry.matchedRule.priority),
         phaseId: pair.entry.phaseId,
@@ -280,11 +314,12 @@ function engineOf(sim: SimAdapter): CfEngine {
   }
 }
 
-function questionVariants(input: {
+export function questionVariants(input: {
   type: CfProbeQuestion["type"]
   game: string
   seq: number
   index: number
+  idTag?: "pos" | "neg"
   side: 0 | 1
   state: GameState
   promptNormal: string
@@ -298,7 +333,8 @@ function questionVariants(input: {
   const answers: CfProbeAnswer[] = []
   const variants: CfProbeVariant[] = ["normal", "blind"]
   for (const variant of variants) {
-    const id = cfQuestionId({ type: input.type, game: input.game, seq: input.seq, index: input.index, variant })
+    const rawId = cfQuestionId({ type: input.type, game: input.game, seq: input.seq, index: input.index, variant })
+    const id = input.idTag !== undefined ? rawId.replace(/^([a-z0-9]+-)/, `$1${input.idTag}-`) : rawId
     const answer: CfProbeAnswer = { ...input.answer, questionId: id }
     questions.push({
       id,
@@ -336,6 +372,7 @@ interface RuleProbe {
 async function buildRuleProbe(input: {
   runDir: string
   side: 0 | 1
+  evidence: "engine-only" | "oracle"
   planFile: string
   gameData: GameData
 }): Promise<{ ok: true; probe: RuleProbe } | { ok: false; reason: string }> {
@@ -374,7 +411,7 @@ async function buildRuleProbe(input: {
   } as never)
   if (!patched.ok) return { ok: false, reason: "plan-patch 合并失败：" + patched.errors.join("; ") }
   const perturbedPlan = patched.plan as AnyGamePlanV1V2
-  const corpus = await loadReplayCorpus(input.runDir, input.side, { evidence: "engine-only" })
+  const corpus = await loadReplayCorpus(input.runDir, input.side, { evidence: input.evidence })
   if (corpus.points.length === 0) return { ok: false, reason: "静态回放语料为空（无可用的 action 决策点）" }
   const baseline = replayPlan(plan, corpus, input.gameData)
   const perturbed = replayPlan(perturbedPlan, corpus, input.gameData)
@@ -421,10 +458,14 @@ async function main(): Promise<void> {
   const collected = await collectPoints({
     runDir,
     side: args.side,
+    evidence: args.evidence,
     games: args.games,
     warnings,
     oracleWarnings,
   })
+  if (args.seedBase > 0) {
+    warnings.push("--seed-base=" + String(args.seedBase) + " 已记录在报告中（动作阶段单步推演为确定性无 RNG，不影响模拟结果）")
+  }
   if (collected.points.length === 0) {
     throw new Error("没有可用的对齐决策点（runDir / --games / oracle 剔除后为空）")
   }
@@ -478,7 +519,7 @@ async function main(): Promise<void> {
     let actualBuckets = undefined as ReturnType<typeof bucketDeltasOf> | undefined
     if (actualIndex >= 0) {
       const outcome = await simulateCounterfactual(
-        { entry: { seq: point.seq }, state: point.state, side: args.side },
+        { entry: { seq: point.seq }, state: point.state, side: point.side },
         { kind: "actionIndex", actionIndex: actualIndex },
         engine,
       )
@@ -491,20 +532,18 @@ async function main(): Promise<void> {
       .slice(0, 3)
     if (alternatives.length === 0) continue
 
-    const digest = blindDigestOf(point.state, args.side)
+    const digest = blindDigestOf(point.state, point.side)
     const contextNormal = [
       "game=" + point.game + " seq=" + String(point.seq)
         + " round/threat context: phase=" + String(point.phaseId ?? "none")
         + " matchedRulePriority=" + String(point.matchedRule ?? "none"),
-      "actual action A = " + (chosenLabel === null
-        ? "unknown"
-        : describeCfAction(valid[actualIndex]!).label),
+      "actual action A = " + actualActionLabelOf(chosenLabel, valid, actualIndex),
     ].join("\n")
 
     // Q1：改选第一替代动作 B 的立即效果
     const first = alternatives[0]!
     const firstOutcome = await simulateCounterfactual(
-      { entry: { seq: point.seq }, state: point.state, side: args.side },
+      { entry: { seq: point.seq }, state: point.state, side: point.side },
       { kind: "actionIndex", actionIndex: first.index },
       engine,
     )
@@ -515,7 +554,7 @@ async function main(): Promise<void> {
         game: point.game,
         seq: point.seq,
         index: first.index,
-        side: args.side,
+        side: point.side,
         state: point.state,
         promptNormal: contextNormal + "\n\nQuestion (Q1): if this decision point had chosen B instead of A, what is the immediate effect?\nB = "
           + bLabel + "\nAnswer with structured deltas: " + DELTA_ANSWER_FORMAT + "\nNumbers are judged by bucket "
@@ -537,24 +576,24 @@ async function main(): Promise<void> {
       answers.push(...built.answers)
     }
 
-    // Q2：两个替代动作里对对手总伤更高者
-    if (alternatives.length >= 2 && takeBudgetFor(point, "Q2")) {
+    // Q2：两个替代动作里对对手总伤更高者（先判非平局再扣预算）
+    if (alternatives.length >= 2) {
       const second = alternatives[1]!
       const secondOutcome = await simulateCounterfactual(
-        { entry: { seq: point.seq }, state: point.state, side: args.side },
+        { entry: { seq: point.seq }, state: point.state, side: point.side },
         { kind: "actionIndex", actionIndex: second.index },
         engine,
       )
       if (secondOutcome.feasible && secondOutcome.deltas !== null && firstOutcome.deltas !== null) {
         const bOpp = firstOutcome.deltas.oppHpDelta
         const cOpp = secondOutcome.deltas.oppHpDelta
-        if (bOpp !== cOpp) {
+        if (bOpp !== cOpp && takeBudgetFor(point, "Q2")) {
           const built = questionVariants({
             type: "Q2",
             game: point.game,
             seq: point.seq,
             index: first.index,
-            side: args.side,
+            side: point.side,
             state: point.state,
             promptNormal: contextNormal + "\n\nQuestion (Q2): which of B / C deals more total damage to the opponent at this point?\nB = "
               + describeCfAction(first.action).label + "\nC = " + describeCfAction(second.action).label
@@ -565,7 +604,7 @@ async function main(): Promise<void> {
             answerFormat: "option",
             options: ["B", "C"],
             intervention: { kind: "actionDescription", action: describeCfAction(second.action).description, slate: "valid" },
-            answer: { questionId: "", type: "Q2", feasible: true, option: bOpp < cOpp ? "C" : "B" },
+            answer: { questionId: "", type: "Q2", feasible: true, option: q2AnswerOptionOf(bOpp, cOpp) },
           })
           questions.push(...built.questions)
           answers.push(...built.answers)
@@ -575,13 +614,13 @@ async function main(): Promise<void> {
 
     // Q3：打完 B 之后对手下回合能否斩杀我方出战（上界口径）
     if (firstOutcome.feasible && firstOutcome.postState !== null && takeBudgetFor(point, "Q3")) {
-      const threat = threatReadingOf({ postState: firstOutcome.postState, side: args.side, gameData: collected.data })
+      const threat = threatReadingOf({ postState: firstOutcome.postState, side: point.side, gameData: collected.data })
       const built = questionVariants({
         type: "Q3",
         game: point.game,
         seq: point.seq,
         index: first.index,
-        side: args.side,
+        side: point.side,
         state: point.state,
         promptNormal: contextNormal + "\n\nQuestion (Q3, upper bound): after choosing B = "
           + describeCfAction(first.action).label
@@ -610,7 +649,8 @@ async function main(): Promise<void> {
           game: point.game,
           seq: point.seq,
           index: full.indexOf(invalid),
-          side: args.side,
+          idTag: "neg",
+          side: point.side,
           state: point.state,
           promptNormal: contextNormal + "\n\nQuestion (Q5): can X = " + describeCfAction(invalid).label
             + " be executed at this decision point? Answer yes/no.",
@@ -626,7 +666,8 @@ async function main(): Promise<void> {
           game: point.game,
           seq: point.seq,
           index: point.seq + 1,
-          side: args.side,
+          idTag: "pos",
+          side: point.side,
           state: point.state,
           promptNormal: contextNormal + "\n\nQuestion (Q5): can X = " + describeCfAction(feasibleControl).label
             + " be executed at this decision point? Answer yes/no.",
@@ -648,6 +689,7 @@ async function main(): Promise<void> {
     const ruleProbe = await buildRuleProbe({
       runDir,
       side: args.side,
+      evidence: args.evidence,
       planFile: resolve(args.planFile),
       gameData: collected.data,
     })
@@ -722,6 +764,7 @@ async function main(): Promise<void> {
     runDir,
     side: args.side,
     evidence: args.evidence,
+    seedBase: args.seedBase,
     games: collected.gameCount,
     pairs: collected.pairCount,
     questions: keptQuestions.length,
@@ -757,7 +800,7 @@ async function main(): Promise<void> {
     })),
     oracleArtifactWarnings: oracleWarnings,
     warnings,
-    guards: [],
+    guards: [...CF_PROBE_GUARDS],
   }
   const md = renderCfProbeMarkdown({
     schema: report.schema,
@@ -800,9 +843,11 @@ async function main(): Promise<void> {
   for (const warning of warnings) console.error("[plan:cf-probe] 告警: " + warning)
 }
 
-try {
-  await main()
-} catch (error) {
-  console.error("[plan:cf-probe] " + (error instanceof Error ? error.message : String(error)))
-  process.exit(1)
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try {
+    await main()
+  } catch (error) {
+    console.error("[plan:cf-probe] " + (error instanceof Error ? error.message : String(error)))
+    process.exit(1)
+  }
 }

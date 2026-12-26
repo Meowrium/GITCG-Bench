@@ -302,4 +302,42 @@ describe("evaluateCounterfactualClaim：真实引擎裁决（hit / miss）", () 
     expect(result.status).toBe("no-target")
     expect(steps).toBe(0)
   }, 180000)
+
+  it("P0-8：allActions 含不可行前置项时显式传 slate=full 与对齐下标", async () => {
+    const state = await reachFirstActionState(12345)
+    expect(state).not.toBeNull()
+    const side = state!.currentTurn as 0 | 1
+    const valid = await getCachedLegalActions(state!)
+    const target = valid.find((action) => action.type !== "declareEnd")
+    expect(target).toBeDefined()
+    const described = describeCfAction(target!)
+    const invalidPrefix = { type: "playCard", validity: 1, card: { definition: { id: 999998 } } } as never
+    const shiftedFull = [invalidPrefix, ...valid]
+    const expectedIndex = shiftedFull.indexOf(target!)
+    expect(expectedIndex).toBeGreaterThan(valid.indexOf(target!))
+
+    const sim = new SimAdapter(getData(CURRENT_VERSION))
+    const calls: Array<{ actionIndex: number; actions: readonly unknown[] }> = []
+    const engine: CfEngine = {
+      legalActions: (s) => sim.legalActions(s),
+      allActions: async () => shiftedFull,
+      step: async (s, actionIndex, actions) => {
+        calls.push({ actionIndex, actions })
+        return sim.step(s, actionIndex, actions)
+      },
+    }
+    const result = await evaluateCounterfactualClaim({
+      at: "game-0001#0",
+      intervention: {
+        type: "action",
+        actionCase: described.description.type,
+        definitionId: described.description.definitionId,
+      },
+      prediction: { killsActive: false },
+    }, { side, resolvePoint: () => ({ state: state!, side }), engine })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.actionIndex).toBe(expectedIndex)
+    expect(calls[0]!.actions).toBe(shiftedFull)
+    expect(["hit", "miss"]).toContain(result.status)
+  }, 180000)
 })

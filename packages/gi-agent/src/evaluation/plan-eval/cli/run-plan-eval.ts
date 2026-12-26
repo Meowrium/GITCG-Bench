@@ -55,7 +55,7 @@ async function main() {
     tau: numFlag("tau", DEFAULT_EVAL_CONFIG.tau),
     determinizations: numFlag("dets", DEFAULT_EVAL_CONFIG.determinizations),
     simulations: numFlag("sims", DEFAULT_EVAL_CONFIG.simulations),
-    timeBudgetMs: numFlag("budget", DEFAULT_EVAL_CONFIG.timeBudgetMs),
+    timeBudgetMs: numFlag("budget", DEFAULT_EVAL_CONFIG.timeBudgetMs ?? 500),
   }
   const traceFileName = strFlag("trace-file")
   const traceTag = traceFileName?.match(/^plan_trace\.(.+)\.json$/)?.[1]

@@ -379,9 +379,19 @@ export function createV3PopulationOperatorPorts(
     try { cachedOwnDeckCards = deckCountsFromCode(config.deckCode) } catch { cachedOwnDeckCards = null }
     return cachedOwnDeckCards
   }
-  const getOppDeckCards = (): ReadonlyMap<number, number> | null => {
-    if (cachedOppDeckCards !== undefined) return cachedOppDeckCards
+  const getOppDeckCards = (target?: { opponentId?: string; deckCode?: string }): ReadonlyMap<number, number> | null => {
     const evoOpps = config.evolutionOpponents.flatMap((g) => g.opponents)
+    if (target?.opponentId !== undefined) {
+      const match = evoOpps.find((opp) => opp.id === target.opponentId)
+      if (match === undefined) return null
+      try { return deckCountsFromCode(match.deckCode) } catch { return null }
+    }
+    if (target?.deckCode !== undefined) {
+      const match = evoOpps.find((opp) => opp.deckCode === target.deckCode)
+      if (match === undefined) return null
+      try { return deckCountsFromCode(match.deckCode) } catch { return null }
+    }
+    if (cachedOppDeckCards !== undefined) return cachedOppDeckCards
     if (evoOpps.length !== 1) { cachedOppDeckCards = null; return null }
     try { cachedOppDeckCards = deckCountsFromCode(evoOpps[0]!.deckCode) } catch { cachedOppDeckCards = null }
     return cachedOppDeckCards
@@ -438,7 +448,7 @@ export function createV3PopulationOperatorPorts(
                   if (own === null) throw new V3OperatorError("invalid-input", "无法解码己方牌表，不能执行 calc_draw_feasibility", { operator: undefined })
                   return calcDrawFeasibility(cmd.input, own, { gameVersion: config.gameVersion })
                 })()
-              : calcOppHoldProb(cmd.input, getOppDeckCards())
+              : calcOppHoldProb(cmd.input, getOppDeckCards(cmd.input))
           const wallMs = Math.round(performance.now() - startedAt)
           if (!calcRes.ok) {
             throw new V3OperatorError("invalid-input", `${calcRes.code}: ${calcRes.detail}`, { operator: undefined })
@@ -715,14 +725,21 @@ export function createV3PopulationOperatorPorts(
         }),
       ])
       activeTelemetryGames = [...readingsA.telemetryGames, ...readingsB.telemetryGames]
-      const push = config.telemetryPush === true
-        ? `\n\n# Temporal telemetry (filtered E_r summary)\n${formatV3TelemetryPush(activeTelemetryGames)}`
+      const pushA = config.telemetryPush === true
+        ? `\n\n# Temporal telemetry (filtered E_r summary)\n${formatV3TelemetryPush(readingsA.telemetryGames)}`
         : ""
-      const result = await (async () => operators.crossoverRaw({
-        parentA: { planId: parentA.planId, plan: parentA.plan, readings: `${readingsA.summary}${push}` },
-        parentB: { planId: parentB.planId, plan: parentB.plan, readings: readingsB.summary },
-      }))()
-      activeTelemetryGames = []
+      const pushB = config.telemetryPush === true
+        ? `\n\n# Temporal telemetry (filtered E_r summary)\n${formatV3TelemetryPush(readingsB.telemetryGames)}`
+        : ""
+      let result: Awaited<ReturnType<typeof operators.crossoverRaw>>
+      try {
+        result = await operators.crossoverRaw({
+          parentA: { planId: parentA.planId, plan: parentA.plan, readings: `${readingsA.summary}${pushA}` },
+          parentB: { planId: parentB.planId, plan: parentB.plan, readings: `${readingsB.summary}${pushB}` },
+        })
+      } finally {
+        activeTelemetryGames = []
+      }
       const topology = mechanismSummaryOf(result.plan as never).topologyHash
       try {
         const artifact = await land({

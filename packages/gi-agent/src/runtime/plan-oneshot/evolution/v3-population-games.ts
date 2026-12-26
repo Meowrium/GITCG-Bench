@@ -41,7 +41,8 @@
  * 9. **显式 gameVersion / deckCode**：不透传就会被适配器静默回落最新版。
  */
 
-import { resolve } from "node:path"
+import { readFile } from "node:fs/promises"
+import { join, resolve } from "node:path"
 import type { GameData, Version } from "@gi-tcg/core"
 import type { SeedPoolV1, SeedPoolsV1 } from "../seed-pools.js"
 import { v3ConfigRunIdentityOf, type V3ConfigV1, type V3OpponentV1 } from "./v3-config.js"
@@ -157,16 +158,76 @@ function popGamesOf(result: V3GamesResult): V3PopGame[] {
   return games
 }
 
+export interface V3SummaryFallbackSource {
+  readonly games?: number
+  readonly fallbackRate?: number
+  readonly actionDecisionCounts?: {
+    readonly total: number
+    readonly fallback: number
+  }
+}
+
+/**
+ * Aggregate effective fallback rate from batch summary.json payloads.
+ * Uses action-decision counts when all contributing summaries provide them;
+ * otherwise computes the game-weighted mean of finite `fallbackRate` values.
+ * Returns null when no games/decisions are available (never fabricates 0).
+ */
+export function fallbackRateOfSummaries(
+  summaries: readonly V3SummaryFallbackSource[],
+): number | null {
+  if (summaries.length === 0) return null
+  const allHaveActionCounts = summaries.every(
+    (s) => s.actionDecisionCounts !== undefined
+      && Number.isFinite(s.actionDecisionCounts.total)
+      && Number.isFinite(s.actionDecisionCounts.fallback),
+  )
+  if (allHaveActionCounts) {
+    let total = 0
+    let fallback = 0
+    for (const s of summaries) {
+      total += s.actionDecisionCounts!.total
+      fallback += s.actionDecisionCounts!.fallback
+    }
+    return total > 0 ? fallback / total : null
+  }
+  let weightedSum = 0
+  let totalWeight = 0
+  for (const s of summaries) {
+    const rate = s.fallbackRate
+    const weight = s.games
+    if (
+      typeof rate === "number" && Number.isFinite(rate)
+      && typeof weight === "number" && Number.isFinite(weight) && weight > 0
+    ) {
+      weightedSum += rate * weight
+      totalWeight += weight
+    }
+  }
+  return totalWeight > 0 ? weightedSum / totalWeight : null
+}
+
+async function readRunSummaryFallback(runDir: string): Promise<V3SummaryFallbackSource | null> {
+  try {
+    const raw = JSON.parse(await readFile(join(runDir, "summary.json"), "utf-8")) as V3SummaryFallbackSource
+    return raw && typeof raw === "object" ? raw : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * 证据装载结果 → 扁平指标读数（`V3PopMetrics` 只能是标量表）。
  * **缺失写 null**（`status !== "measured"` / 无样本 ⇒ null），绝不补 0。
  */
-function metricsOfEvidence(
+export function metricsOfEvidence(
   evidence: LoadV3EvolutionEvidenceResult,
   games: readonly V3PopGame[],
+  fallbackRate: number | null = null,
 ): V3PopMetrics {
   const out: Record<string, number | string | null> = {}
   out.games = games.length
+  out.fallbackRate = fallbackRate
   out.reportMetricSetId = evidence.metricSetId
   out.reportPoolId = evidence.poolId
   out.reportMeasured = evidence.report.coverage.measured
@@ -315,6 +376,7 @@ export function createV3PopulationGamePorts(input: {
     runDirs: readonly string[]
     generation: number
     games: readonly V3PopGame[]
+    summaries?: ReadonlyMap<string, V3SummaryFallbackSource>
   }): Promise<V3PopMetrics> {
     const evidence = await loadEvidence({
       runDirs: input.runDirs,
@@ -326,7 +388,18 @@ export function createV3PopulationGamePorts(input: {
       metricIds: [...config.metrics.metricIds],
     })
     if (evidence.errors.length) throw new Error(`invalid population training evidence: ${evidence.errors.join("; ")}`)
-    return metricsOfEvidence(evidence, input.games)
+    const summarySources: V3SummaryFallbackSource[] = []
+    for (const dir of input.runDirs) {
+      const fromMemory = input.summaries?.get(dir)
+      if (fromMemory !== undefined) {
+        summarySources.push(fromMemory)
+      } else {
+        const fromDisk = await readRunSummaryFallback(dir)
+        if (fromDisk !== null) summarySources.push(fromDisk)
+      }
+    }
+    const fallbackRate = fallbackRateOfSummaries(summarySources)
+    return metricsOfEvidence(evidence, input.games, fallbackRate)
   }
 
   return {
@@ -383,6 +456,7 @@ export function createV3PopulationGamePorts(input: {
         runDirs: mergedDirs,
         generation: input.generation,
         games: mergedGames,
+        summaries: new Map(result.contests.map((contest) => [contest.runDir, contest.summary])),
       })
       const telemetry = options.includeMechanismTelemetry === true
         ? await summarizeV3RunDirsMechanismTelemetry(mergedDirs, options.data)
@@ -430,6 +504,7 @@ export function createV3PopulationGamePorts(input: {
         runDirs: result.contests.map((contest) => contest.runDir),
         generation: input.generation,
         games: publicGames,
+        summaries: new Map(result.contests.map((contest) => [contest.runDir, contest.summary])),
       })
       return {
         behaviorId: input.artifact.behaviorId,

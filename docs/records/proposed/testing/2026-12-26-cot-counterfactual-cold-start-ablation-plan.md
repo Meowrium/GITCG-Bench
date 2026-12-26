@@ -1,6 +1,6 @@
 # Agent Note: 思维链反事实推断冷启动正交消融实验方案
 
-Status: proposed —— 提案：检验语言模型在无 oracle 介入环路前提下以思维链反事实推断部分替代搜索采样实现冷启动的三模块实验方案
+Status: proposed — 模块一至模块三已按修订档位执行完成，正式结果见 [思维链反事实冷启动三模块实测结果](../../implemented/testing/2026-12-27-cot-cf-cold-start-m1m2-and-m3-results.md)；模块一代表树接入模块三阶梯的可选对照仍可通过 `run-ladder.ts` 执行
 
 ## Problem
 

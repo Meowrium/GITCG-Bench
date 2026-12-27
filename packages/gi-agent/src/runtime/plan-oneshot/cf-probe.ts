@@ -82,18 +82,49 @@ import { isZeroEffectCast } from "./noop-cast.js"
 export const CF_PROBE_BUCKET_LABELS = ["0", "1", "2", "3", "4", "5", "6", "7+"] as const
 export type CfProbeBucket = (typeof CF_PROBE_BUCKET_LABELS)[number]
 
-/** 数值 → 桶标签（取绝对值后分桶：伤害/治疗同量级；null 由调用侧单独处理） */
+/**
+ * 数值 → 桶标签（取绝对值后分桶：伤害/治疗同量级；null 由调用侧单独处理）
+ * @deprecated 丢失正负号（`-3` 与 `+3` 同桶）。新口径请改用 {@link cfSignedBucketOf}（{@link CF_PROBE_SCHEMA_V2}）。
+ */
 export function cfBucketOf(value: number): CfProbeBucket {
   const magnitude = Math.abs(Math.trunc(value))
   return magnitude >= 7 ? "7+" : (CF_PROBE_BUCKET_LABELS[magnitude] as CfProbeBucket)
 }
 
-/** 桶判等：两个数值是否落在同一桶（null 与 null 相等；null 与数值不等） */
+/**
+ * 桶判等：两个数值是否落在同一桶（null 与 null 相等；null 与数值不等）
+ * @deprecated 丢失正负号（`-3` 与 `+3` 判等）。新口径请改用 {@link cfSignedBucketEquals}（{@link CF_PROBE_SCHEMA_V2}）。
+ */
 export function cfBucketEquals(a: number | null | undefined, b: number | null | undefined): boolean {
   if (a === null || a === undefined || b === null || b === undefined) {
     return (a ?? null) === (b ?? null)
   }
   return cfBucketOf(a) === cfBucketOf(b)
+}
+
+/** v2 有符号桶标签（-7+..-1、0、+1..+7+）：保留变更方向，区分伤害与治疗。 */
+export const CF_PROBE_SIGNED_BUCKET_LABELS = [
+  "-7+", "-6", "-5", "-4", "-3", "-2", "-1", "0", "+1", "+2", "+3", "+4", "+5", "+6", "+7+",
+] as const
+export type CfProbeSignedBucket = (typeof CF_PROBE_SIGNED_BUCKET_LABELS)[number]
+
+/**
+ * v2 有符号桶：保留正负号（`0`/`-0` → `"0"`，`-3` → `"-3"`，`+3` → `"+3"`，`<= -7` → `"-7+"`，`>= 7` → `"+7+"`）。
+ */
+export function cfSignedBucketOf(value: number): CfProbeSignedBucket {
+  const truncated = Math.trunc(value)
+  if (truncated === 0) return "0"
+  if (truncated >= 7) return "+7+"
+  if (truncated <= -7) return "-7+"
+  return (truncated > 0 ? `+${truncated}` : `${truncated}`) as CfProbeSignedBucket
+}
+
+/** v2 有符号桶判等：保留正负号（null/undefined 仅与 null/undefined 相等）。 */
+export function cfSignedBucketEquals(a: number | null | undefined, b: number | null | undefined): boolean {
+  if (a === null || a === undefined || b === null || b === undefined) {
+    return (a ?? null) === (b ?? null)
+  }
+  return cfSignedBucketOf(a) === cfSignedBucketOf(b)
 }
 
 /** 桶标签 → 代表值（判分侧把真值桶还原成一个数再走 cfBucketEquals，避免两套比较逻辑） */
@@ -634,6 +665,7 @@ export function changedPointsOf(input: {
 // ── 报告常量与渲染 ────────────────────────────────────────────────────
 
 export const CF_PROBE_SCHEMA = "cf-probe-report/1"
+export const CF_PROBE_SCHEMA_V2 = "cf-probe-report/2"
 
 /** 读表前的口径护栏（§3.3/§3.4；报告原样透出） */
 export const CF_PROBE_GUARDS: readonly string[] = [

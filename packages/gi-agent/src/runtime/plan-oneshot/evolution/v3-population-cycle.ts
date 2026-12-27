@@ -789,6 +789,8 @@ export interface V3PopCycleInput {
   stratifiedDiversity?: boolean
   /** Opt-in：`MetaInsight` 压缩历史附带通用机制摘要并保留旧代异构路线代表（缺省 false） */
   includeMechanismTelemetry?: boolean
+  /** Opt-in：ME2 在重试耗尽后允许保留并入场 1..V3_ME_MAX_CHILDREN-1 棵合格子代（缺省 false） */
+  allowPartialMe2Admission?: boolean
   /** ME2 的己方卡面 */
   ownFaces?: readonly string[]
   /**
@@ -1796,7 +1798,7 @@ export async function runV3PopulationCycle(input: V3PopCycleInput): Promise<V3Po
             })
           }
         }
-        if (retained.length === V3_ME_MAX_CHILDREN) {
+        if (retained.length === V3_ME_MAX_CHILDREN || (input.allowPartialMe2Admission === true && retained.length > 0)) {
           for (const artifact of retained.slice(0, V3_ME_MAX_CHILDREN)) {
             await admitChild(artifact, { origin: "metaInject", parents: [championArtifact.behaviorId] })
           }

@@ -810,6 +810,57 @@ describe("v3-population-cycle：早期指标投影与 rated 字段", () => {
     expect(result.history.events.filter((e) => e.kind === "lineage" && e.origin === "metaInject")).toHaveLength(0)
     expect(result.history.events.some((e) => e.kind === "error" && e.code === "me-inject-exhausted")).toBe(true)
   })
+
+  it("P1-4 allowPartialMe2Admission=false（默认）丢弃半组并记 me-inject-exhausted；=true 时入场 1 棵合格子代", async () => {
+    const runWithPartial = async (allowPartialMe2Admission: boolean) => {
+      const outDir = await newOutDir()
+      const config = configFixture({ rounds: 3, n0: 3, neRounds: 2, meRounds: 1 })
+      const { ports } = makeHarness()
+      const counts: number[] = []
+      const makeArtifact = (id: string, dir: string): V3PopArtifact => ({
+        behaviorId: id,
+        dir,
+        portfolio: join(dir, "portfolio.json"),
+        plan: { version: "GamePlanV2", planId: id, opening: { chooseActive: [{ characterDefId: 1104, reason: "test" }], mulligan: [], reroll: [] }, intents: [], rules: [], fallback: { policy: "conservative" } } as unknown as V3PopArtifact["plan"],
+        thoughtSummary: "kept candidate",
+      })
+      ports.metaInject = async (input) => {
+        counts.push(input.count)
+        if (counts.length === 1) {
+          const first = makeArtifact("me-partial-1", join(input.outDir, "c1"))
+          const err = new Error("slot 2: intents[0].kind is invalid (tempo)") as Error & { code: string; candidateScoped: boolean; partialArtifacts: V3PopArtifact[] }
+          err.name = "V3OperatorError"
+          err.code = "invalid-artifact"
+          err.candidateScoped = true
+          err.partialArtifacts = [first]
+          throw err
+        }
+        return [makeArtifact("me-partial-1", join(input.outDir, "c2"))]
+      }
+      const result = await runV3PopulationCycle({
+        config,
+        seedPools: seedPoolsFixture(3),
+        outDir,
+        ports,
+        rngSeed: 13,
+        stages: { quickGames: 16, confirmGames: 32 },
+        ownFaces: ["face-1104"],
+        allowPartialMe2Admission,
+      })
+      return { counts, result }
+    }
+
+    const strict = await runWithPartial(false)
+    expect(strict.counts).toEqual([2, 1])
+    expect(strict.result.history.events.filter((e) => e.kind === "lineage" && e.origin === "metaInject")).toHaveLength(0)
+    expect(strict.result.history.events.some((e) => e.kind === "error" && e.code === "me-inject-exhausted")).toBe(true)
+
+    const partial = await runWithPartial(true)
+    expect(partial.counts).toEqual([2, 1])
+    const meLineage = partial.result.history.events.filter((e) => e.kind === "lineage" && e.origin === "metaInject")
+    expect(meLineage.map((e) => e.candidateId)).toEqual(["me-partial-1"])
+    expect(partial.result.history.events.some((e) => e.kind === "error" && e.code === "me-inject-exhausted")).toBe(false)
+  })
 })
 
 describe("defaultOpenerCharacterIdOf", () => {

@@ -25,6 +25,7 @@ export async function runV3PopulationExperiment(input: {
   includeMechanismTelemetry?: boolean
   strictPlanValidation?: boolean
   me2NarrowGlobalGuard?: boolean
+  allowPartialMe2Admission?: boolean
 }) {
   const { config, workspaceRoot, seedPools, runDir, budgetDir, ledger, reserve } = input
   if (!v3ArmPartsOf(config.arm).population || !config.population) throw new Error("unsupported population arm")
@@ -49,5 +50,5 @@ export async function runV3PopulationExperiment(input: {
     const points = m.deltaSlices ?? (m.checkpoint ? [m.checkpoint] : [])
     if (config.metrics.metricIds.includes(m.id) && m.view === "decision-side" && m.layer === "general" && m.direction && points.length && points.every(p => p.round <= 2)) metricPolarity[m.id] = m.direction
   }
-  return runV3PopulationCycle({ config, operatorSeedKey: input.operatorSeedKey, seedPools, outDir: runDir, ports, stages: v3StagesOf(config.population), ownFaces: [ownCardFaces], metricPolarity, ...(input.stratifiedDiversity === true ? { stratifiedDiversity: true } : {}), ...(input.includeMechanismTelemetry === true ? { includeMechanismTelemetry: true } : {}) })
+  return runV3PopulationCycle({ config, operatorSeedKey: input.operatorSeedKey, seedPools, outDir: runDir, ports, stages: v3StagesOf(config.population), ownFaces: [ownCardFaces], metricPolarity, ...(input.stratifiedDiversity === true ? { stratifiedDiversity: true } : {}), ...(input.includeMechanismTelemetry === true ? { includeMechanismTelemetry: true } : {}), ...(input.allowPartialMe2Admission === true ? { allowPartialMe2Admission: true } : {}) })
 }

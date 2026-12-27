@@ -24,11 +24,14 @@
 import { describe, expect, it } from "vitest"
 import {
   CF_PROBE_Q1_FIELDS,
+  CF_PROBE_SCHEMA_V2,
   balanceCfProbeAnswers,
   bucketToRepresentative,
   cfAnswerHash,
   cfBucketEquals,
   cfBucketOf,
+  cfSignedBucketEquals,
+  cfSignedBucketOf,
   changedPointsOf,
   echoReferenceAnswers,
   gradeQ1Answer,
@@ -97,6 +100,33 @@ describe("桶判等（§3.3 桶界 0..6 与 ≥7）", () => {
   it("bucketToRepresentative：7+ 取 7（代表值也落在同一桶）", () => {
     expect(bucketToRepresentative("7+")).toBe(7)
     expect(bucketToRepresentative("5")).toBe(5)
+  })
+
+  it("P0-9 cf-probe-report/2 有符号桶：保留符号、0/-0 归一、两侧 ±7+ 截断", () => {
+    expect(CF_PROBE_SCHEMA_V2).toBe("cf-probe-report/2")
+    expect(cfBucketOf(-3)).toBe("3")
+    expect(cfSignedBucketOf(0)).toBe("0")
+    expect(cfSignedBucketOf(-0)).toBe("0")
+    expect(cfSignedBucketOf(-0.4)).toBe("0")
+    expect(cfSignedBucketOf(0.4)).toBe("0")
+    expect(cfSignedBucketOf(-3)).toBe("-3")
+    expect(cfSignedBucketOf(3)).toBe("+3")
+    expect(cfSignedBucketOf(-6)).toBe("-6")
+    expect(cfSignedBucketOf(6)).toBe("+6")
+    expect(cfSignedBucketOf(-7)).toBe("-7+")
+    expect(cfSignedBucketOf(-12)).toBe("-7+")
+    expect(cfSignedBucketOf(7)).toBe("+7+")
+    expect(cfSignedBucketOf(12)).toBe("+7+")
+
+    expect(cfSignedBucketEquals(-3, 3)).toBe(false)
+    expect(cfSignedBucketEquals(-3, -3)).toBe(true)
+    expect(cfSignedBucketEquals(0, -0)).toBe(true)
+    expect(cfSignedBucketEquals(-7, -15)).toBe(true)
+    expect(cfSignedBucketEquals(7, 15)).toBe(true)
+    expect(cfSignedBucketEquals(-7, 7)).toBe(false)
+    expect(cfSignedBucketEquals(null, null)).toBe(true)
+    expect(cfSignedBucketEquals(null, 0)).toBe(false)
+    expect(cfSignedBucketEquals(undefined, null)).toBe(true)
   })
 })
 

@@ -199,6 +199,13 @@ describe("V3 production entry", () => {
     expect(parseV3EvolutionArgs([...base, "--me2-narrow-global-guard"]).me2NarrowGlobalGuard).toBe(true)
   })
 
+  it("supports opt-in --allow-partial-me2-admission without injecting key when omitted", () => {
+    const base = ["--config", "fixture.json", "--workspace-root", "."]
+    const omitted = parseV3EvolutionArgs(base)
+    expect("allowPartialMe2Admission" in omitted).toBe(false)
+    expect(parseV3EvolutionArgs([...base, "--allow-partial-me2-admission"]).allowPartialMe2Admission).toBe(true)
+  })
+
   it("P1-5: allows --v3-telemetry-* with --comparison-manifest and rejects population-only flags on single-line arms", async () => {
     const tmp = await mkdtemp(join(tmpdir(), "v3-cli-p15-"))
     try {
@@ -248,16 +255,18 @@ describe("V3 production entry", () => {
         execute: false,
         comparisonManifest: join(fixture.dir, "group.json"),
         telemetryPush: true,
+        allowPartialMe2Admission: true,
       })
       expect(mentalPush.preflight?.configId).toBe(mentalBase.preflight?.configId)
       expect(mentalPush.preflight?.comparisonSha256).toBe(mentalBase.preflight?.comparisonSha256)
-      expect(mentalPush.preflight).toMatchObject({ telemetryPush: true })
+      expect(mentalPush.preflight).toMatchObject({ telemetryPush: true, allowPartialMe2Admission: true })
 
       for (const opt of [
         { strictPlanValidation: true },
         { stratifiedDiversity: true },
         { includeMechanismTelemetry: true },
         { me2NarrowGlobalGuard: true },
+        { allowPartialMe2Admission: true },
       ]) {
         await expect(evolveV3({
           configPath: join(fixture.dir, manifests[0]!),

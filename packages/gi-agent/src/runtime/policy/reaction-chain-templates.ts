@@ -13,6 +13,8 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import { CURRENT_VERSION } from "@gi-tcg/core"
+import getData from "@gi-tcg/data"
 import type { PolicyCandidateAction, PolicyTurnDigest } from "./types.js"
 import type { ObservationV1 } from "@gi-tcg/ml/contracts"
 
@@ -426,28 +428,22 @@ function inferElementFromDefinitionId(definitionId: number): string | null {
   return CHARACTER_ELEMENT_DEFINITION_MAP.get(definitionId) ?? null
 }
 
-// Lazy-initialized map from definition_id to element string
+// Static ESM-initialized map from definition_id to element string
 const CHARACTER_ELEMENT_DEFINITION_MAP = buildCharacterElementDefinitionMap()
 
 function buildCharacterElementDefinitionMap(): Map<number, string> {
   const map = new Map<number, string>()
-  try {
-    const { CURRENT_VERSION } = require("@gi-tcg/core")
-    const getData = require("@gi-tcg/data").default
-    const gameData = getData(CURRENT_VERSION)
-    for (const [id, character] of gameData.characters) {
-      const tags = Array.isArray(character.tags)
-        ? character.tags.filter((tag: unknown): tag is string => typeof tag === "string")
-        : []
-      for (const el of ["cryo", "hydro", "pyro", "electro", "anemo", "geo", "dendro"]) {
-        if (tags.includes(el)) {
-          map.set(id, el)
-          break
-        }
+  const gameData = getData(CURRENT_VERSION)
+  for (const [id, character] of gameData.characters) {
+    const tags = Array.isArray(character.tags)
+      ? character.tags.filter((tag: unknown): tag is string => typeof tag === "string")
+      : []
+    for (const el of ["cryo", "hydro", "pyro", "electro", "anemo", "geo", "dendro"]) {
+      if (tags.includes(el)) {
+        map.set(id, el)
+        break
       }
     }
-  } catch {
-    // Fallback: empty map
   }
   return map
 }

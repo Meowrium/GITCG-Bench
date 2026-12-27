@@ -13,6 +13,8 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import { CURRENT_VERSION } from "@gi-tcg/core"
+import getData from "@gi-tcg/data"
 import type { ObservationV1 } from "@gi-tcg/ml/contracts"
 import type { ElementKind } from "./reaction-chain-templates.js"
 import type { GamePhaseKind } from "./game-plan.js"
@@ -31,21 +33,13 @@ const CHARACTER_ELEMENT_MAP = buildCharacterElementMap()
 
 function buildCharacterElementMap(): Map<number, string> {
   const map = new Map<number, string>()
-  if (typeof globalThis !== "undefined") {
-    try {
-      const { CURRENT_VERSION } = require("@gi-tcg/core")
-      const getData = require("@gi-tcg/data").default
-      const gameData = getData(CURRENT_VERSION)
-      for (const [id, character] of gameData.characters) {
-        const tags = Array.isArray(character.tags)
-          ? character.tags.filter((tag: unknown): tag is string => typeof tag === "string")
-          : []
-        const element = extractElement(tags)
-        if (element) map.set(id, element)
-      }
-    } catch {
-      // Fallback: empty map, will be populated lazily
-    }
+  const gameData = getData(CURRENT_VERSION)
+  for (const [id, character] of gameData.characters) {
+    const tags = Array.isArray(character.tags)
+      ? character.tags.filter((tag: unknown): tag is string => typeof tag === "string")
+      : []
+    const element = extractElement(tags)
+    if (element) map.set(id, element)
   }
   return map
 }
@@ -109,9 +103,9 @@ export type DeckArchetype = string
 
 const DECK_ROLE_MAP: Record<string, Record<number, "core_dps" | "core_burst" | "enabler" | "aura_applier" | "flex">> = {
   "dehya_2301_lady": {
-    0: "core_burst",
-    1: "aura_applier",
-    2: "enabler",
+    2301: "core_burst",   // Fatui Pyro Agent
+    2102: "aura_applier", // La Signora
+    1309: "enabler",      // Dehya
   },
   "default": {},
 }

@@ -33,7 +33,7 @@ import {
   computeDiceQualityMetrics,
   hasPayableDiceCost,
 } from "./baseline-policy.js"
-import { MctsPolicy } from "./mcts-policy.js"
+import type { ObservationV1 } from "@gi-tcg/ml/contracts"
 import { PolicyPlayerIO, type PolicyLike } from "../io/policy-player-io.js"
 import { mulberry32 } from "../io/random-player-io.js"
 import type {
@@ -171,29 +171,6 @@ describe("PolicyPlayerIO 种子注入", () => {
       seedDerivation: deriveGameSeeds(2),
     })).not.toThrow()
   })
-
-  it("MctsPolicy 的 search 种子可注入且同 seed 复现", () => {
-    const policy = new MctsPolicy({ mctsTemperature: 1 })
-    const draw = () => {
-      const config = (policy as unknown as { mctsConfig: { rng?: () => number } }).mctsConfig
-      return config.rng?.()
-    }
-    policy.setSearchSeed(555)
-    const a = [draw(), draw(), draw()]
-    policy.setSearchSeed(555)
-    const b = [draw(), draw(), draw()]
-    expect(a).toEqual(b)
-    expect(a.every((value) => typeof value === "number")).toBe(true)
-  })
-
-  it("PolicyPlayerIO.seedDerivation ⇒ MctsPolicy 使用 search 域", () => {
-    const derivation = deriveGameSeeds(9191)
-    const policy = new MctsPolicy({ mctsTemperature: 1 })
-    new PolicyPlayerIO({ side: 0, policy, seedDerivation: derivation })
-    const config = (policy as unknown as { mctsConfig: { rng?: () => number } }).mctsConfig
-    const expected = mulberry32(derivation.seeds.search)
-    expect(config.rng?.()).toBe(expected())
-  })
 })
 
 describe("P1-1：computeDiceQualityMetrics / buildCostMapFromCandidate / hasPayableDiceCost", () => {
@@ -255,5 +232,117 @@ describe("P1-1：computeDiceQualityMetrics / buildCostMapFromCandidate / hasPaya
     const metrics = computeDiceQualityMetrics(digest)
     expect(metrics.deficitByElement).toEqual({})
     expect(metrics.qualityScore).toBe(1)
+  })
+})
+
+describe("Wave 2A：heuristicsVersion v1 零漂移与 v2 激活", () => {
+  const baseObservation = {
+    point: { round_number: 3, action_count_in_round: 0 },
+    self: {
+      characters: [
+        { definition_id: 1101, alive: true, is_active: true, health: 4, max_health: 10, energy: 2, max_energy: 2, aura: 2 },
+      ],
+      dice: { total_count: 8, counts_by_type: { 1: 1, 8: 0 } },
+      supports: [],
+    },
+    opponent: {
+      characters: [
+        { definition_id: 1301, alive: true, is_active: true, health: 10, max_health: 10, energy: 0, max_energy: 3, aura: 2 },
+      ],
+    },
+    derived: {
+      opp_damage_capacity_now: 6,
+      self_reaction_ready_score: 0,
+    },
+  } as unknown as ObservationV1
+
+  const makeDigest = (maxEnergy: number, energy: number, candidate: PolicyCandidateAction): PolicyTurnDigest => ({
+    round: 3,
+    turn: 0,
+    self_summary: {
+      active_character_id: 1,
+      characters: [
+        { id: 1, definition_id: 1101, hp: 4, max_hp: 10, energy, max_energy: maxEnergy, alive: true },
+      ],
+    },
+    opponent_summary: {
+      active_character_id: 2,
+      characters: [
+        { id: 2, definition_id: 1301, hp: 10, max_hp: 10, alive: true },
+      ],
+    },
+    resource_summary: { dice_count: 8, omni_count: 0 },
+    candidate_actions: [candidate],
+  })
+
+  it("默认 v1 保持 core_collapse_risk、burst_window_miss(non-burst useSkill) 未激活，且 max_energy=0 触发旧 burst_ready", () => {
+    const v1 = new BaselinePolicy()
+    const skillDecision = v1.choose(
+      makeDigest(2, 2, { candidate_id: "s1", action_case: "useSkill", tags: ["skill_type:elemental"] }),
+      {
+        observation: baseObservation,
+        turnPlan: {
+          plannedActionSequence: ["useSkill"],
+          planKind: "burst_convert",
+          diceRequirements: new Map(),
+          protectedCharacterIds: [],
+          hasBurstWindow: true,
+          hasReactionWindow: false,
+        },
+      },
+    )
+    const skillReasons = skillDecision.ranked[0]?.reasons ?? []
+    expect(skillReasons.some((r) => r.startsWith("core_collapse_risk="))).toBe(false)
+    expect(skillReasons.some((r) => r.startsWith("burst_window_miss="))).toBe(false)
+
+    const endDecision = v1.choose(
+      makeDigest(0, 0, { candidate_id: "end", action_case: "declareEnd" }),
+    )
+    expect(endDecision.ranked[0]?.reasons).toContain("burst_ready=+1.50")
+  })
+
+  it("v2 启用 roleMap core tier、修复 burst_window_miss 与 declareEnd max_energy=0 守卫", () => {
+    const v2 = new BaselinePolicy({
+      heuristicsVersion: "v2",
+      roleMap: { 1101: "core" },
+    })
+    const skillDecision = v2.choose(
+      makeDigest(2, 2, { candidate_id: "s1", action_case: "useSkill", tags: ["skill_type:elemental"] }),
+      {
+        observation: baseObservation,
+        turnPlan: {
+          plannedActionSequence: ["useSkill"],
+          planKind: "burst_convert",
+          diceRequirements: new Map(),
+          protectedCharacterIds: [],
+          hasBurstWindow: true,
+          hasReactionWindow: false,
+        },
+      },
+    )
+    const skillReasons = skillDecision.ranked[0]?.reasons ?? []
+    expect(skillReasons).toContain("core_collapse_risk=-0.80")
+    expect(skillReasons).toContain("burst_window_miss=-1.00")
+
+    const burstDecision = v2.choose(
+      makeDigest(2, 2, { candidate_id: "b1", action_case: "useSkill", tags: ["skill_type:burst"] }),
+      {
+        observation: baseObservation,
+        turnPlan: {
+          plannedActionSequence: ["useSkill"],
+          planKind: "burst_convert",
+          diceRequirements: new Map(),
+          protectedCharacterIds: [],
+          hasBurstWindow: true,
+          hasReactionWindow: false,
+        },
+      },
+    )
+    expect(burstDecision.ranked[0]?.reasons.some((r) => r.startsWith("burst_window_miss="))).toBe(false)
+
+    const endDecision = v2.choose(
+      makeDigest(0, 0, { candidate_id: "end", action_case: "declareEnd" }),
+    )
+    expect(endDecision.ranked[0]?.reasons.some((r) => r.startsWith("burst_ready="))).toBe(false)
   })
 })

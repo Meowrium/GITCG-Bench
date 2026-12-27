@@ -17,7 +17,10 @@ import { describe, it, expect } from "vitest"
 import {
   reactionBonusForPair,
   computeCollapseDistance,
+  estimateReactionBonusFlat,
+  inferOpponentArchetype,
 } from "./character-value-evaluator.js"
+import type { ObservationV1 } from "@gi-tcg/ml/contracts"
 
 describe("V31 F1 — additive reaction bonus (engine-aligned)", () => {
   it("amplifying reactions → flat +2", () => {
@@ -69,5 +72,25 @@ describe("V31 F1 — additive reaction bonus (engine-aligned)", () => {
     const a = computeCollapseDistance(hp, hp, 0, 3, "core", 6, -5)
     const b = computeCollapseDistance(hp, hp, 0, 3, "core", 6, 0)
     expect(a).toBe(b)
+  })
+})
+
+describe("P0-1a — static ESM character element lookup", () => {
+  const observation = {
+    opponent: {
+      characters: [
+        { definition_id: 1101, alive: true, is_active: true, aura: 0 },  // Ganyu (cryo)
+        { definition_id: 1203, alive: true, is_active: false, aura: 0 }, // Mona (hydro)
+        { definition_id: 1301, alive: true, is_active: false, aura: 0 }, // Diluc (pyro)
+      ],
+    },
+  } as unknown as ObservationV1
+
+  it("estimateReactionBonusFlat returns +2 for hydro aura vs 1101/1203/1301 (vaporize)", () => {
+    expect(estimateReactionBonusFlat(observation.opponent, 2)).toBe(2)
+  })
+
+  it("inferOpponentArchetype returns pyro_cryo for 1101/1203/1301", () => {
+    expect(inferOpponentArchetype(observation)).toBe("pyro_cryo")
   })
 })

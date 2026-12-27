@@ -32,7 +32,13 @@ import type { EvaluatorPolicy } from "../policy/evaluator-policy.js";
 import type { GamePlan } from "../policy/game-plan.js";
 import { buildGamePlanRuntimeState, type GamePlanRuntimeState } from "../policy/game-plan.js";
 import { computeExecutionReadiness, computeClosingPressure } from "../policy/game-plan.js";
-import { estimateReactionBonusFlat } from "../policy/character-value-evaluator.js";
+import {
+  computeDiceReservation,
+  estimateReactionBonusFlat,
+  generateTurnPlan,
+} from "../policy/character-value-evaluator.js"
+import { matchReactionChainTemplates } from "../policy/reaction-chain-templates.js"
+import type { DiceReservation, TurnPlan } from "../policy/types.js"
 import type { GiMlPolicy } from "../policy/gi-ml-policy.js";
 import { buildPolicyTurnDigest } from "../policy/candidate-semantics.js";
 import type { PolicyDecision, PolicyTurnDigest, RuntimeMacroPlanState } from "../policy/types.js";
@@ -99,6 +105,15 @@ export interface PolicyPlayerIOOptions {
   policySeed?: number;
   /** 显式 MCTS 选择种子；优先于 `seedDerivation` 派生的 search 种子。 */
   searchSeed?: number;
+  /**
+   * Heuristic feature version.
+   * - "v1" (default): frozen `nesy-fm-2027` `vs. Base` behavior (`handHasTalentFor` always `false`,
+   *   `actionCountInRound` fixed at `0`, no cross-action `turnPlan`/`diceReservation` persistence).
+   * - "v2": enables fixed talent ID matching (`Math.floor((equipId % 10000) / 1000)`),
+   *   per-round `actionCountInRound` tracking (reset on new round), and `turnPlan`/`diceReservation`
+   *   persistence across actions in the same round.
+   */
+  heuristicsVersion?: "v1" | "v2"
 }
 
 const DEFAULT_SEARCH_OPTIONS: Required<PolicyPlayerSearchOptions> = {
@@ -112,49 +127,6 @@ const DEFAULT_SEARCH_OPTIONS: Required<PolicyPlayerSearchOptions> = {
   rerankWeight: 1.1,
   maxOpponentDepth: 0,
   crossRoundSearch: false,
-}
-
-// ── Mulligan Prior Helpers ──
-
-interface MulliganPriorsFile {
-  version: number
-  perDeck: Record<string, {
-    deckChars: number[]
-    cards: Record<number, {
-      keepWins: number; keepTotal: number; keepWinrate: number
-      replaceWins: number; replaceTotal: number; replaceWinrate: number
-      delta: number; confident: boolean
-    }>
-    combos: Array<{
-      cardIds: [number, number]; jointWinrate: number
-      expectedProduct: number; synergy: number; confident: boolean
-    }>
-  }>
-}
-
-let _mulliganPriorsCache: MulliganPriorsFile | null = null
-let _mulliganPriorsLoaded = false
-
-function loadMulliganPriors(): MulliganPriorsFile | null {
-  if (_mulliganPriorsLoaded) return _mulliganPriorsCache
-  _mulliganPriorsLoaded = true
-  try {
-    const fs = require("node:fs")
-    const candidates = [
-      "/app/artifacts/mulligan-priors.json",
-      "/app/v15-artifacts/mulligan-priors.json",
-    ]
-    for (const p of candidates) {
-      if (fs.existsSync(p)) {
-        _mulliganPriorsCache = JSON.parse(fs.readFileSync(p, "utf-8"))
-        return _mulliganPriorsCache
-      }
-    }
-  } catch {
-    // Not available
-  }
-  _mulliganPriorsCache = null
-  return null
 }
 
 type SearchComparableAction = {
@@ -179,6 +151,11 @@ export class PolicyPlayerIO implements PlayerIO {
   private searcher: BoundedSearcher | null = null;
   private planStateMachine: StrategicPlanStateMachine | null = null;
   private readonly v2Enabled: boolean;
+  private readonly heuristicsVersion: "v1" | "v2"
+  private lastRoundNumber = -1
+  private actionCountInRound = 0
+  private roundTurnPlan: TurnPlan | null = null
+  private roundDiceReservation: DiceReservation | null = null
 
   constructor(options: PolicyPlayerIOOptions) {
     this.side = options.side;
@@ -186,6 +163,7 @@ export class PolicyPlayerIO implements PlayerIO {
     this.searchOptions = { ...DEFAULT_SEARCH_OPTIONS, ...options.searchOptions };
     this.gamePlan = options.gamePlan ?? null;
     this.v2Enabled = options.v2Enabled ?? false;
+    this.heuristicsVersion = options.heuristicsVersion ?? "v1"
     if (options.planPhases && options.planPhases.length > 0) {
       this.planStateMachine = new StrategicPlanStateMachine(options.planPhases)
     }
@@ -304,6 +282,18 @@ export class PolicyPlayerIO implements PlayerIO {
       };
     }
 
+    const isV2 = this.heuristicsVersion === "v2"
+    if (isV2 && this.latestNotificationState) {
+      const roundNumber = this.latestNotificationState.roundNumber
+      if (roundNumber !== this.lastRoundNumber) {
+        this.lastRoundNumber = roundNumber
+        this.actionCountInRound = 0
+        this.roundTurnPlan = null
+        this.roundDiceReservation = null
+      }
+    }
+    const actionCountInRound = isV2 ? this.actionCountInRound : 0
+
     const digest = this.buildDigest(allActions);
     const observation = this.latestNotificationState
       ? buildObservationV1FromVisibleState(this.latestNotificationState, this.side, {
@@ -312,7 +302,7 @@ export class PolicyPlayerIO implements PlayerIO {
           decisionPointId: `runtime:r${this.latestNotificationState.roundNumber}:t${this.latestNotificationState.currentTurn}:a${actions.length}`,
           actorWho: this.side,
           pendingMethod: "action",
-          actionCountInRound: 0,
+          actionCountInRound,
           viewKind: "policy_public",
         })
       : null;
@@ -328,14 +318,22 @@ export class PolicyPlayerIO implements PlayerIO {
     if (observation) {
       // V31 F1: engine-aligned additive reaction-threat bonus (flat +2/+1/0).
       const selfActiveAura = observation.self.characters.find((c) => c.is_active)?.aura ?? null
-      observation.derived.opp_reaction_bonus_now = estimateReactionBonusFlat(
-        observation.opponent,
-        selfActiveAura,
-      )
+      observation.derived.opp_reaction_bonus_now = isV2
+        ? estimateReactionBonusFlat(observation.opponent, selfActiveAura)
+        : 0
       // V31 F2: continuous phase-progress signals (replace discrete game_phase_estimate).
       // Computed from public state only, so available with or without a GamePlan.
       observation.derived.execution_readiness = computeExecutionReadiness(observation)
       observation.derived.closing_pressure = computeClosingPressure(observation)
+      if (isV2 && (this.actionCountInRound === 0 || !this.roundTurnPlan)) {
+        const reactionChainMatches = matchReactionChainTemplates(observation)
+        this.roundTurnPlan = generateTurnPlan(
+          observation,
+          this.macroPlanState?.plan ?? null,
+          reactionChainMatches,
+        )
+        this.roundDiceReservation = computeDiceReservation(observation, this.roundTurnPlan)
+      }
     }
 
     // SPL: Update strategic plan state machine and pre-filter candidates
@@ -395,6 +393,8 @@ export class PolicyPlayerIO implements PlayerIO {
       macroPlanState: this.macroPlanState,
       gamePlanState: this.gamePlanState,
       opponentModelState: this.opponentModelState,
+      turnPlan: isV2 ? this.roundTurnPlan : undefined,
+      diceReservation: isV2 ? this.roundDiceReservation : undefined,
       actionBanList: splContext?.actionBanList ?? null,
       threatBonusMap: splContext?.threatBonusMap ?? null,
       diceBudget: splContext?.diceBudget ?? null,
@@ -408,6 +408,9 @@ export class PolicyPlayerIO implements PlayerIO {
       // ── MCTS: GameState snapshot provider ──
       stateProvider: this.stateProvider,
     });
+    if (isV2 && this.latestNotificationState) {
+      this.actionCountInRound++
+    }
     this.macroPlanState = decision.macroPlanState ?? this.macroPlanState
     const searchSelected = await this.chooseActionWithSearch(validActions, decision)
     const selected =
@@ -498,14 +501,16 @@ export class PolicyPlayerIO implements PlayerIO {
     // → target character = (talentId - 200000) / 10000 → then 1000 + hundreds*100
     // We simplify: a talent 2XCCCC targets character 1XCC (heuristic).
     const handHasTalentFor = (charDefId: number): boolean => {
-      // Talent IDs: 21xxyy → targets character 11xx (if same element family)
-      // Most talent cards follow: talentId - 100000 = characterId (in same element family)
+      if (this.heuristicsVersion !== "v2") {
+        // Frozen v1 behavior (nesy-fm-2027 vs. Base): previous divisor bug always yielded false.
+        return false
+      }
+      // Talent IDs: 2XYYYZ → element digit is at the thousands place (e.g. 211011 -> 1 for Ganyu 1101).
       for (const equipId of handEquipDefIds) {
         if (equipId >= 210000 && equipId < 290000) {
-          // Check element match: talent's hundreds digit vs character's hundreds digit
-          const talentElem = Math.floor((equipId % 10000) / 100) || Math.floor((equipId % 1000) / 100)
+          const talentElem = Math.floor((equipId % 10000) / 1000)
           const charElem = Math.floor((charDefId % 1000) / 100)
-          if (talentElem === charElem) return true
+          if (talentElem >= 1 && talentElem <= 7 && talentElem === charElem) return true
         }
       }
       return false
@@ -642,69 +647,10 @@ export class PolicyPlayerIO implements PlayerIO {
   }
 
   /**
-   * Smart mulligan: use learned priors if available, otherwise fall back to cost heuristic.
-   * Replaces cards with low keep-winrate or high dice cost.
+   * Mulligan heuristic: replace cards with dice cost >= 3.
    */
   private getCardsToMulligan(handDefIds: number[], handEntityIds: number[]): number[] {
     if (handEntityIds.length === 0) return []
-
-    // Extract deck characters from state
-    const state = this.latestNotificationState
-    const self = state?.player[this.side]
-    const charDefIds = (self?.character ?? []).map((c: any) => c.definitionId ?? c.id ?? 0).filter((id: number) => id > 0)
-    const deckHash = charDefIds.length > 0 ? [...charDefIds].sort((a, b) => a - b).join(",") : null
-
-    // Try learned priors
-    const priors = loadMulliganPriors()
-    const deckPriors = deckHash ? priors?.perDeck[deckHash] : undefined
-
-    if (deckPriors) {
-      const cardScores: Array<{ entityId: number; defId: number; score: number; keep: boolean }> = []
-      const keptDefIds = new Set<number>()
-
-      // Phase 1: keep cards with positive delta from learned priors
-      for (let i = 0; i < handDefIds.length; i++) {
-        const defId = handDefIds[i]
-        const entityId = handEntityIds[i]
-        const cs = deckPriors.cards[defId]
-        let keep = false
-        let score = 0
-
-        if (cs && cs.confident && cs.delta > 0) {
-          keep = true
-          score = cs.delta
-        }
-
-        if (keep) keptDefIds.add(defId)
-        cardScores.push({ entityId, defId, score, keep })
-      }
-
-      // Phase 2: combo synergy — boost cards paired with already-kept cards
-      for (const combo of deckPriors.combos) {
-        if (!combo.confident || combo.synergy <= 0) continue
-        const [a, b] = combo.cardIds
-        if (keptDefIds.has(a) || keptDefIds.has(b)) {
-          const targetDefId = keptDefIds.has(a) ? b : a
-          const entry = cardScores.find(c => c.defId === targetDefId)
-          if (entry && !entry.keep) {
-            entry.score += combo.synergy
-            if (entry.score > 0) {
-              entry.keep = true
-              keptDefIds.add(targetDefId)
-            }
-          }
-        }
-      }
-
-      const toRemove: number[] = []
-      for (const c of cardScores) {
-        if (!c.keep) toRemove.push(c.entityId)
-      }
-
-      if (toRemove.length > 0) return toRemove
-    }
-
-    // Fallback: cost >= 3 heuristic
     const entities = this.gameData?.entities
     if (!entities) return []
 

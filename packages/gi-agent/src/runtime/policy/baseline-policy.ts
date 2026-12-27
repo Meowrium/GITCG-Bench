@@ -226,11 +226,22 @@ export interface BaselinePolicyOptions extends Partial<HeuristicProfile> {
   policySeed?: number;
   /** Explicit RNG; takes precedence over `policySeed`. Omitted ⇒ legacy `Math.random()`. */
   rng?: () => number;
+  /**
+   * Heuristic feature version.
+   * - `"v1"` (default): frozen single-step weighted heuristic matching `nesy-fm-2027` `vs. Base`
+   *   (keeps reaction bonus, reaction chains, dice reservation, core role tiering, and `v2`
+   *   burst-window / burst-ready fixes inactive).
+   * - `"v2"`: enables static ESM reaction bonus & chain templates, role-based functional tiering,
+   *   turn plan / dice reservation, and `burst_window_miss` / `burst_ready` fixes.
+   */
+  heuristicsVersion?: "v1" | "v2"
+  /** Optional per-character functional tier overrides used when `heuristicsVersion === "v2"`. */
+  roleMap?: Readonly<Record<number, FunctionalTier>>
 }
 
 type ResolvedBaselinePolicyOptions =
-  Required<Omit<BaselinePolicyOptions, "policySeed" | "rng">>
-  & Pick<BaselinePolicyOptions, "policySeed" | "rng">;
+  Required<Omit<BaselinePolicyOptions, "policySeed" | "rng" | "roleMap">>
+  & Pick<BaselinePolicyOptions, "policySeed" | "rng" | "roleMap">;
 
 export class BaselinePolicy {
   protected readonly options: ResolvedBaselinePolicyOptions;
@@ -251,6 +262,8 @@ export class BaselinePolicy {
       ucbC: 0.5,
       policySeed: options.policySeed,
       rng: options.rng,
+      heuristicsVersion: options.heuristicsVersion ?? "v1",
+      roleMap: options.roleMap,
     };
     this.options = { ...defaults, ...options };
     this.random = options.rng
@@ -269,12 +282,28 @@ export class BaselinePolicy {
     const profile = this.resolveProfile(context?.macroPlanState?.plan ?? null, context?.observation ?? null);
 
     // Generate turn plan at round start
+    const isV2 = this.options.heuristicsVersion === "v2"
     let turnPlan = context?.turnPlan ?? null;
     let diceReservation = context?.diceReservation ?? null;
-    if (context?.observation && context.observation.point.action_count_in_round === 0) {
-      const reactionChainMatches = matchReactionChainTemplates(context.observation);
+    if (context?.observation && context.observation.point.action_count_in_round === 0 && (!isV2 || !turnPlan)) {
+      const reactionChainMatches = isV2
+        ? matchReactionChainTemplates(context.observation)
+        : []
       turnPlan = generateTurnPlan(context.observation, context.macroPlanState?.plan ?? null, reactionChainMatches);
-      diceReservation = computeDiceReservation(context.observation, turnPlan);
+      if (isV2) {
+        diceReservation = computeDiceReservation(context.observation, turnPlan)
+      } else {
+        // Frozen v1: ESM require() fallback previously left element map empty, so
+        // diceRequirements, reserved dice, and tuningTarget were always empty/null.
+        turnPlan = { ...turnPlan, diceRequirements: new Map() }
+        diceReservation = {
+          reserved: new Map(),
+          estimatedRemainingActions: Math.max(1, context.observation.self.dice.total_count - 1),
+          reservedForReason: turnPlan.planKind,
+          tuningSuggested: false,
+          tuningTarget: null,
+        }
+      }
     }
 
     const updatedContext: PolicyDecisionContext | undefined = context
@@ -448,10 +477,15 @@ export class BaselinePolicy {
     const summonRoom = remainingSlots(digest.resource_summary, "summon_count", "max_summon_count");
 
     // ── Collapse distance & burst window urgency ──
+    const isV2 = this.options.heuristicsVersion === "v2"
     const oppDmgCap = estimateOpponentDamageCapacity(observation);
     const selfActiveAura = observation?.self.characters.find((c) => c.is_active)?.aura ?? null;
-    const oppReactionBonus = estimateReactionBonusFlat(observation?.opponent, selfActiveAura);
-    const opponentArchetype = inferOpponentArchetype(observation);
+    const oppReactionBonus = isV2
+      ? estimateReactionBonusFlat(observation?.opponent, selfActiveAura)
+      : 0
+    const opponentArchetype: OpponentArchetype = isV2
+      ? inferOpponentArchetype(observation)
+      : "unknown"
 
     const activeCharSummary = getActiveCharacter(digest.self_summary);
     const activeHp = activeCharSummary?.hp ?? 10;
@@ -460,12 +494,40 @@ export class BaselinePolicy {
     const activeMaxEnergy = activeCharSummary?.max_energy ?? 3;
     const activeDefId = activeCharSummary?.definition_id ?? 0;
 
-    const activeTier = determineFunctionalTierSimple(activeDefId, activeEnergy, activeMaxEnergy, activeHp, activeMaxHp, phase, opponentArchetype);
+    const activeTier = determineFunctionalTierSimple(
+      activeDefId,
+      activeEnergy,
+      activeMaxEnergy,
+      activeHp,
+      activeMaxHp,
+      phase,
+      opponentArchetype,
+      this.options.heuristicsVersion,
+      this.options.roleMap,
+    );
     const activeCollapseDist = computeCollapseDistance(activeHp, activeMaxHp, activeEnergy, activeMaxEnergy, activeTier, oppDmgCap, oppReactionBonus);
 
     const allSelfChars = getAliveCharacters(digest.self_summary);
     const avgCollapseDist = allSelfChars.length > 0
-      ? allSelfChars.reduce((sum, c) => sum + computeCollapseDistance(c.hp, c.max_hp, c.energy, c.max_energy, determineFunctionalTierSimple(c.definition_id, c.energy, c.max_energy, c.hp, c.max_hp, phase, opponentArchetype), oppDmgCap, oppReactionBonus), 0) / allSelfChars.length
+      ? allSelfChars.reduce((sum, c) => sum + computeCollapseDistance(
+          c.hp,
+          c.max_hp,
+          c.energy,
+          c.max_energy,
+          determineFunctionalTierSimple(
+            c.definition_id,
+            c.energy,
+            c.max_energy,
+            c.hp,
+            c.max_hp,
+            phase,
+            opponentArchetype,
+            this.options.heuristicsVersion,
+            this.options.roleMap,
+          ),
+          oppDmgCap,
+          oppReactionBonus,
+        ), 0) / allSelfChars.length
       : 1;
 
     // burstWindowUrgency using opponent damage capacity
@@ -619,7 +681,10 @@ export class BaselinePolicy {
     }
 
     // TurnPlan: burst window should not be missed for non-burst actions
-    if (turnPlan?.hasBurstWindow && actionCase !== "useSkill" && !tags.includes("skill_type:burst")) {
+    const missesBurstWindow = isV2
+      ? (actionCase !== "useSkill" || !tags.includes("skill_type:burst"))
+      : (actionCase !== "useSkill" && !tags.includes("skill_type:burst"))
+    if (turnPlan?.hasBurstWindow && missesBurstWindow) {
       score -= 1.0;
       reasons.push("burst_window_miss=-1.00");
     }
@@ -662,7 +727,10 @@ export class BaselinePolicy {
       }
 
       // HC-02: 能量已满（大招就绪）→ 增加 declareEnd 惩罚
-      if (selfActiveEnergyGap === 0) {
+      const isBurstReady = isV2
+        ? (selfActiveEnergyGap === 0 && activeMaxEnergy > 0)
+        : (selfActiveEnergyGap === 0)
+      if (isBurstReady) {
         penalty += 1.5;
         reasons.push("burst_ready=+1.50");
       }
@@ -907,8 +975,20 @@ function determineFunctionalTierSimple(
   maxHp: number,
   phase: GamePhaseKind,
   deckArchetype: OpponentArchetype,
+  heuristicsVersion: "v1" | "v2" = "v1",
+  roleMap?: Readonly<Record<number, FunctionalTier>>,
 ): FunctionalTier {
-  return determineFunctionalTier(charId, energy, maxEnergy, hp, maxHp, phase, deckArchetype);
+  return determineFunctionalTier(
+    charId,
+    energy,
+    maxEnergy,
+    hp,
+    maxHp,
+    phase,
+    deckArchetype,
+    heuristicsVersion,
+    roleMap,
+  )
 }
 
 function determineFunctionalTier(
@@ -918,24 +998,23 @@ function determineFunctionalTier(
   hp: number,
   maxHp: number,
   phase: GamePhaseKind,
-  deckArchetype: OpponentArchetype,
+  _deckArchetype: OpponentArchetype,
+  heuristicsVersion: "v1" | "v2" = "v1",
+  roleMap?: Readonly<Record<number, FunctionalTier>>,
 ): FunctionalTier {
-  const DECK_DEFAULT_ROLE_MAP: Record<number, "core_dps" | "core_burst" | "enabler" | "aura_applier" | "flex"> = {}
-  const roleMap = DECK_DEFAULT_ROLE_MAP
-  const role = roleMap[charId]
-  if (!role) return "tactical"
+  if (heuristicsVersion !== "v2") {
+    // Frozen v1 behavior (nesy-fm-2027 vs. Base): always "tactical", keeping core_collapse_risk inactive.
+    return "tactical"
+  }
+
+  const explicitTier = roleMap?.[charId]
+  if (explicitTier) return explicitTier
 
   const hpRatio = maxHp > 0 ? hp / maxHp : 1
-  const energyRatio = maxEnergy > 0 ? energy / maxEnergy : 0
-
-  if (role === "core_dps" || role === "core_burst") {
-    if (phase === "closing" && hpRatio > 0.5) return "core"
-    if (phase === "setup" && energyRatio < 0.5) return "tactical"
+  if (hpRatio < 0.3 || maxEnergy === 0) return "residual"
+  if (maxEnergy > 0 && energy >= maxEnergy - 1) return "core"
+  if (GAME_DATA.characters.has(charId) && maxEnergy >= 3 && (phase === "execution" || phase === "closing")) {
     return "core"
-  }
-  if (role === "enabler" || role === "aura_applier") {
-    if (phase === "execution" || phase === "closing") return "residual"
-    return "tactical"
   }
   return "tactical"
 }

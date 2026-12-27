@@ -322,3 +322,43 @@ test("PolicyPlayerIO actionCountInRound & turnPlan persistence: v1 stays 0, v2 t
   expect(v2Contexts[1]?.diceReservation).toBe(v2Contexts[0]?.diceReservation)
   expect(v2Contexts[2]?.turnPlan).not.toBe(v2Contexts[0]?.turnPlan)
 })
+
+test("PolicyPlayerIO switchHands mulligan cost lookup: v1 keeps all, v2 discards cost >= 3 via initiativeSkillConfig", async () => {
+  const noopPolicy = { choose: () => ({ selectedCandidateId: null, ranked: [] }) }
+  const fakeData = {
+    entities: new Map([
+      [332014, { skills: [{ initiativeSkillConfig: { computed$diceCostSize: 3 } }] }],
+      [333006, { skills: [{ initiativeSkillConfig: { computed$diceCostSize: 1 } }] }],
+    ]),
+  } as never
+  const switchReq = {
+    request: {
+      $case: "switchHands",
+      value: {
+        handCardDefinitionIds: [332014, 333006],
+        handCardEntityIds: [101, 102],
+      },
+    },
+  } as never
+
+  const ioV1 = new PolicyPlayerIO({ side: 0, policy: noopPolicy, searchOptions: { enabled: false } })
+  ioV1.attachGameContext({ data: fakeData, stateProvider: () => ({} as never) })
+  const respV1 = await ioV1.rpc(switchReq)
+  expect(respV1.response).toEqual({
+    $case: "switchHands",
+    value: { removedHandIds: [] },
+  })
+
+  const ioV2 = new PolicyPlayerIO({
+    side: 0,
+    policy: noopPolicy,
+    searchOptions: { enabled: false },
+    heuristicsVersion: "v2",
+  })
+  ioV2.attachGameContext({ data: fakeData, stateProvider: () => ({} as never) })
+  const respV2 = await ioV2.rpc(switchReq)
+  expect(respV2.response).toEqual({
+    $case: "switchHands",
+    value: { removedHandIds: [101] },
+  })
+})

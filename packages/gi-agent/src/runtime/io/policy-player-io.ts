@@ -108,10 +108,13 @@ export interface PolicyPlayerIOOptions {
   /**
    * Heuristic feature version.
    * - "v1" (default): frozen `nesy-fm-2027` `vs. Base` behavior (`handHasTalentFor` always `false`,
-   *   `actionCountInRound` fixed at `0`, no cross-action `turnPlan`/`diceReservation` persistence).
+   *   `actionCountInRound` fixed at `0`, no cross-action `turnPlan`/`diceReservation` persistence,
+   *   and `getCardsToMulligan` reads `skills[0].computed$diceCostSize`, which is undefined on
+   *   `v4.0.0` `GameData` so starting hands are kept intact).
    * - "v2": enables fixed talent ID matching (`Math.floor((equipId % 10000) / 1000)`),
-   *   per-round `actionCountInRound` tracking (reset on new round), and `turnPlan`/`diceReservation`
-   *   persistence across actions in the same round.
+   *   per-round `actionCountInRound` tracking (reset on new round), `turnPlan`/`diceReservation`
+   *   persistence across actions in the same round, and `getCardsToMulligan` cost lookup via
+   *   `skills[0].initiativeSkillConfig.computed$diceCostSize` (discards cost >= 3).
    */
   heuristicsVersion?: "v1" | "v2"
 }
@@ -658,7 +661,10 @@ export class PolicyPlayerIO implements PlayerIO {
     for (let i = 0; i < handDefIds.length; i++) {
       const entityDef = entities.get(handDefIds[i])
       if (!entityDef) continue
-      const diceCost = (entityDef.skills[0] as any)?.computed$diceCostSize ?? 0
+      const diceCost =
+        this.heuristicsVersion === "v2"
+          ? ((entityDef.skills[0] as any)?.initiativeSkillConfig?.computed$diceCostSize ?? 0)
+          : ((entityDef.skills[0] as any)?.computed$diceCostSize ?? 0)
       if (diceCost >= 3) {
         toRemove.push(handEntityIds[i])
       }

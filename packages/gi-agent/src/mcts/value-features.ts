@@ -8,6 +8,7 @@
 //     Derives static_priors, opponent_hand_estimate, and derived features
 //     from ActionPhaseSnapshot using the same computation as training.
 
+import { readFileSync } from "node:fs";
 import type { ActionPhaseSnapshot } from "./state-snapshot.js";
 import { diceTotal } from "./dice-vector.js";
 import type { AnyValueArtifact } from "@gi-tcg/ml/value";
@@ -817,8 +818,7 @@ function loadGbrlTrees(artifact: GbrlValueArtifact): GbrlTreeExport | null {
   const treesPath = artifact.model_path.replace(/\.gbrl_model$/, "") + ".gbrl-trees.json";
 
   try {
-    const fs = require("node:fs");
-    const raw = fs.readFileSync(treesPath, "utf8");
+    const raw = readFileSync(treesPath, "utf8");
     _gbrlTrees = JSON.parse(raw) as GbrlTreeExport;
     return _gbrlTrees;
   } catch {

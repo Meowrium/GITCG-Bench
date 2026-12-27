@@ -15,24 +15,17 @@
 
 import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import { dirname, resolve } from "node:path"
 import type BetterSqlite3 from "better-sqlite3"
 
-let DatabaseCtor: typeof BetterSqlite3 | undefined;
-if (typeof (globalThis as { Bun?: unknown }).Bun !== "undefined") {
-  try {
-    const mod = require("bun:sqlite") as { Database: typeof BetterSqlite3 };
-    DatabaseCtor = mod.Database;
-  } catch {
-    // bun:sqlite not available — fall through
-  }
-}
-if (!DatabaseCtor) {
-  try {
-    DatabaseCtor = require("better-sqlite3");
-  } catch {
-    // Native module unavailable — JSON fallback will be used
-  }
+const requireFromHere = createRequire(import.meta.url)
+
+let DatabaseCtor: typeof BetterSqlite3 | undefined
+try {
+  DatabaseCtor = requireFromHere("better-sqlite3") as typeof BetterSqlite3
+} catch {
+  // Native module unavailable — JSON fallback will be used
 }
 import type {
   BranchEvalSummary,

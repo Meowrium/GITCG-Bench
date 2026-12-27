@@ -102,8 +102,7 @@ src/
 
 ## 历史包袱（已知）
 
-- `src/runtime/policy/` 38 文件、`src/learning/combat-windows/` 32 文件 —— 需按子职责进一步拆分
-- `src/mcts/mcts-policy.ts` 与 `src/runtime/policy/mcts-policy.ts` 同名但职责不同（前者 engine adapter，后者 runtime wrapper）
+- `src/runtime/policy/` 36 文件、`src/learning/combat-windows/` 32 文件 —— 需按子职责进一步拆分
 - `card-effect-hints.generated.ts` 是脚本生成的，不要手改
 - `pnpm check` 应保持 0 类型错误，改动文件不得新增（清零经过见 [v31-theory-alignment-fixes.md](./docs/v31-theory-alignment-fixes.md)）。`tsconfig` 的 `development` 条件让 `@gi-tcg/*` 解析到源码，上游类型错误同样会让本包 check 变红。
 - **显式网栈（旧）已冻结、标注 legacy**：`src/learning/combat-windows/**` 生产线（11 CLI + extractor/analyzer/validator/aligner/importer/library）与 `packages/mcp/src/scoring/FragmentResolver.ts` 的运行时遍历（含四套条件 DSL、`ActiveCombatWindowState`）**代码不动、不删**，仅作新状态机的行为对照物与未来「离线语料 → intent 挖掘」的指纹/对齐资产（无语料、上游 digest 通道从未接通）；处置决定与替代形态（GamePlanV2 的 `intent` 层，本包 `src/runtime/plan-oneshot/game-plan-v2.ts`）见 [strategy-mesh-unification 记录](../../docs/records/archived/architecture/2026-09-15-strategy-mesh-unification.md)

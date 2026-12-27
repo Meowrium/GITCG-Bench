@@ -60,51 +60,6 @@ import {
   type PlanUpdateInput,
 } from "../../runtime/plan/index.js"
 
-// ── Mulligan Prior Helpers ──
-
-interface MulliganPriorsFile {
-  version: number
-  perDeck: Record<string, {
-    deckChars: number[]
-    cards: Record<number, {
-      keepWins: number; keepTotal: number; keepWinrate: number
-      replaceWins: number; replaceTotal: number; replaceWinrate: number
-      delta: number; confident: boolean
-    }>
-    combos: Array<{
-      cardIds: [number, number]; jointWinrate: number
-      expectedProduct: number; synergy: number; confident: boolean
-    }>
-  }>
-}
-
-let _mulliganPriorsCache: MulliganPriorsFile | null = null
-let _mulliganPriorsLoaded = false
-
-function loadMulliganPriors(): MulliganPriorsFile | null {
-  if (_mulliganPriorsLoaded) return _mulliganPriorsCache
-  _mulliganPriorsLoaded = true
-  try {
-    // Try artifacts directory first (bundled in Docker image)
-    const fs = require("node:fs")
-    const path = require("node:path")
-    const candidates = [
-      "/app/artifacts/mulligan-priors.json",
-      "/app/v15-artifacts/mulligan-priors.json",
-    ]
-    for (const p of candidates) {
-      if (fs.existsSync(p)) {
-        _mulliganPriorsCache = JSON.parse(fs.readFileSync(p, "utf-8"))
-        return _mulliganPriorsCache
-      }
-    }
-  } catch {
-    // Not available
-  }
-  _mulliganPriorsCache = null
-  return null
-}
-
 type PolicyLike = Pick<BaselinePolicy | EvaluatorPolicy, "choose">
 
 export interface SelfPlaySide {
@@ -830,77 +785,10 @@ class RecordingPolicyPlayerIO implements PlayerIO {
   }
 
   /**
-   * Smart mulligan: use learned priors if available, otherwise fall back to cost heuristic.
-   * Replaces cards with low keep-winrate or high dice cost.
+   * Smart mulligan: replaces cards with high dice cost (cost >= 3 heuristic).
    */
   private getCardsToMulligan(handDefIds: number[], handEntityIds: number[]): number[] {
     if (handEntityIds.length === 0) return []
-
-    // Extract deck characters from state
-    const state = this.latestNotificationState
-    const self = state?.player[this.side]
-    const charDefIds = (self?.character ?? []).map((c: any) => c.definitionId ?? c.id ?? 0).filter((id: number) => id > 0)
-    const deckHash = charDefIds.length > 0 ? [...charDefIds].sort((a, b) => a - b).join(",") : null
-
-    // Try learned priors
-    const priors = loadMulliganPriors()
-    const deckPriors = deckHash ? priors?.perDeck[deckHash] : undefined
-
-    if (deckPriors) {
-      // Build a scoring map for each hand card
-      const cardScores: Array<{ entityId: number; defId: number; score: number; keep: boolean }> = []
-      const keptDefIds = new Set<number>()
-
-      // Phase 1: determine which cards to tentatively keep based on single-card stats
-      for (let i = 0; i < handDefIds.length; i++) {
-        const defId = handDefIds[i]
-        const entityId = handEntityIds[i]
-        const cs = deckPriors.cards[defId]
-        let keep = false
-        let score = 0
-
-        if (cs && cs.confident && cs.delta > 0) {
-          // Priors say keeping this card is better
-          keep = true
-          score = cs.delta
-        }
-
-        if (keep) {
-          keptDefIds.add(defId)
-        }
-        cardScores.push({ entityId, defId, score, keep })
-      }
-
-      // Phase 2: boost cards that participate in confident combos with kept cards
-      for (const combo of deckPriors.combos) {
-        if (!combo.confident || combo.synergy <= 0) continue
-        const [a, b] = combo.cardIds
-        // If one of the pair is kept and the other is in hand, boost the other
-        if (keptDefIds.has(a) || keptDefIds.has(b)) {
-          const targetDefId = keptDefIds.has(a) ? b : a
-          const entry = cardScores.find(c => c.defId === targetDefId)
-          if (entry && !entry.keep) {
-            entry.score += combo.synergy
-            if (entry.score > 0) {
-              entry.keep = true
-              keptDefIds.add(targetDefId)
-            }
-          }
-        }
-      }
-
-      const toRemove: number[] = []
-      for (const c of cardScores) {
-        if (!c.keep) {
-          toRemove.push(c.entityId)
-        }
-      }
-
-      if (toRemove.length > 0) {
-        return toRemove
-      }
-      // If priors say keep everything, still apply cost heuristic for expensive cards
-    }
 
     // Fallback: cost >= 3 heuristic
     const entities = this.gameData?.entities

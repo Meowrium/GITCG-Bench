@@ -30,7 +30,7 @@
  *     --llm-enhance
  */
 
-import { existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 import {
   DeckAnalyzer,
@@ -108,7 +108,7 @@ interface BenchmarkConfig {
 
 function extractDeckCodes(benchmarkPath: string): string[] {
   const raw = JSON.parse(
-    require("node:fs").readFileSync(benchmarkPath, "utf-8"),
+    readFileSync(benchmarkPath, "utf-8"),
   ) as BenchmarkConfig
 
   const codes = new Set<string>()

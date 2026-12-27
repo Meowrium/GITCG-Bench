@@ -40,8 +40,6 @@ import {
   GiMlPolicy,
   type GiMlPolicyOptions,
 } from "../../runtime/policy/gi-ml-policy.js";
-import { MctsPolicy } from "../../runtime/policy/mcts-policy.js";
-import { GiMlMctsPolicy, type GiMlMctsPolicyOptions } from "../../runtime/policy/gi-ml-mcts-policy.js";
 import { DEFAULT_ASSETS_MANAGER } from "../../../../assets-manager/src/index";
 import { resolveCliPath } from "./cli-path";
 
@@ -139,28 +137,6 @@ export type BenchmarkPolicyConfig =
       conceptModelPath?: string;
       combatWindowLibraryPath?: string;
       options?: GiMlPolicyOptions;
-      searchOptions?: PolicyPlayerSearchOptions;
-      v2Enabled?: boolean;
-    }
-  | {
-      name: string;
-      kind: "mcts";
-      options?: BaselinePolicyOptions & {
-        mctsIterations?: number;
-        mctsMaxDepth?: number;
-        mctsTemperature?: number;
-      };
-      searchOptions?: PolicyPlayerSearchOptions;
-      v2Enabled?: boolean;
-    }
-  | {
-      name: string;
-      kind: "mcts-gi-ml";
-      rankerArtifactPath: string;
-      gbdtRankerArtifactPath?: string;
-      valueArtifactPath?: string;
-      conceptModelPath?: string;
-      options?: GiMlMctsPolicyOptions;
       searchOptions?: PolicyPlayerSearchOptions;
       v2Enabled?: boolean;
     };
@@ -484,13 +460,9 @@ export async function createPolicyFromConfig(
   },
   /** V30 Stage 3 — required for `neural-evaluator` kind. Other kinds ignore. */
   side?: 0 | 1,
-): Promise<BaselinePolicy | EvaluatorPolicy | MctsPolicy | GiMlMctsPolicy> {
+): Promise<BaselinePolicy | EvaluatorPolicy> {
   if (config.kind === "baseline") {
     return new BaselinePolicy(config.options)
-  }
-
-  if (config.kind === "mcts") {
-    return new MctsPolicy(config.options)
   }
 
   if (config.kind === "gi-ml-runtime") {
@@ -543,36 +515,6 @@ export async function createPolicyFromConfig(
       combatWindowLibrary,
       gbdtRankerArtifact,
       deckPriorFeatures,
-    })
-  }
-
-  if (config.kind === "mcts-gi-ml") {
-    const rankerArtifactPath = resolve(configDir, config.rankerArtifactPath)
-    const gbdtRankerArtifactPath = config.gbdtRankerArtifactPath
-      ? resolve(configDir, config.gbdtRankerArtifactPath)
-      : null
-    const valueArtifactPath = config.valueArtifactPath
-      ? resolve(configDir, config.valueArtifactPath)
-      : null
-    const conceptModelPath = config.conceptModelPath
-      ? resolve(configDir, config.conceptModelPath)
-      : null
-    const [rankerArtifact, gbdtRankerArtifact, conceptModelArtifact, valueArtifact] = await Promise.all([
-      readJsonFile(rankerArtifactPath) as Promise<import("@gi-tcg/ml/ranker").SlotLinearRankerArtifact>,
-      gbdtRankerArtifactPath
-        ? (readJsonFile(gbdtRankerArtifactPath) as Promise<import("@gi-tcg/ml/value").GbdtRankerArtifact>)
-        : Promise.resolve(null),
-      conceptModelPath
-        ? (readJsonFile(conceptModelPath) as Promise<import("@gi-tcg/ml/runtime").LinearConceptModelArtifact>)
-        : Promise.resolve(null),
-      valueArtifactPath
-        ? (readJsonFile(valueArtifactPath) as Promise<import("@gi-tcg/ml/value").AnyValueArtifact>)
-        : Promise.resolve(null),
-    ])
-    return new GiMlMctsPolicy(rankerArtifact, conceptModelArtifact, {
-      ...config.options,
-      valueArtifact,
-      gbdtRankerArtifact,
     })
   }
 

@@ -24,7 +24,7 @@
  *   2. Training picks up the cache automatically when LLM_CACHE_DIR is set
  */
 
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type {
   DeckAnalysis,
@@ -117,8 +117,7 @@ export class LlmDeckPriorProvider extends DeckPriorProvider {
       }
 
       // Fallback: scan directory for matching prefix
-      const { readdirSync } = require("node:fs") as typeof import("node:fs")
-      const files = readdirSync(dir) as string[]
+      const files = readdirSync(dir)
       const match = files.find((f) => f.startsWith(`deck_${safeCode}`))
       if (match) {
         return JSON.parse(readFileSync(join(dir, match), "utf-8")) as DeckAnalysis

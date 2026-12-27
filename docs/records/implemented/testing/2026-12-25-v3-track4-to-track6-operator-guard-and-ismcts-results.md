@@ -73,3 +73,5 @@ Status: implemented —— 归档算子严格校验与摘要提醒压测、窄�
 ## Consequences
 
 三组实验合计产生 152 次已结算模型调用、10,199,421 tokens、付费 ¥23.960576 及 4,674 局零模型费用离线对局（Track 4 2,304 局、Track 5 1,664 局、Track 6 706 局），全部与封存池 H 零接触。实测为后续工程清理提供了精确清单（`--me2-narrow-global-guard` 四文件规格、`countSentencesOf` 点号修复、`crossover` 骨架保留与 `when: []` 规范化），也为后续研究提供了已校准、无饱和的 `v4.0.0` 外部 ISMCTS 锚点 `1x32-d1-pg-bd`。
+
+**后续强外部锚点标尺校准**：见 [M1 代表树五档阶梯补测与 NN-Bridge 38.5M PPO 强外部锚点结果](./2026-12-28-m1-reps-ladder-and-nn-bridge-strong-anchor-results.md)。Track 6 的 `ismctsIo` 壳子省略了骰子重掷、起手换牌、主动换人与调和切人，其绝对胜率属弱化搜索标尺（相对排序与 `38.5M` PPO 强相关，`1x32-d1-pg-bd` 达 `ρ = 0.8616`），绝对强锚点读数以 `NN-Bridge` 为准。

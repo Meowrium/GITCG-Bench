@@ -35,6 +35,7 @@ import {
   type MeshTraceEntry,
 } from "./mesh-stats.js"
 import type { PlanIntentV2 } from "./game-plan-v2.js"
+import { buildIntentIndex, emptyIntentSlot, stepIntent } from "./intent-machine.js"
 
 const localRule = (priority: number, extra: Partial<PlanIntentV2["rules"][number]> = {}): PlanIntentV2["rules"][number] => ({
   priority,
@@ -636,5 +637,123 @@ describe("P2 脚本读数：逐意图/逐步 hits·thenMiss 三分·事件计数
     expect(lines[0]).toContain("tail exhausted2/restart0")
     // 无脚本面 ⇒ 零行（装配层据此不出子节）
     expect(meshScriptLines(aggregateMeshTraces(collectMeshStatics(fixtureB()), []))).toEqual([])
+  })
+})
+
+describe("P0-C：退出与显式边双满足、edgeChecks 分母与同拍重入统计", () => {
+  function makeLeadPlan(horizonMin?: number): MeshPlanInput {
+    return {
+      rules: [],
+      intents: [
+        {
+          id: "lead",
+          kind: "setup",
+          entry_priority: 100,
+          entry_when: [
+            { field: "plan.flag.ignition", op: "==", value: false },
+            { field: "self.active.energy", op: "==", value: 0 },
+          ],
+          ...(horizonMin !== undefined ? { horizon: { min: horizonMin, max: 7 } } : { horizon: { max: 7 } }),
+          fail_when: [{ field: "self.active.energy", op: ">=", value: 1 }],
+          next: [{ condition: [{ field: "plan.flag.ignition", op: "==", value: true }], to: "second_beat", priority: 100 }],
+          rules: [],
+        },
+        {
+          id: "second_beat",
+          kind: "pivot",
+          entry_priority: 90,
+          entry_when: [
+            { field: "plan.flag.ignition", op: "==", value: true },
+            { field: "self.active.energy", op: "==", value: 1 },
+          ],
+          rules: [],
+        },
+      ],
+    }
+  }
+
+  function runStep(plan: MeshPlanInput, slot: ReturnType<typeof emptyIntentSlot>, flags: { ignition: boolean; energy: number }): MeshTraceEntry {
+    const index = buildIntentIndex(plan.intents)!
+    const evalCond = (c: { field: string; op: string; value: unknown }): boolean => {
+      const actual = c.field === "plan.flag.ignition" ? flags.ignition : flags.energy
+      if (c.op === "==") return actual === c.value
+      if (c.op === ">=") return Number(actual) >= Number(c.value)
+      return false
+    }
+    const res = stepIntent({
+      index,
+      slot,
+      evalAll: (when) => (when ?? []).every((c) => evalCond(c as { field: string; op: string; value: unknown })),
+      evalAny: (when) => (when ?? []).some((c) => evalCond(c as { field: string; op: string; value: unknown })),
+    })
+    return {
+      matchedRuleKey: null,
+      intent: { id: res.activeIntentId, transition: res.transition, from: res.from, actions: slot.actionsSinceEntry },
+      ...(res.verdict !== null ? { intentVerdict: res.verdict } : {}),
+    }
+  }
+
+  it("仅显式边满足：fires=1、edgeChecks=1、checkFireRate=1、exitReentries=0", () => {
+    const plan = makeLeadPlan()
+    const slot = emptyIntentSlot()
+    const e1 = runStep(plan, slot, { ignition: false, energy: 0 }) // entry lead
+    slot.actionsSinceEntry = 1
+    const e2 = runStep(plan, slot, { ignition: true, energy: 0 }) // edge lead -> second_beat
+    const readout = aggregateMeshTraces(collectMeshStatics(plan), [[e1, e2]])
+    const edge = readout.edges.find((e) => e.pairKey === "lead->second_beat")!
+    expect(edge).toMatchObject({ fires: 1, edgeChecks: 1, checkFireRate: 1, exitReentries: 0 })
+    expect(readout.exitReentries).toEqual([])
+    expect(readout.checkFireRateNa).toBe(0)
+  })
+
+  it("仅退出满足（无重入）：fires=0、edgeChecks=0、checkFireRate=null（不适用）", () => {
+    const plan = makeLeadPlan()
+    const slot = emptyIntentSlot()
+    const e1 = runStep(plan, slot, { ignition: false, energy: 0 }) // entry lead
+    slot.actionsSinceEntry = 1
+    const e2 = runStep(plan, slot, { ignition: false, energy: 1 }) // fail exit, no re-entry
+    const readout = aggregateMeshTraces(collectMeshStatics(plan), [[e1, e2]])
+    const edge = readout.edges.find((e) => e.pairKey === "lead->second_beat")!
+    expect(edge).toMatchObject({ fires: 0, edgeChecks: 0, checkFireRate: null, exitReentries: 0 })
+    expect(readout.checkFireRateNa).toBe(1)
+    expect(readout.exitReentries).toEqual([])
+  })
+
+  it("双满足 + horizon.min 未设：Step A fail 退出后 Step C 同拍重入 second_beat（不计为显式边）", () => {
+    const plan = makeLeadPlan()
+    const slot = emptyIntentSlot()
+    const e1 = runStep(plan, slot, { ignition: false, energy: 0 })
+    slot.actionsSinceEntry = 1
+    const e2 = runStep(plan, slot, { ignition: true, energy: 1 })
+    expect(e2.intentVerdict).toEqual({ id: "lead", verdict: "fail" })
+    expect(e2.intent).toMatchObject({ id: "second_beat", transition: "entry", from: null })
+    const readout = aggregateMeshTraces(collectMeshStatics(plan), [[e1, e2]])
+    const edge = readout.edges.find((e) => e.pairKey === "lead->second_beat")!
+    expect(edge).toMatchObject({ fires: 0, edgeChecks: 0, checkFireRate: null, exitReentries: 1 })
+    expect(readout.checkFireRateNa).toBe(1)
+    expect(readout.exitReentries).toEqual([
+      {
+        pairKey: "lead->second_beat",
+        from: "lead",
+        to: "second_beat",
+        count: 1,
+        byVerdict: { success: 0, fail: 1, interrupt: 0, maxActions: 0 },
+      },
+    ])
+  })
+
+  it("双满足 + horizon.min=2（actions=1）：min 闸拦住 fail_when，Step B 显式边点火", () => {
+    const plan = makeLeadPlan(2)
+    const slot = emptyIntentSlot()
+    const e1 = runStep(plan, slot, { ignition: false, energy: 0 })
+    slot.actionsSinceEntry = 1
+    const e2 = runStep(plan, slot, { ignition: true, energy: 1 })
+    expect(e2.intentVerdict).toBeUndefined()
+    expect(e2.intent).toMatchObject({ id: "second_beat", transition: "edge", from: "lead" })
+    const readout = aggregateMeshTraces(collectMeshStatics(plan), [[e1, e2]])
+    const edge = readout.edges.find((e) => e.pairKey === "lead->second_beat")!
+    expect(edge).toMatchObject({ fires: 1, edgeChecks: 1, checkFireRate: 1, exitReentries: 0 })
+    expect(readout.exitReentries).toEqual([])
+    expect(readout.checkFireRateNa).toBe(0)
   })
 })

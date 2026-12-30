@@ -50,11 +50,12 @@ import {
   isAnyOfWhenCondition,
   type ActionSpecV1,
   type DecisionRuleV1,
-  type GamePlanV1,
   type SimpleWhenConditionV1,
   type WhenConditionV1,
 } from "./game-plan-v1.js"
-import { formatRuleKey, type RuleKeyParts, type RuleScope } from "./rule-key.js"
+import type { AnyGamePlanV1V2, PlanIntentV2 } from "./game-plan-v2.js"
+import { collectPlanFlagSites } from "./flag-sites.js"
+import { formatRuleKey, type RuleKeyParts, type RuleKeyScope } from "./rule-key.js"
 
 // ── 旗标键与序列字段 ────────────────────────────────────────────────────
 
@@ -117,11 +118,19 @@ function layerKeyParts(layer: ChainLayerKey): Pick<RuleKeyParts, "layer" | "laye
 /** 规则站点（writer / reader 行共用：归因键 + then + 位置） */
 export interface ChainRuleSite {
   ruleRef: string
-  scope: RuleScope
+  scope: RuleKeyScope
   phaseId: string | null
   priority: number
   then: ActionSpecV1
   /** portfolio 分层：`general` / `single:<label>`；单树模式缺省（旧产物形状不变） */
+  layer?: ChainLayerKey
+}
+
+/** 非规则条件读站点（opening / phase.when / intent.* / script / budget / handPolicy / localSearch / chance / roles / selectCard / onDefeat） */
+export interface ChainConditionReaderRef {
+  path: string
+  flag: string
+  scope: FlagScope
   layer?: ChainLayerKey
 }
 
@@ -145,6 +154,8 @@ export interface PlanFlagChain {
   scope: FlagScope
   writers: ChainWriterRef[]
   readers: ChainReaderRef[]
+  /** 非规则条件读站点；为空时省略，保持 V1 旧产物形状不变 */
+  conditionReaders?: ChainConditionReaderRef[]
   /** portfolio 模式：该链涉及的层键（升序去重）；单树模式缺省 */
   layers?: ChainLayerKey[]
   /**
@@ -181,9 +192,9 @@ export interface PlanFlagModel {
 // `sets`/`setsTurn`（§8.5#1 明确 P1 不给脚本与旗标互桥），因此不会有 script 站点进入
 // 本聚合；这里只为类型完整性补一个稳定序位。排在最后 = 不改变任何既有站点的相对次序
 // ⇒ 既有报告文本逐字节不变。脚本步的逐链读数属 P2（`scripts:` 子节，§9 P2）。
-const SCOPE_ORDER: Record<RuleScope, number> = { global: 0, phase: 1, opening: 2, script: 3 }
+const SCOPE_ORDER: Record<RuleKeyScope, number> = { global: 0, phase: 1, opening: 2, script: 3, reflex: 4 }
 
-function compareSite(a: { scope: RuleScope; phaseId: string | null; priority: number; layer?: ChainLayerKey }, b: { scope: RuleScope; phaseId: string | null; priority: number; layer?: ChainLayerKey }): number {
+function compareSite(a: { scope: RuleKeyScope; phaseId: string | null; priority: number; layer?: ChainLayerKey }, b: { scope: RuleKeyScope; phaseId: string | null; priority: number; layer?: ChainLayerKey }): number {
   if (SCOPE_ORDER[a.scope] !== SCOPE_ORDER[b.scope]) return SCOPE_ORDER[a.scope] - SCOPE_ORDER[b.scope]
   const pa = a.phaseId ?? ""
   const pb = b.phaseId ?? ""
@@ -195,23 +206,43 @@ function compareSite(a: { scope: RuleScope; phaseId: string | null; priority: nu
   return la === lb ? 0 : la < lb ? -1 : 1
 }
 
-/** 规则池（global + phases 的 DecisionRuleV1；opening 三节在 v1 不接受 sets/setsTurn） */
-function rulesOf(plan: GamePlanV1, layer?: ChainLayerKey): Array<{ site: ChainRuleSite; rule: DecisionRuleV1 }> {
+/** 规则池（global + reflexRules + phases + V2 intents 局部规则；含 thenFallbacks 写侧） */
+function rulesOf(plan: AnyGamePlanV1V2, layer?: ChainLayerKey): Array<{ site: ChainRuleSite; rule: DecisionRuleV1 }> {
   const out: Array<{ site: ChainRuleSite; rule: DecisionRuleV1 }> = []
-  for (const r of plan.rules ?? []) out.push({ site: siteOf(r, "global", null, layer), rule: r })
+  for (const r of plan.rules ?? []) out.push({ site: siteOf(r, "global", null, null, layer), rule: r })
+  const reflexRules = (plan as { reflexRules?: DecisionRuleV1[] }).reflexRules
+  for (const r of reflexRules ?? []) out.push({ site: siteOf(r, "reflex", null, null, layer), rule: r })
   for (const p of plan.phases ?? []) {
-    for (const r of p.rules ?? []) out.push({ site: siteOf(r, "phase", p.phaseId ?? null, layer), rule: r })
+    for (const r of p.rules ?? []) out.push({ site: siteOf(r, "phase", p.phaseId ?? null, null, layer), rule: r })
+  }
+  const intents = (plan as { intents?: PlanIntentV2[] }).intents
+  if (Array.isArray(intents)) {
+    for (const intent of intents) {
+      for (const r of intent.rules ?? []) out.push({ site: siteOf(r, "global", null, intent.id, layer), rule: r })
+    }
   }
   return out
 }
 
-function siteOf(rule: DecisionRuleV1, scope: RuleScope, phaseId: string | null, layer?: ChainLayerKey): ChainRuleSite {
+function siteOf(
+  rule: DecisionRuleV1,
+  scope: RuleKeyScope,
+  phaseId: string | null,
+  intentId: string | null,
+  layer?: ChainLayerKey,
+): ChainRuleSite {
+  const layerParts: Pick<RuleKeyParts, "layer" | "layerLabel"> = layer !== undefined
+    ? layerKeyParts(layer)
+    : intentId !== null
+      ? { layer: "intent" }
+      : {}
   return {
     ruleRef: formatRuleKey({
       scope,
       priority: rule.priority,
       phaseId,
-      ...(layer !== undefined ? layerKeyParts(layer) : {}),
+      ...layerParts,
+      ...(intentId !== null ? { intentId } : {}),
     }),
     scope,
     phaseId,
@@ -253,7 +284,7 @@ interface FlagReadRef {
 /** 一棵树 + 其层键（portfolio 组合；单树模式层键缺省） */
 export interface ChainLayerTree {
   layer?: ChainLayerKey
-  plan: GamePlanV1
+  plan: AnyGamePlanV1V2
 }
 
 /**
@@ -267,16 +298,34 @@ export interface ChainLayerTree {
 function collectLayeredFlagChains(pairs: readonly ChainLayerTree[]): PlanFlagModel {
   const writers = new Map<string, ChainWriterRef[]>()
   const readers = new Map<string, ChainReaderRef[]>()
+  const condReaders = new Map<string, ChainConditionReaderRef[]>()
   const sequenceRefs = new Map<string, SequenceRefCount>()
   const writerFlags = new Set<string>()
   const layered = pairs.some((p) => p.layer !== undefined)
 
   for (const { plan, layer } of pairs) {
+    // 非规则条件读站点（opening / phase.when / intent.* / script / budget / handPolicy / localSearch / chance / roles / selectCard / onDefeat）
+    for (const r of collectPlanFlagSites(plan).reads) {
+      if (r.isRule) continue
+      const list = condReaders.get(r.flag) ?? []
+      list.push({
+        path: r.path,
+        flag: r.flag,
+        scope: r.scope,
+        ...(layer !== undefined ? { layer } : {}),
+      })
+      condReaders.set(r.flag, list)
+    }
+
     for (const { site, rule } of rulesOf(plan, layer)) {
-      // ① 写入侧：sets → game:<name>；setsTurn → turn:<name>（validate 拒收非法名字，这里只做规范化）
+      // ① 写入侧：主规则与 thenFallbacks 的 sets → game:<name>；setsTurn → turn:<name>（同规则同名去重）
       const writeKeys: string[] = []
       for (const name of rule.sets ?? []) writeKeys.push(chainFlagKey("game", name))
       for (const name of rule.setsTurn ?? []) writeKeys.push(chainFlagKey("turn", name))
+      for (const fb of rule.thenFallbacks ?? []) {
+        for (const name of fb.sets ?? []) writeKeys.push(chainFlagKey("game", name))
+        for (const name of fb.setsTurn ?? []) writeKeys.push(chainFlagKey("turn", name))
+      }
       for (const key of new Set(writeKeys)) {
         writerFlags.add(key)
         const list = writers.get(key) ?? []
@@ -326,15 +375,24 @@ function collectLayeredFlagChains(pairs: readonly ChainLayerTree[]): PlanFlagMod
   for (const [flag, sites] of writers) {
     const writerRows = [...sites].sort(compareSite)
     const readerRows = [...(readers.get(flag) ?? [])].sort(compareSite)
+    const condReaderRows = [...(condReaders.get(flag) ?? [])].sort((a, b) =>
+      `${a.layer ?? ""}\u0000${a.path}`.localeCompare(`${b.layer ?? ""}\u0000${b.path}`),
+    )
     const chain: PlanFlagChain = {
       flag,
       scope: flag.startsWith("turn:") ? "turn" : "game",
       writers: writerRows,
       readers: readerRows,
+      ...(condReaderRows.length > 0 ? { conditionReaders: condReaderRows } : {}),
     }
     if (layered) {
       const writerLayers = [...new Set(writerRows.map((w) => w.layer ?? ""))].filter((l) => l !== "").sort()
-      const readerLayers = [...new Set(readerRows.map((r) => r.layer ?? ""))].filter((l) => l !== "").sort()
+      const readerLayers = [
+        ...new Set([
+          ...readerRows.map((r) => r.layer ?? ""),
+          ...condReaderRows.map((r) => r.layer ?? ""),
+        ]),
+      ].filter((l) => l !== "").sort()
       chain.layers = [...new Set([...writerLayers, ...readerLayers])].sort()
       // 跨层 = 链的两侧不都落在同一层（单层写、另一层读，或任一侧跨多层）
       chain.crossLayer = writerLayers.length > 0 && readerLayers.length > 0
@@ -348,12 +406,16 @@ function collectLayeredFlagChains(pairs: readonly ChainLayerTree[]): PlanFlagMod
   const orphanReadFlags: string[] = []
   const orphanReaderRefs = new Set<string>()
   for (const [flag] of writers) {
-    if ((readers.get(flag)?.length ?? 0) === 0) deadEndFlags.push(flag)
+    if ((readers.get(flag)?.length ?? 0) === 0 && (condReaders.get(flag)?.length ?? 0) === 0) {
+      deadEndFlags.push(flag)
+    }
   }
-  for (const [flag, sites] of readers) {
+  const allReadFlags = new Set<string>([...readers.keys(), ...condReaders.keys()])
+  for (const flag of allReadFlags) {
     if (writerFlags.has(flag)) continue
     orphanReadFlags.push(flag)
-    for (const s of sites) orphanReaderRefs.add(s.ruleRef)
+    for (const s of readers.get(flag) ?? []) orphanReaderRefs.add(s.ruleRef)
+    for (const c of condReaders.get(flag) ?? []) orphanReaderRefs.add(c.layer ? `${c.layer}:${c.path}` : c.path)
   }
 
   const dilutedReaderRefs = new Set<string>()
@@ -371,8 +433,8 @@ function collectLayeredFlagChains(pairs: readonly ChainLayerTree[]): PlanFlagMod
   }
 }
 
-/** 单树：旧口径（ruleRef 无层前缀） */
-export function collectFlagChains(plan: GamePlanV1): PlanFlagModel {
+/** 单树：旧口径（ruleRef 无层前缀；V2 意图规则带 intent:<id>: 前缀） */
+export function collectFlagChains(plan: AnyGamePlanV1V2): PlanFlagModel {
   return collectLayeredFlagChains([{ plan }])
 }
 
@@ -741,7 +803,7 @@ export interface ChainStatsPortfolioInfo {
 export interface ChainStatsBuildInput {
   runDir: string
   side: 0 | 1
-  plan: GamePlanV1
+  plan: AnyGamePlanV1V2
   planId?: string
   traces: readonly (readonly ChainTraceEntry[])[]
   /** 缺省 = traces.length；与 summary.games 不一致时进 warnings */

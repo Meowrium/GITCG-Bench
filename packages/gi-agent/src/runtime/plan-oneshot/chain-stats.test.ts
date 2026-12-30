@@ -28,6 +28,8 @@ import type { ActionSpecV1, DecisionRuleV1, GamePlanV1 } from "./game-plan-v1.js
 import {
   aggregateChainTraces,
   buildChainStatsReport,
+  collectFlagChains,
+  collectPortfolioFlagChains,
   renderChainStatsLine,
   renderChainStatsMarkdown,
   resolveChainCounts,
@@ -172,5 +174,85 @@ describe("chain-stats × P1-5 disabled 子读数", () => {
     for (const chain of report.chains) {
       for (const w of chain.writers) expect(w.disabled).toBeLessThanOrEqual(w.avail)
     }
+  })
+})
+
+describe("chain-stats × V2 意图、reflexRules、thenFallbacks 与纯条件读站点", () => {
+  it("扫描 V2 intents 规则、reflexRules、thenFallbacks 写入以及 entry_when/next 条件读", () => {
+    const v2Plan = {
+      ...fixturePlan(),
+      version: "GamePlanV2" as const,
+      rules: [
+        ruleOf({
+          priority: 1,
+          sets: ["primaryFlag"],
+          thenFallbacks: [{ then: THEN_PAYOFF, sets: ["fbFlag"], setsTurn: ["fbTurnFlag"] }],
+        }),
+      ],
+      reflexRules: [
+        ruleOf({
+          priority: 2,
+          when: [{ field: "plan.flag.fbFlag", op: "==" as const, value: true }],
+          sets: ["rfFlag"],
+        }),
+      ],
+      intents: [
+        {
+          id: "open",
+          entry_priority: 100,
+          entry_when: [{ field: "plan.flag.rfFlag", op: "==" as const, value: false }],
+          next: [{ to: "open", priority: 1, condition: [{ field: "plan.turnFlag.fbTurnFlag", op: "==" as const, value: true }] }],
+          rules: [
+            ruleOf({
+              priority: 10,
+              when: [{ field: "plan.flag.primaryFlag", op: "==" as const, value: true }],
+              sets: ["intentOnlyWrite"],
+            }),
+          ],
+        },
+      ],
+    }
+    const model = collectFlagChains(v2Plan)
+    const byFlag = new Map(model.chains.map((c) => [c.flag, c]))
+    expect(byFlag.get("game:primaryFlag")?.readers.map((r) => r.ruleRef)).toEqual(["intent:open:global:10"])
+    expect(byFlag.get("game:fbFlag")?.readers.map((r) => r.ruleRef)).toEqual(["reflex:2"])
+    expect(byFlag.get("game:rfFlag")?.conditionReaders?.map((r) => r.path)).toEqual(["intents[0].entry_when[0].field"])
+    expect(byFlag.get("turn:fbTurnFlag")?.conditionReaders?.map((r) => r.path)).toEqual(["intents[0].next[0].condition[0].field"])
+    // 只有 intentOnlyWrite 无任何规则或条件读者
+    expect(model.deadEndFlags).toEqual(["game:intentOnlyWrite"])
+    expect(model.orphanReadFlags).toEqual([])
+  })
+
+  it("portfolio 跨层：general 写、single 意图 entry_when 读 → crossLayer=true 且 orphanReadFlags=[]", () => {
+    const general = {
+      ...fixturePlan(),
+      version: "GamePlanV2" as const,
+      rules: [ruleOf({ priority: 1, sets: ["locked"] })],
+    }
+    const single = {
+      ...fixturePlan(),
+      version: "GamePlanV2" as const,
+      rules: [],
+      intents: [
+        {
+          id: "guard",
+          entry_priority: 10,
+          entry_when: [{ field: "plan.flag.locked", op: "==" as const, value: false }],
+          rules: [],
+        },
+      ],
+    }
+    const model = collectPortfolioFlagChains([
+      { layer: "general", plan: general },
+      { layer: "single:train-geo", plan: single },
+    ])
+    const locked = model.chains.find((c) => c.flag === "game:locked")!
+    expect(locked.crossLayer).toBe(true)
+    expect(locked.layers).toEqual(["general", "single:train-geo"])
+    expect(locked.conditionReaders).toEqual([
+      { path: "intents[0].entry_when[0].field", flag: "game:locked", scope: "game", layer: "single:train-geo" },
+    ])
+    expect(model.deadEndFlags).toEqual([])
+    expect(model.orphanReadFlags).toEqual([])
   })
 })

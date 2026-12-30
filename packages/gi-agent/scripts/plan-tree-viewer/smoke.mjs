@@ -39,6 +39,7 @@ import {
   conditionKey,
   flagKey,
   flagChains,
+  withFlagSources,
   meshOf,
   diffMeshes,
   shadowedEdgesOf,
@@ -281,6 +282,37 @@ ok("ruleIdentity then 不同不等价", ruleIdentity(r1) !== ruleIdentity(r3))
   ok("flagChains：a 的读侧出现在阶段规则里（跨 global/phase 也算链）", by.get("a").reads.some((x) => x.where.includes("阶段")) && by.get("a").danglingWrite === false)
   ok("flagChains：anyOf 组内的读侧要被算到", by.get("t1").reads.length === 1 && by.get("t1").danglingWrite === false)
   ok("flagChains：作用域不匹配（写 game / 读 turn）", by.get("x").scopeMismatch === true)
+  const marked = { field: "plan.flag.marked", op: "==", value: false }
+  const chains = flagChains({
+    opening: { reroll: [{ when: [marked] }] },
+    intents: [{ id: "first_contact", entry_when: [marked], next: [{ to: "lane", condition: [marked] }],
+      rules: [{ priority: 4, then: { action_case: "useSkill", skill_def_id: 14032 }, sets: ["marked"],
+        thenFallbacks: [{ then: { action_case: "switchActive", target: 1403 }, setsTurn: ["marked"] }] }] }],
+    phases: [{ phaseId: "p", when: [marked] }],
+  })
+  const local = withFlagSources(VIEWER_API.createFormatters({ 14032: ["星斗归位", "skill"] }), chains)
+  const chip = local.condition({ anyOf: [marked] }).anyOf[0]
+  eq("旗标：重投、意图入口、转移和阶段入口均计入读取", chains[0].reads.length, 4)
+  ok("旗标：来源包含技能、意图与规则号，不串回合作用域", chip.label.includes("星斗归位") && chip.source.includes("first_contact #4") && !chip.source.includes("备选"))
+  ok("旗标：备选独立写入", local.condition({ ...marked, field: "plan.turnFlag.marked" }).source.includes("备选1"))
+  // 覆盖反射层 / selectCard / onDefeatChooseActive / budget / handPolicy / intent.handPolicy / localSearch / chance / roles
+  const extFlag = { field: "plan.flag.ext", op: "==", value: false }
+  const extChains = flagChains({
+    reflexRules: [{ priority: 1, when: [extFlag], then: { action_case: "declareEnd" }, sets: ["rf"], thenFallbacks: [{ then: { action_case: "declareEnd" }, setsTurn: ["rfTurn"] }] }],
+    intents: [{ id: "i1", handPolicy: { preferDiscard: [{ cardDefId: 332001, when: [extFlag] }] } }],
+    selectCard: [{ when: [extFlag], choose: { cardDefId: 332001 } }],
+    onDefeatChooseActive: [{ when: [extFlag], targetDefId: 1104 }],
+    budget: { perTurn: [{ when: [extFlag], diceMax: 6 }] },
+    handPolicy: { protect: [{ cardDefId: 332001, when: [extFlag] }] },
+    localSearch: { when: [extFlag] },
+    chance: { kind: "chance", id: "c0", when: [extFlag], branches: [{ id: "b0", when: [extFlag], continuation: { kind: "decision", id: "d0", candidates: [{ id: "a0", continuation: { kind: "chance", id: "c1", when: [extFlag], branches: [] } }] } }] },
+    roles: { switchTriggers: [{ to: 1104, when: [extFlag], reason: "r" }] },
+  })
+  const extBy = new Map(extChains.map((c) => [c.name, c]))
+  eq("flagChains：补齐 reflex/selectCard/onDefeat/budget/handPolicy/localSearch/chance/roles 全部读取位", extBy.get("ext").reads.length, 11)
+  ok("flagChains：reflexRules 主写与备选写均计入", extBy.get("rf").writes.length === 1 && extBy.get("rfTurn").writes.length === 1)
+  const viewerSrc = readFileSync(new URL("./viewer.js", import.meta.url), "utf8")
+  ok("viewer.js：不再将 danglingRead 误写成恒假永不触发", !viewerSrc.includes("该条件在本树内恒假，依赖它的规则永不触发"))
   eq("flagChains：本树只用 1 个旗标时长度为 1", flagChains({ rules: [{ priority: 1, when: [{ field: "plan.flag.z", op: "==", value: true }], then: {}, reason: "" }], phases: [] }).length, 1)
 }
 

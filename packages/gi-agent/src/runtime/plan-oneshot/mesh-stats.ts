@@ -100,6 +100,8 @@ export interface MeshTraceEntry {
   intent?: MeshTraceIntentRef
   /** §4.4 增量键：判定的触发记录（同一决策点至多一条） */
   intentVerdict?: { id: string; verdict: IntentVerdictV2 }
+  /** 执行策略增量记录（可选；按 intentExecutionPolicy 分组统计用） */
+  intentPolicy?: { policy?: string }
   /**
    * 方案 B P2 增量键：条目级脚本事件（trace 的 `script` 键；旧 trace / 无脚本参与 ⇒ 缺省）。
    * **不 import plan-player-io/trace**：与 `intent` 同法，本层只接受结构兼容对象。
@@ -516,6 +518,21 @@ export interface MeshEdgeTraceRow {
   sourceDecisions: number
   /** fires / max(sourceDecisions, 1)；源意图从未活跃 = null（**n/a，不报 0**） */
   fireRate: number | null
+  /** 源意图真正进入 Step B 边检查的次数（不含 Step C 刚进入该意图与 Step A 已退出该意图的决策点） */
+  edgeChecks: number
+  /** fires / edgeChecks；无机会检查边（edgeChecks === 0）时为 null（不适用，不报 0） */
+  checkFireRate: number | null
+  /** 同拍 Step A 退出（intentVerdict.id === from）后经 Step C 重新进入 to（transition === "entry"）的次数 */
+  exitReentries: number
+}
+
+/** 同拍退出后经入口重入的边统计（与显式边 fires 分开报告） */
+export interface MeshExitReentryRow {
+  pairKey: string
+  from: string
+  to: string
+  count: number
+  byVerdict: { success: number; fail: number; interrupt: number; maxActions: number }
 }
 
 /** trace 侧聚合读数 */
@@ -531,6 +548,10 @@ export interface MeshTraceReadout {
   verdictTotals: { success: number; fail: number; interrupt: number; maxActions: number }
   /** fireRate = null 的边数（n/a；读表时不得当 0） */
   fireRateNa: number
+  /** checkFireRate = null 的边数（无机会检查边 = 不适用，不得当 0） */
+  checkFireRateNa: number
+  /** 同拍退出后经入口重入的全部 (from,to) 对（按 pairKey 升序） */
+  exitReentries: MeshExitReentryRow[]
   /**
    * 方案 B P2 增量可选键：逐意图脚本读数（`scripts:` 子节的数据面）。
    * **无脚本面（静态与 trace 都没有）⇒ 整个键省略** ⇒ 旧调用方/旧产物逐字节兼容。
@@ -712,9 +733,11 @@ export function aggregateMeshTraces(
   const entriesById = new Map<string, number>()
   const edgeInById = new Map<string, number>()
   const decisionsById = new Map<string, number>()
+  const edgeChecksById = new Map<string, number>()
   const verdictsById = new Map<string, ReturnType<typeof emptyVerdicts>>()
   const edgeFires = new Map<string, number>()
   const edgeSeenPairs = new Set<string>()
+  const exitReentryMap = new Map<string, MeshExitReentryRow>()
   // 方案 B P2：脚本事件账（整脚本级 + 逐步级；步序越界的事件只进整脚本级）
   const scriptEventsById = new Map<string, MeshScriptEventCounts>()
   const scriptStepEvents = new Map<string, MeshScriptStepEvents>()
@@ -733,6 +756,13 @@ export function aggregateMeshTraces(
       // 故 edgeFireRate 的分母必须把它算进 from。非 edge 转移（entry/verdict/null）归属 id。
       const decisionOwner = transition === "edge" && (e.intent?.from ?? null) !== null ? e.intent!.from! : id
       if (decisionOwner !== null) decisionsById.set(decisionOwner, (decisionsById.get(decisionOwner) ?? 0) + 1)
+      // Step B 边检查计数：只算未在 Step A 退出且不是本拍刚经 Step C 进入的决策点
+      if (transition === null && id !== null && e.intentVerdict?.id !== id) {
+        edgeChecksById.set(id, (edgeChecksById.get(id) ?? 0) + 1)
+      } else if (transition === "edge" && (e.intent?.from ?? null) !== null) {
+        const from = e.intent!.from!
+        edgeChecksById.set(from, (edgeChecksById.get(from) ?? 0) + 1)
+      }
       if (transition === "entry" && id !== null) entriesById.set(id, (entriesById.get(id) ?? 0) + 1)
       if (transition === "edge") {
         const from = e.intent?.from ?? null
@@ -749,6 +779,14 @@ export function aggregateMeshTraces(
         bumpVerdict(bucket, e.intentVerdict.verdict)
         verdictsById.set(e.intentVerdict.id, bucket)
         seenTraceIds.add(e.intentVerdict.id)
+        if (transition === "entry" && id !== null) {
+          const from = e.intentVerdict.id
+          const pairKey = `${from}->${id}`
+          const row = exitReentryMap.get(pairKey) ?? { pairKey, from, to: id, count: 0, byVerdict: emptyVerdicts() }
+          row.count++
+          bumpVerdict(row.byVerdict, e.intentVerdict.verdict)
+          exitReentryMap.set(pairKey, row)
+        }
       }
       // 方案 B P2：脚本事件逐条入账（事件序列优先 ⇒ 同一决策点的连续 skip-step 不漏计）
       if (e.script !== undefined && e.script !== null) {
@@ -850,8 +888,10 @@ export function aggregateMeshTraces(
     const decl = (declaredPairs.get(pairKey) ?? []).slice().sort((a, b) => a.priority - b.priority)
     const [from, to] = splitPairKey(pairKey)
     const sourceDecisions = decisionsById.get(from) ?? 0
+    const edgeChecks = edgeChecksById.get(from) ?? 0
     const fires = edgeFires.get(pairKey) ?? 0
     const sourceEverActive = sourceDecisions > 0
+    const exitReentriesCount = exitReentryMap.get(pairKey)?.count ?? 0
     const sample = decl[0]
     // 遮蔽判据与 model.shadowedEdges 同源（同源存在更高优先级恒真边）；这里同时留下遮蔽者身份
     const shadowing = sample === undefined
@@ -870,6 +910,9 @@ export function aggregateMeshTraces(
       sourceDecisions,
       // n/a 口径：源意图从未活跃 ⇒ null（不报 0，与 conversion 的 n/a 约定同法）
       fireRate: sourceEverActive ? fires / Math.max(sourceDecisions, 1) : null,
+      edgeChecks,
+      checkFireRate: edgeChecks > 0 ? fires / edgeChecks : null,
+      exitReentries: exitReentriesCount,
     }
   })
 
@@ -943,6 +986,7 @@ export function aggregateMeshTraces(
     })
   }
 
+  const exitReentries = [...exitReentryMap.values()].sort((a, b) => a.pairKey.localeCompare(b.pairKey))
   return {
     entries,
     intents,
@@ -951,6 +995,8 @@ export function aggregateMeshTraces(
     undeclaredEdges: [...edgeSeenPairs].filter((p) => !declaredPairs.has(p)).sort(),
     verdictTotals,
     fireRateNa: edgeRows.filter((e) => e.fireRate === null).length,
+    checkFireRateNa: edgeRows.filter((e) => e.checkFireRate === null).length,
+    exitReentries,
     // 方案 B P2：无脚本面 ⇒ 键省略（旧调用方/旧产物逐字节兼容）
     ...(scripts.length > 0 ? { scripts } : {}),
   }

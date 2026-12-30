@@ -809,7 +809,7 @@ export function diffPlans(basePlan, curPlan) {
  * F1 计划旗标链：把每条规则的 `sets`/`setsTurn`（写侧）与 when 里的
  * `plan.flag.*` / `plan.turnFlag.*`（读侧）配对，指出三类死链：
  *   - `danglingWrite`：写了没人读（写侧死链尾——seq-fields 实验 H2' 要消的就是它）
- *   - `danglingRead`：读了没人写（该条件恒假，规则永不触发）
+ *   - `danglingRead`：本树只读（未写入时该旗标值为 false，`== false` 恒成立；组合计划中也可能由另一层写入）
  *   - `scopeMismatch`：同名却一个写 game 作用域、一个读 turn 作用域
  *
  * 注意与 validate.ts 同一边界：只看本棵树。portfolio 的另一层（Single/General）
@@ -822,20 +822,71 @@ export function flagChains(plan) {
     if (!map.has(name)) map.set(name, [])
     map.get(name).push(rec)
   }
-  const scan = (rules, where) => {
-    ;(rules ?? []).forEach((r, i) => {
-      for (const n of Array.isArray(r?.sets) ? r.sets : []) note(writes, n, { scope: "game", where, priority: r?.priority })
-      for (const n of Array.isArray(r?.setsTurn) ? r.setsTurn : []) note(writes, n, { scope: "turn", where, priority: r?.priority })
-      for (const c of Array.isArray(r?.when) ? r.when : []) {
-        for (const atom of isAnyOfCond(c) ? c.anyOf : [c]) {
-          const m = /^plan\.(flag|turnFlag)\.([A-Za-z][A-Za-z0-9_]{0,31})$/.exec(String(atom?.field ?? ""))
-          if (m) note(reads, m[2], { scope: m[1] === "flag" ? "game" : "turn", where, priority: r?.priority })
+  const list = (v) => Array.isArray(v) ? v : []
+  const read = (conditions, where, priority) => {
+    for (const c of list(conditions)) {
+      for (const atom of isAnyOfCond(c) ? c.anyOf : [c]) {
+        for (const field of [atom?.field, typeof atom?.value === "string" && atom.value.startsWith("$") ? atom.value.slice(1) : null]) {
+          const m = /^plan\.(flag|turnFlag)\.([A-Za-z][A-Za-z0-9_]{0,31})$/.exec(field ?? "")
+          if (m) note(reads, m[2], { scope: m[1] === "flag" ? "game" : "turn", where, priority })
         }
       }
-    })
+    }
+  }
+  const scan = (rules, where) => {
+    for (const r of list(rules)) {
+      read(r?.when, where, r?.priority)
+      for (const [i, option] of [r, ...list(r?.thenFallbacks)].entries()) {
+        const site = { where: i ? `${where} 备选${i}` : where, priority: r?.priority, then: option?.then }
+        for (const n of list(option?.sets)) note(writes, n, { scope: "game", ...site })
+        for (const n of list(option?.setsTurn)) note(writes, n, { scope: "turn", ...site })
+      }
+    }
+  }
+  const scanHandPolicy = (hp, where) => {
+    if (!hp || typeof hp !== "object") return
+    for (const group of ["protect", "preferDiscard", "latePlayMaxRound"]) {
+      for (const [i, entry] of list(hp[group]).entries()) read(entry?.when, `${where} ${group} 第${i + 1}条`)
+    }
+  }
+  const scanChance = (node, where, depth = 0) => {
+    if (depth > 64 || !node || typeof node !== "object") return
+    if (node.kind === "chance") {
+      read(node.when, where)
+      for (const [i, br] of list(node.branches).entries()) {
+        read(br?.when, `${where} 分支${i + 1}`)
+        scanChance(br?.continuation, `${where} 分支${i + 1}`, depth + 1)
+      }
+    } else if (node.kind === "decision") {
+      for (const [i, cand] of list(node.candidates).entries()) {
+        scanChance(cand?.continuation, `${where} 候选${i + 1}`, depth + 1)
+      }
+    }
   }
   scan(plan?.rules, "全局链")
-  for (const ph of plan?.phases ?? []) scan(ph?.rules, `阶段 ${ph.phaseId}`)
+  scan(plan?.reflexRules, "反射层")
+  for (const [key, rows] of Object.entries(plan?.opening ?? {})) {
+    for (const [i, row] of list(rows).entries()) read(row?.when, `开局 ${key} 第${i + 1}条`)
+  }
+  for (const ph of list(plan?.phases)) {
+    read(ph?.when, `阶段 ${ph?.phaseId} 入口`)
+    scan(ph?.rules, `阶段 ${ph?.phaseId}`)
+  }
+  for (const it of list(plan?.intents)) {
+    const where = `意图 ${it?.id}`
+    scan(it?.rules, where)
+    for (const [key, label] of Object.entries({ entry_when: "入口", success_when: "成功", fail_when: "失败", interrupt_when: "中断" })) read(it?.[key], `${where} ${label}`)
+    for (const edge of list(it?.next)) read(edge?.condition, `${where} → ${edge?.to}`)
+    for (const [i, step] of list(it?.script?.steps).entries()) read(step?.checkpoint, `${where} 脚本第${i + 1}步`)
+    scanHandPolicy(it?.handPolicy, `${where} handPolicy`)
+  }
+  for (const [i, row] of list(plan?.selectCard).entries()) read(row?.when, `选牌 第${i + 1}条`)
+  for (const [i, row] of list(plan?.onDefeatChooseActive).entries()) read(row?.when, `阵亡补位 第${i + 1}条`)
+  for (const [i, entry] of list(plan?.budget?.perTurn).entries()) read(entry?.when, `骰预算 第${i + 1}条`)
+  scanHandPolicy(plan?.handPolicy, "handPolicy")
+  read(plan?.localSearch?.when, "localSearch")
+  scanChance(plan?.chance, "chance")
+  for (const [i, trg] of list(plan?.roles?.switchTriggers).entries()) read(trg?.when, `roles.switchTriggers 第${i + 1}条`)
   const names = [...new Set([...writes.keys(), ...reads.keys()])].sort()
   return names.map((name) => {
     const w = writes.get(name) ?? []
@@ -2804,7 +2855,7 @@ function atomChip(c) {
   node.appendChild(document.createTextNode(c.label))
   node.appendChild(el("span", "op", ` ${c.op} `))
   node.appendChild(el("span", "val", c.val.text))
-  node.title = c.raw
+  node.title = [c.raw, c.source].filter(Boolean).join("\n")
   return node
 }
 
@@ -3029,7 +3080,38 @@ function renderChangeGroups(fmt, group) {
  * ④b 计划旗标链（F1）：读写配对 + 三类死链告警。只在本树范围判定
  * （portfolio 另一层可能设置同名旗标，故跨层同名不算死链）。
  */
-function renderFlagChains(chains) {
+function flagSite(site) {
+  return `${site.where}${site.priority == null ? "" : ` #${site.priority}`}`
+}
+
+function flagAction(fmt, site) {
+  const a = fmt.action(site.then)
+  return [...new Set([a.label, ...a.parts, a.target].filter(Boolean))].join(" ")
+}
+
+// 每个对比栏独立解析，同名旗标在不同计划或作用域中不一定代表同一动作。
+export function withFlagSources(fmt, chains) {
+  const sources = new Map()
+  for (const c of chains) {
+    for (const [scope, prefix, duration] of [["game", "flag", "本局"], ["turn", "turnFlag", "本回合"]]) {
+      const writers = c.writes.filter(w => w.scope === scope)
+      const actions = [...new Set(writers.map(w => flagAction(fmt, w)))]
+      const details = writers.map(w => `${flagSite(w)} → ${flagAction(fmt, w)}`)
+      sources.set(`plan.${prefix}.${c.name}`, {
+        label: `${duration}是否选过「${c.name}」标记的规则（${actions.length ? actions.join(" / ") : "本树未找到同作用域写入规则"}）`,
+        source: details.join("\n"),
+      })
+    }
+  }
+  const condition = (cond) => {
+    const c = fmt.condition(cond)
+    if (c.anyOf) return { ...c, anyOf: cond.anyOf.map(condition) }
+    return sources.has(c.field) ? { ...c, ...sources.get(c.field) } : c
+  }
+  return { ...fmt, condition }
+}
+
+function renderFlagChains(chains, fmt) {
   const bad = chains.filter((c) => c.danglingWrite || c.danglingRead || c.scopeMismatch)
   const section = sec(
     "④b 计划旗标链（F1）",
@@ -3047,7 +3129,7 @@ function renderFlagChains(chains) {
   summary.append(
     mk("add", chains.length - bad.length, "链完整", "读写都有人"),
     mk("mod", chains.filter((c) => c.danglingWrite).length, "写了没人读", "写侧死链尾——本树内该旗标设置后没有任何条件读取它"),
-    mk("del", chains.filter((c) => c.danglingRead).length, "读了没人写", "该条件在本树内恒假，依赖它的规则永不触发"),
+    mk("del", chains.filter((c) => c.danglingRead).length, "本树只读", "本树内无同作用域写入规则；未写入时该旗标值为 false（== false 恒成立），组合计划中也可能由另一层写入"),
     mk("rsn", chains.filter((c) => c.scopeMismatch).length, "作用域不匹配", "同名旗标一处写 game 作用域、一处读 turn 作用域"),
   )
   body.append(summary)
@@ -3055,7 +3137,7 @@ function renderFlagChains(chains) {
     el(
       "div",
       "muted flag-note",
-      "判定边界：只看本棵树。portfolio 的另一层（Single/General）可能设置或读取同名旗标，故跨层同名不计入死链；turn 作用域旗标每回合清零，不能当跨回合计数器。",
+      "只检查本树；组合计划的另一层也可能读写同名旗标。选中带标记的规则或备选动作才写入，其他规则选择相同动作不算。本回合旗标在换回合时清零。",
     ),
   )
 
@@ -3065,19 +3147,19 @@ function renderFlagChains(chains) {
     const name = el("code", "flag-name", c.name)
     head.append(name)
     if (c.scopeMismatch) head.append(el("span", "rbadge mod", "作用域不匹配"))
-    else if (c.danglingWrite) head.append(el("span", "rbadge chg", "写了没人读"))
-    else if (c.danglingRead) head.append(el("span", "rbadge del", "读了没人写"))
-    else head.append(el("span", "rbadge add", "链完整"))
+    else if (c.danglingWrite) head.append(el("span", "rbadge chg", "本树只写"))
+    else if (c.danglingRead) head.append(el("span", "rbadge del", "本树只读"))
+    else head.append(el("span", "rbadge add", "本树有读写"))
     box.append(head)
     const wline = el("div", "opening-row change-row")
     wline.append(el("span", "kw", "写"))
     if (!c.writes.length) wline.append(el("span", "muted", "（本树无人设置）"))
-    for (const w of c.writes) wline.append(el("span", "chip flag-chip", `${w.scope === "game" ? "本局" : "本回合"} · ${w.where} · priority ${w.priority}`))
+    for (const w of c.writes) wline.append(el("span", "chip flag-chip", `${w.scope === "game" ? "本局" : "本回合"} · ${flagSite(w)} → ${flagAction(fmt, w)}`))
     box.append(wline)
     const rline = el("div", "opening-row change-row")
     rline.append(el("span", "kw", "读"))
     if (!c.reads.length) rline.append(el("span", "muted", "（本树无人读取）"))
-    for (const rd of c.reads) rline.append(el("span", "chip flag-chip turn", `${rd.scope === "game" ? "本局" : "本回合"} · ${rd.where} · priority ${rd.priority}`))
+    for (const rd of c.reads) rline.append(el("span", "chip flag-chip turn", `${rd.scope === "game" ? "本局" : "本回合"} · ${flagSite(rd)}`))
     box.append(rline)
     body.append(box)
   }
@@ -6601,6 +6683,8 @@ function renderV3TreeSection(fmt, tree, ds) {
 /** 主渲染：一棵树 */
 function renderTree(card, fmt, plan, tree, { diffBase, diffBasePlan } = {}) {
   const s = tree.summary
+  const chains = flagChains(plan)
+  fmt = withFlagSources(fmt, chains)
 
   card.append(statusBar(tree, diffBase?.summary))
   card.append(renderMeta(fmt, tree))
@@ -6732,8 +6816,7 @@ function renderTree(card, fmt, plan, tree, { diffBase, diffBasePlan } = {}) {
   card.append(rulesSec)
 
   // ── ④b 计划旗标链（F1）：只在真的用了旗标时渲染 ──
-  const chains = flagChains(plan)
-  if (chains.length) card.append(renderFlagChains(chains))
+  if (chains.length) card.append(renderFlagChains(chains, fmt))
 
   // ── ④c 顶层决策面段（values / budget / scoreWeights，L1-3/5/9）：三段全无 ⇒ null，不渲染 ──
   const planSections = renderPlanSections(fmt, plan)
@@ -8265,7 +8348,7 @@ export function compactCondBadge(fmt, cond) {
   const val = cond?.value
   const fc = fmt.condition(cond)
   const info = fmt.fieldInfo(field)
-  const title = `${fc.label} ${fc.op} ${fc.val.text}\n(${fc.raw})`
+  const title = [`${fc.label} ${fc.op} ${fc.val.text}`, `(${fc.raw})`, fc.source].filter(Boolean).join("\n")
   const isEnemy = field.startsWith("opponent.") || field.startsWith("opp.")
   const sideTag = isEnemy ? "对手" : ""
 
@@ -8763,7 +8846,7 @@ function renderCompactBadge(b, { maxAnyOf = 2, fmt = null } = {}) {
 
 /** 渲染流程图视图（Plan A：图标主导 + 悬停 Popover + 点击详情抽屉 + 尾部按动作折叠 + 支持对比） */
 function renderFlowView(ds, tree, plan, { diffBase = null, diffBasePlan = null, crossCompare = false, paneLabel = null, onExitCompare = null } = {}) {
-  const fmt = state.fmt
+  const fmt = withFlagSources(state.fmt, flagChains(plan))
   const ev = state.showHits ? evidenceOf(tree) : null
   const hits = ev?.perRuleHits ?? null
   const thenMiss = ev?.perRuleThenMiss ?? null

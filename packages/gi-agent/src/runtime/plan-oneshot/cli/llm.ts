@@ -29,10 +29,16 @@
  * 会把 `max_tokens: null` 发给端点、`--turns abc` 静默退化成 one-shot。
  */
 
+import { createHash } from "node:crypto"
 import { readFileSync, existsSync } from "node:fs"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 import { budgetLedgerFromEnv, transcriptUsage, type BudgetCallRequest, type BudgetLedger, type BudgetReservation } from "../evolution/v3-budget.js"
+
+/** 稳定 sha256（提示词 / 请求体 / 调用记录的身份口径；同一输入必须同值） */
+export function sha256Hex(text: string): string {
+  return createHash("sha256").update(text, "utf-8").digest("hex")
+}
 
 /**
  * 缺省时从包目录 .env 加载（不覆盖已有环境变量）。
@@ -201,11 +207,105 @@ export interface LlmCallOptions {
   visibleContentOnly?: boolean
 }
 
+/**
+ * 本次请求**实际发出**的采样参数（不是注册表缺省值、也不是计划里继承的元数据）。
+ *
+ * 记录口径（P2-3）：seed 只在真的发了 seed 参数时才是数字，没发就是 null——不伪造成 0；
+ * `thinking` 记布尔（各家的线格式不同：enable_thinking / thinking.type / reasoning_effort）；
+ * `reasoningEffort` 只在真的发了 reasoning_effort 时非 null。
+ */
+export interface LlmSamplingRecord {
+  /** 请求侧模型名（发给端点的 model 字段） */
+  model: string
+  /** 输出上限用的参数名（qwen/mimo 系是 max_completion_tokens） */
+  maxTokensParam: "max_tokens" | "max_completion_tokens"
+  maxTokens: number
+  temperature: number
+  /** 未传 seed ⇒ null（并发/采样不可复现这一点必须可读） */
+  seed: number | null
+  /** true = 请求开启推理；false = 显式关闭（各端点线格式不同） */
+  thinking: boolean
+  reasoningEffort: string | null
+  stream: boolean
+}
+
+/** 服务端没返回的字段 + 原因（调用方**原样落盘**，不得编造快照或请求 ID） */
+export interface LlmMissingField {
+  field: string
+  reason: string
+}
+
+/**
+ * 服务端未返回字段的成因清单：纯函数，落盘方直接写进产物。
+ * 判据只认「该字段确实缺失」，不推断缺失原因之外的东西。
+ */
+export function missingResponseFields(input: {
+  responseModel: string | null
+  requestId: string | null
+  systemFingerprint: string | null
+  usage: Record<string, unknown> | undefined
+  finishReason: string | undefined
+}): LlmMissingField[] {
+  const missing: LlmMissingField[] = []
+  if (input.responseModel === null) {
+    missing.push({ field: "response.model", reason: "服务端响应体未返回 model（端点不回模型名，不能拿请求模型冒充）" })
+  }
+  if (input.requestId === null) {
+    missing.push({ field: "request_id", reason: "服务端响应体未返回 id，且响应头没有 x-request-id（不能自造请求 ID）" })
+  }
+  if (input.systemFingerprint === null) {
+    missing.push({ field: "response.system_fingerprint", reason: "服务端未返回 system_fingerprint（该端点不提供模型快照标识）" })
+  }
+  if (input.usage === undefined) {
+    missing.push({ field: "usage", reason: "服务端未返回 usage（token 计数不可得）" })
+  }
+  if (input.finishReason === undefined) {
+    missing.push({ field: "finish_reason", reason: "服务端未返回 finish_reason（截断与否不可判定）" })
+  }
+  return missing
+}
+
+/**
+ * 输出上限的参数名（qwen 系 DashScope/maas 兼容端点与 mimo 系只认 max_completion_tokens，
+ * max_tokens 被忽略）。产物里的采样记录必须写**实际发的那个参数名**，故单独导出。
+ */
+export function maxTokensParamFor(model: string): "max_tokens" | "max_completion_tokens" {
+  return model.toLowerCase().includes("qwen") || model.toLowerCase().includes("mimo") ? "max_completion_tokens" : "max_tokens"
+}
+
+/** 只认非空字符串（服务端给 null / "" / 非字符串都算「没返回」） */
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() !== "" ? value : null
+}
+
+/** 网关常给 x-request-id 响应头；拿不到就是 null（不自造 ID） */
+function responseHeaderId(resp: Response | null): string | null {
+  if (resp === null) return null
+  try {
+    return nonEmptyString(resp.headers?.get?.("x-request-id"))
+  } catch {
+    return null
+  }
+}
+
 export interface LlmCallResult {
   content: string
   /** 推理模型的思考通道内容（部分模型把答案留在 reasoning_content 而 content 为空） */
   reasoningContent?: string
   model: string
+  /** 服务端响应体回报的 model；未返回 ⇒ null（落盘方写 null + missingResponseFields 的原因） */
+  responseModel?: string | null
+  /** 服务端请求 ID：响应体 id 优先，其次 x-request-id 响应头；都没有 ⇒ null */
+  requestId?: string | null
+  requestIdSource?: "response.id" | "header.x-request-id" | "none"
+  /** 服务端模型快照标识（OpenAI system_fingerprint）；未返回 ⇒ null */
+  systemFingerprint?: string | null
+  /** 本次实际发出的采样参数 */
+  sampling?: LlmSamplingRecord
+  /** 实际发出的请求体 sha256（prompt + 全部采样参数 ⇒ 同一输入同值、改任一参数即变） */
+  requestBodySha256?: string
+  /** 服务端未返回的字段与原因（调用方必须原样落盘） */
+  missingFields?: LlmMissingField[]
   usage?: Record<string, unknown>
   /**
    * H7（2026-09-19）：API 的 `finish_reason`（`stop` / `length` / `tool_calls` …）。
@@ -222,8 +322,10 @@ export interface LlmCallResult {
   refusal?: string
 }
 
-/** 读取 SSE 流式响应，累积 content / reasoning_content / refusal（网关在末块给 usage 时一并捕获） */
-export async function readSseStream(resp: Response, visibleContentOnly = false): Promise<{ content: string; reasoningContent: string; finishReason?: string; refusal?: string; usage?: Record<string, unknown>; model?: string }> {
+/** 读取 SSE 流式响应，累积 content / reasoning_content / refusal（网关在末块给 usage 时一并捕获）。
+ * P2-3：顺带捕获块级的 `id` / `model` / `system_fingerprint`（OpenAI 兼容流每个块都带），
+ * 让流式与非流式有同一套响应元数据；块里没有这些键 ⇒ 保持 undefined（调用方写 null + 原因）。 */
+export async function readSseStream(resp: Response, visibleContentOnly = false): Promise<{ content: string; reasoningContent: string; finishReason?: string; refusal?: string; usage?: Record<string, unknown>; id?: string; model?: string; systemFingerprint?: string }> {
   if (!resp.body) throw new Error("streaming response has no body")
   const reader = resp.body.getReader()
   const decoder = new TextDecoder()
@@ -234,8 +336,10 @@ export async function readSseStream(resp: Response, visibleContentOnly = false):
   let sawDone = false
   let finishReason: string | undefined
   let usage: Record<string, unknown> | undefined
+  let responseId: string | undefined
   /** 响应侧 model（SSE 块里的 model 字段；用于付费隔离：可能与请求 alias 不同） */
   let responseModel: string | undefined
+  let systemFingerprint: string | undefined
   for (;;) {
     const { done, value } = await reader.read()
     if (done && buf === "") break
@@ -250,11 +354,24 @@ export async function readSseStream(resp: Response, visibleContentOnly = false):
       if (payload === "[DONE]") { sawDone = true; continue }
       try {
         const chunk = JSON.parse(payload) as {
-          model?: string
+          id?: unknown
+          model?: unknown
+          system_fingerprint?: unknown
           choices?: Array<{ delta?: { content?: string; reasoning_content?: string; reasoning?: string; refusal?: string }; finish_reason?: string }>
           usage?: Record<string, unknown>
         }
-        if (responseModel === undefined && typeof chunk.model === "string" && chunk.model !== "") responseModel = chunk.model
+        if (responseId === undefined) {
+          const id = nonEmptyString(chunk.id)
+          if (id !== null) responseId = id
+        }
+        if (responseModel === undefined) {
+          const m = nonEmptyString(chunk.model)
+          if (m !== null) responseModel = m
+        }
+        if (systemFingerprint === undefined) {
+          const fp = nonEmptyString(chunk.system_fingerprint)
+          if (fp !== null) systemFingerprint = fp
+        }
         const ch = chunk.choices?.[0]
         if (ch?.delta?.content) content += ch.delta.content
         // 推理字段名不统一：智谱官方/edgefn 走 reasoning_content，OpenRouter 走 reasoning
@@ -275,7 +392,16 @@ export async function readSseStream(resp: Response, visibleContentOnly = false):
   }
   // A clean HTTP EOF is not a completed SSE response: proxies may end mid-generation.
   if (!sawDone && finishReason === undefined) throw new Error("stream ended without a terminal event")
-  return { content, reasoningContent: reasoning, finishReason, ...(refusal !== "" ? { refusal } : {}), usage, ...(responseModel !== undefined ? { model: responseModel } : {}) }
+  return {
+    content,
+    reasoningContent: reasoning,
+    finishReason,
+    ...(refusal !== "" ? { refusal } : {}),
+    usage,
+    ...(responseId !== undefined ? { id: responseId } : {}),
+    ...(responseModel !== undefined ? { model: responseModel } : {}),
+    ...(systemFingerprint !== undefined ? { systemFingerprint } : {}),
+  }
 }
 
 /**
@@ -409,7 +535,20 @@ export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResul
     { role: "user", content: opts.user ?? "" },
   ]
   // 实发输出上限（与 body 里的 max_tokens / max_completion_tokens 同值；预算按它预留）
+  const maxTokensParam = maxTokensParamFor(model)
   const maxOutputTokens = opts.maxTokens ?? (opts.binding ? undefined : envMaxTokens(model)) ?? 32768
+  const temperature = opts.temperature ?? 0.2
+  const reasoningEffort = opts.reasoningEffort !== undefined && opts.thinking === true && !isMimo ? opts.reasoningEffort : null
+  const sampling: LlmSamplingRecord = {
+    model,
+    maxTokensParam,
+    maxTokens: maxOutputTokens,
+    temperature,
+    seed: opts.seed ?? null,
+    thinking: opts.thinking === true,
+    reasoningEffort,
+    stream: opts.stream === true,
+  }
   // V3 预算台账：`GI_V3_BUDGET_DIR` 未设置 ⇒ null（非 V3 进程零开销、行为与改动前逐字节一致）
   const budget = opts.binding?.ledger ?? budgetLedgerFromEnv()
   // input token 上界估计的原文（**按消息逐条**交给台账：framing 余量按消息条数计；
@@ -421,10 +560,8 @@ export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResul
     // 输出上限参数名按供应商分叉：qwen 系（DashScope/Aliyun maas 兼容端点）与 mimo 系
     // （Xiaomi MiMo）只认 max_completion_tokens，max_tokens 被忽略（长推理会被平台默认值截断）；
     // GLM/DeepSeek 系认 max_tokens。数值优先级：opts.maxTokens > env（resolveMaxTokens 同链）。
-    ...(model.toLowerCase().includes("qwen") || isMimo
-      ? { max_completion_tokens: maxOutputTokens }
-      : { max_tokens: maxOutputTokens }),
-    temperature: opts.temperature ?? 0.2,
+    [maxTokensParam]: maxOutputTokens,
+    temperature,
     ...(opts.seed !== undefined ? { seed: opts.seed } : {}),
     // thinking=false/undefined → 显式关（MiniMax 等不关会烧穿预算）；thinking=true → 显式开
     // （Zhipu 默认开、显式 true 等价；DashScope qwen 系非流式默认关，必须显式 true 才有推理）；
@@ -435,10 +572,27 @@ export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResul
         ? { enable_thinking: false }
         : { enable_thinking: true }),
     // 思考强度档：仅在推理开启时发（与 enable_thinking:false 同发语义矛盾；mimo 端点不发）
-    ...(opts.reasoningEffort !== undefined && opts.thinking === true && !isMimo
-      ? { reasoning_effort: opts.reasoningEffort }
+    ...(reasoningEffort !== null
+      ? { reasoning_effort: reasoningEffort }
       : {}),
     ...(opts.stream ? { stream: true, stream_options: { include_usage: true } } : {}),
+  })
+  const requestBodySha256 = sha256Hex(body)
+  const metaOf = (input: {
+    responseModel: string | null
+    requestId: string | null
+    requestIdSource: "response.id" | "header.x-request-id" | "none"
+    systemFingerprint: string | null
+    usage: Record<string, unknown> | undefined
+    finishReason: string | undefined
+  }) => ({
+    responseModel: input.responseModel,
+    requestId: input.requestId,
+    requestIdSource: input.requestIdSource,
+    systemFingerprint: input.systemFingerprint,
+    sampling,
+    requestBodySha256,
+    missingFields: missingResponseFields(input),
   })
 
   // 推理模型 + 大 prompt 响应慢：默认 20 分钟超时（LLM_TIMEOUT_MS 可覆盖，GLM 长推理建议 3600000）；网络错误 / 429 / 5xx 退避重试
@@ -517,15 +671,34 @@ export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResul
       let emptyContent = false
       let emptyUsage: unknown
       try {
-        const { content, reasoningContent, finishReason, refusal, usage, model: responseModel } = await readSseStream(resp, opts.visibleContentOnly)
-        const result: LlmCallResult = { content, reasoningContent, model, usage: budget ? transcriptUsage(usage) : usage, ...(finishReason !== undefined ? { finishReason } : {}), ...(refusal !== undefined ? { refusal } : {}) }
+        const { content, reasoningContent, finishReason, refusal, usage, id, model: streamModel, systemFingerprint } = await readSseStream(resp, opts.visibleContentOnly)
+        const streamId = nonEmptyString(id)
+        const headerId = responseHeaderId(resp)
+        const requestId = streamId ?? headerId
+        const responseModel = nonEmptyString(streamModel)
+        const result: LlmCallResult = {
+          content,
+          reasoningContent,
+          model,
+          ...metaOf({
+            responseModel,
+            requestId,
+            requestIdSource: streamId !== null ? "response.id" : requestId !== null ? "header.x-request-id" : "none",
+            systemFingerprint: nonEmptyString(systemFingerprint),
+            usage,
+            finishReason,
+          }),
+          usage: budget ? transcriptUsage(usage) : usage,
+          ...(finishReason !== undefined ? { finishReason } : {}),
+          ...(refusal !== undefined ? { refusal } : {}),
+        }
         // 拒答也算「有响应」：只带 refusal 的流不该被当成空响应反复重连 5 次
         // 付费隔离优先于「空正文重连」：未授权模型的结果一律不采纳、不重试（先记账再停）
-        const authorization = await responseModelAuthorization(budget, responseModel ?? null)
+        const authorization = await responseModelAuthorization(budget, responseModel)
         if (!authorization.ok) {
-          await settleBudget(budget, reservationId, usage, responseModel ?? null)
+          await settleBudget(budget, reservationId, usage, responseModel)
           reservationId = null
-          modelRejection = { reason: authorization.reason, detail: authorization.detail, responseModel: responseModel ?? null }
+          modelRejection = { reason: authorization.reason, detail: authorization.detail, responseModel }
           break
         }
         if (!opts.visibleContentOnly && !content && !reasoningContent && !refusal) {
@@ -535,7 +708,7 @@ export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResul
           throw new Error(`LLM stream returned empty content (finish_reason=${finishReason ?? "unknown"}) — response completeness is unknown`)
         }
         // 正常收尾：按真实 usage 核销；缺 usage ⇒ 台账走保守口径（不退还预留）
-        await settleBudget(budget, reservationId, usage, responseModel ?? null)
+        await settleBudget(budget, reservationId, usage, responseModel)
         reservationId = null
         return result
       } catch (e) {
@@ -574,7 +747,9 @@ export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResul
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr))
   }
   type NonStreamResponseData = {
-    model?: string
+    id?: unknown
+    model?: unknown
+    system_fingerprint?: unknown
     choices?: Array<{ message?: { content?: string; reasoning_content?: string; reasoning?: string; refusal?: string | null }; finish_reason?: string | null }>
     usage?: Record<string, unknown>
   }
@@ -624,7 +799,10 @@ export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResul
   const finishReason = typeof choice?.finish_reason === "string" && choice.finish_reason !== "" ? choice.finish_reason : undefined
   // 付费隔离：响应 model 不在授权集（或有计费硬限却完全不给 model）⇒ 结果不采纳、不重试；
   // 已派发的这次按台账保守口径计费后再抛（宁可明确停，也不为未授权的替代模型付费）。
-  const responseModel = typeof responseData.model === "string" ? responseData.model : null
+  const responseModel = nonEmptyString(responseData.model)
+  const bodyId = nonEmptyString(responseData.id)
+  const headerId = responseHeaderId(resp)
+  const requestId = bodyId ?? headerId
   const authorization = await responseModelAuthorization(budget, responseModel)
   if (!authorization.ok) {
     await settleBudget(budget, reservationId, responseData.usage, responseModel)
@@ -635,7 +813,22 @@ export async function chatCompletion(opts: LlmCallOptions): Promise<LlmCallResul
   // 预算：读到完整正文后按 usage 核销（缺 usage ⇒ 台账保守不退预留）。
   await settleBudget(budget, reservationId, responseData.usage, responseModel)
   reservationId = null
-  return { content, reasoningContent, model, usage: budget ? transcriptUsage(responseData.usage) : responseData.usage, ...(finishReason !== undefined ? { finishReason } : {}), ...(refusal !== undefined ? { refusal } : {}) }
+  return {
+    content,
+    reasoningContent,
+    model,
+    ...metaOf({
+      responseModel,
+      requestId,
+      requestIdSource: bodyId !== null ? "response.id" : requestId !== null ? "header.x-request-id" : "none",
+      systemFingerprint: nonEmptyString(responseData.system_fingerprint),
+      usage: responseData.usage,
+      finishReason,
+    }),
+    usage: budget ? transcriptUsage(responseData.usage) : responseData.usage,
+    ...(finishReason !== undefined ? { finishReason } : {}),
+    ...(refusal !== undefined ? { refusal } : {}),
+  }
 }
 
 /**

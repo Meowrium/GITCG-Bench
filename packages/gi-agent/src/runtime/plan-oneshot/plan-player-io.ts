@@ -871,8 +871,11 @@ function collectEntryWhenCardDefIds(list: unknown, out: Set<number>): void {
  * 3. 锚点 `requiredCardDefIds`——**计划文件里没有这个字段**（锚点正文落在
  *    `<out>.anchor.json` sidecar，`plan.sampling.anchor` 只是布尔溯源位），PlanPlayerIO
  *    拿不到 ⇒ **不收集**（不猜）；
- * 4. `opening.mulligan[].keep.cardDefId` 与 `toss.cardDefId`——两个都收：`keep` = 要留、
- *    `toss` = 想换走，两者都表示"树对这张牌有意见"，规划器不替树否决这种意见。
+ * 4. `opening.mulligan[].keep.cardDefId`——**只收 keep**。
+ *
+ *    `toss.cardDefId` **刻意不收**（P1-1，2026-11-17）：toss 的语义是"起手想把这张换走"，
+ *    不是"树要靠这张牌"。把它并进 planRef 会让起手声明换走的牌反而被调和弃牌保护集保护；
+ *    keep 是正向引用（要留），仍收。
  *
  * **刻意不收**（与 `fields-lint.ts` 的 `planCardReferences` 的差异，注明以便对账）：
  * - `self.cardPlayedThisTurn.<defId>`：本回合动作史，不是"树要靠这张牌"；
@@ -923,11 +926,10 @@ export function collectPlanReferencedCardDefIds(plan: unknown, out: Set<number> 
       if (Array.isArray(o.mulligan)) {
         for (const rule of o.mulligan) {
           if (!rule || typeof rule !== "object") continue
-          for (const slotKey of ["keep", "toss"]) {
-            const slot = (rule as Record<string, unknown>)[slotKey]
-            const defId = slot && typeof slot === "object" ? (slot as { cardDefId?: unknown }).cardDefId : undefined
-            if (typeof defId === "number") out.add(defId)
-          }
+          // 只收 keep（toss 不是"树要靠这张牌"，见函数头注第 4 条）
+          const slot = (rule as Record<string, unknown>).keep
+          const defId = slot && typeof slot === "object" ? (slot as { cardDefId?: unknown }).cardDefId : undefined
+          if (typeof defId === "number") out.add(defId)
         }
       }
     }

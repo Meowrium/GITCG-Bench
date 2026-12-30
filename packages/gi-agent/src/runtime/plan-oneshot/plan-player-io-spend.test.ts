@@ -632,7 +632,7 @@ function p3NeverHitRules(referencedDefIds: readonly number[]): DecisionRuleV1[] 
 }
 
 describe("spend-planner P3：计划树引用的卡牌 defId 收集（弃牌优先级②的判据）", () => {
-  it("四类来源全收到：then.card_def_id / when 的手牌引用 / 阶段与意图规则 / mulligan keep·toss", () => {
+  it("四类来源全收到：then.card_def_id / when 的手牌引用 / 阶段与意图规则 / mulligan keep（toss 不收）", () => {
     const plan = {
       rules: [
         { priority: 1, then: { action_case: "playCard", card_def_id: 311502 }, reason: "r1" },
@@ -663,11 +663,28 @@ describe("spend-planner P3：计划树引用的卡牌 defId 收集（弃牌优�
       selectCard: [{ when: [{ field: "hand.hasCard.331802", op: "==", value: true }], choose: { cardDefId: 332023 }, reason: "sc" }],
     }
     const refs = collectPlanReferencedCardDefIds(plan)
+    // 注意 322001 仍会出现在这里——它在这份夹具里同时被 `hand.322001.attached.208` 这个
+    // **when 正向引用**点到（见 rules[2] 的 anyOf）。toss 单独不贡献引用，见下一个用例。
     expect([...refs].sort((a, b) => a - b)).toEqual([
       213031, 301018, 311303, 311502, 321006, 322001, 330006, 331802, 332025, 333001,
     ])
     // 刻意不收：selectCard 的 `choose.cardDefId`（是 selectCard 的候选卡，不是"手里这张"）
     expect(refs.has(332023)).toBe(false)
+    // keep 是正向引用：仍然收
+    expect(refs.has(311502)).toBe(true)
+  })
+
+  it("P1-1：只有 toss 的计划 ⇒ planRef 为空，keep 仍收", () => {
+    const tossed = collectPlanReferencedCardDefIds({
+      opening: { chooseActive: [], reroll: [], mulligan: [{ toss: { cardDefId: 322001 }, reason: "换走" }] },
+      rules: [],
+    })
+    expect([...tossed]).toEqual([])
+    const kept = collectPlanReferencedCardDefIds({
+      opening: { chooseActive: [], reroll: [], mulligan: [{ keep: { cardDefId: 322001 }, reason: "保留" }] },
+      rules: [],
+    })
+    expect([...kept]).toEqual([322001])
   })
 
   it("never-throw：畸形计划（null / 非对象 / 畸形成员）⇒ 空集合，不抛错", () => {

@@ -107,6 +107,7 @@
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import type { EvidenceMode } from "./evidence-extract.js"
+import { sha256Hex } from "./llm.js"
 
 /**
  * 提示词模板 / 片段读入（**行尾归一化，2026-09-29**）。
@@ -1296,6 +1297,44 @@ export function authorSystemPromptFor(opts: {
  */
 export function formatPromptSidecar(system: string, user: string): string {
   return `# SYSTEM\n\n${system}\n\n# USER（首轮）\n\n${user}\n`
+}
+
+/**
+ * 提示词记录的稳定身份（P2-3「不可变 prompt 记录」的最小充分集）。
+ *
+ * - `sha256` = `sha256Hex(system + "\n---\n" + user)`，与离线工具既有的 `promptHash`
+ *   口径**同式**（同一输入必须逐字节同值，跨进程/跨机器稳定；不含时间戳、不含路径）；
+ * - `version` 由调用方给（提示词文本的版本标识）：版本不同但哈希相同也能一眼看出
+ *   "文本没动、只是换了代号"，反之版本相同而哈希不同就是**文本静默漂移**；
+ * - 落盘的完整 prompt 文本（`formatPromptSidecar` / 逐轮 transcript）配这个哈希即可自证，
+ *   旧响应只认它自己那份 prompt 的哈希，不得套到新输入上。
+ */
+export interface PromptRecord {
+  /** 提示词版本（调用方声明；标注/候选/修订各自一份） */
+  version: string
+  /** 完整 prompt 的 sha256（system + 分隔符 + user） */
+  sha256: string
+  systemSha256: string
+  userSha256: string
+  systemChars: number
+  userChars: number
+}
+
+/** 完整 prompt 的哈希（system 与 user 之间用 `\n---\n` 分隔，与离线工具同式） */
+export function promptSha256(system: string, user: string): string {
+  return sha256Hex(`${system}\n---\n${user}`)
+}
+
+/** 构造一条不可变 prompt 记录（纯函数；同一输入同值，改任一字符即变） */
+export function buildPromptRecord(system: string, user: string, version: string): PromptRecord {
+  return {
+    version,
+    sha256: promptSha256(system, user),
+    systemSha256: sha256Hex(system),
+    userSha256: sha256Hex(user),
+    systemChars: system.length,
+    userChars: user.length,
+  }
 }
 
 /** reflect 系统提示词（同 buildAuthorSystemPrompt 的拼接约定；patch=true 追加 patch 修订协议；

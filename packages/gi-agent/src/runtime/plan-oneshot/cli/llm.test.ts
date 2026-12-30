@@ -1,6 +1,19 @@
 import { describe, expect, it, vi } from "vitest"
 
-import { chatCompletion, completeTruncatedJson, extractJson, parseFiniteNumberFlag, parsePositiveIntFlag, readSseStream, resolveMaxTokens, resolveMaxTokensDetail } from "./llm.js"
+import {
+  chatCompletion,
+  completeTruncatedJson,
+  extractJson,
+  maxTokensParamFor,
+  missingResponseFields,
+  parseFiniteNumberFlag,
+  parsePositiveIntFlag,
+  readSseStream,
+  resolveMaxTokens,
+  resolveMaxTokensDetail,
+  sha256Hex,
+} from "./llm.js"
+import { buildPromptRecord, promptSha256 } from "./plan-prompts.js"
 
 describe("resolveMaxTokens（--max-tokens > env > 默认值）", () => {
   const ENV_KEYS = ["OPENAI_MAX_TOKENS", "OPENAI_MODEL", "qwen_max_completion_tokens", "mimo_max_completion_tokens", "glm_max_tokens", "deepseek_max_tokens", "minimax_max_tokens", "mimimax_max_tokens"] as const
@@ -464,5 +477,203 @@ describe("chatCompletion 响应元数据", () => {
         vi.unstubAllGlobals()
       }
     })
+  })
+})
+
+describe("P2-3：响应元数据、采样记录与 prompt 记录（本地伪造响应）", () => {
+  const ENV_KEYS = ["OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL"] as const
+
+  async function withEnv<T>(fn: () => Promise<T>): Promise<T> {
+    const saved = new Map(ENV_KEYS.map((key) => [key, process.env[key]]))
+    process.env.OPENAI_API_KEY = "offline-test"
+    process.env.OPENAI_BASE_URL = "http://127.0.0.1/offline"
+    process.env.OPENAI_MODEL = "offline-model"
+    try {
+      return await fn()
+    } finally {
+      for (const key of ENV_KEYS) {
+        const value = saved.get(key)
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  }
+
+  it("响应体带 id / model / system_fingerprint ⇒ 原样记录；requestBodySha256 等于实际发出的请求体哈希", async () => {
+    await withEnv(async () => {
+      let posted = ""
+      vi.stubGlobal("fetch", vi.fn(async (_url: unknown, init: { body: string }) => {
+        posted = init.body
+        return new Response(
+          JSON.stringify({
+            id: "cmpl-abc123",
+            model: "deepseek-flash-2026-11",
+            system_fingerprint: "fp_9f2c",
+            choices: [{ message: { content: "{}" }, finish_reason: "stop" }],
+            usage: { prompt_tokens: 12, completion_tokens: 3 },
+          }),
+          { headers: { "x-request-id": "hdr-ignored" } },
+        )
+      }))
+      try {
+        const result = await chatCompletion({
+          messages: [{ role: "user", content: "hi" }],
+          model: "deepseek-flash",
+          maxTokens: 1234,
+          temperature: 0.3,
+          seed: 7,
+          thinking: true,
+          stream: false,
+        })
+        expect(result.responseModel).toBe("deepseek-flash-2026-11")
+        expect(result.requestId).toBe("cmpl-abc123")
+        expect(result.requestIdSource).toBe("response.id")
+        expect(result.systemFingerprint).toBe("fp_9f2c")
+        expect(result.sampling).toEqual({
+          model: "deepseek-flash",
+          maxTokensParam: "max_tokens",
+          maxTokens: 1234,
+          temperature: 0.3,
+          seed: 7,
+          thinking: true,
+          reasoningEffort: null,
+          stream: false,
+        })
+        expect(result.requestBodySha256).toBe(sha256Hex(posted))
+        expect(result.requestBodySha256).toMatch(/^[0-9a-f]{64}$/)
+        expect(result.missingFields).toEqual([])
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+  })
+
+  it("响应体无 id 但有 x-request-id 响应头 ⇒ requestIdSource=header.x-request-id", async () => {
+    await withEnv(async () => {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(
+        JSON.stringify({
+          choices: [{ message: { content: "{}" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 1 },
+        }),
+        { headers: { "x-request-id": "hdr-req-42" } },
+      )))
+      try {
+        const result = await chatCompletion({ messages: [{ role: "user", content: "hi" }], model: "glm-offline", thinking: false })
+        expect(result.requestId).toBe("hdr-req-42")
+        expect(result.requestIdSource).toBe("header.x-request-id")
+        expect(result.responseModel).toBeNull()
+        expect(result.systemFingerprint).toBeNull()
+        expect(result.missingFields?.map((item) => item.field)).toEqual(["response.model", "response.system_fingerprint"])
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+  })
+
+  it("服务端缺 model / id / 快照 / usage / finish_reason ⇒ null + 逐项原因（不自造）", async () => {
+    await withEnv(async () => {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: "{}" } }] }))))
+      try {
+        const result = await chatCompletion({ messages: [{ role: "user", content: "hi" }], model: "glm-offline", thinking: false })
+        expect(result.responseModel).toBeNull()
+        expect(result.requestId).toBeNull()
+        expect(result.requestIdSource).toBe("none")
+        expect(result.systemFingerprint).toBeNull()
+        expect(result.missingFields?.map((item) => item.field)).toEqual([
+          "response.model",
+          "request_id",
+          "response.system_fingerprint",
+          "usage",
+          "finish_reason",
+        ])
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+  })
+
+  it("SSE 流式同样捕获 id / model / system_fingerprint", async () => {
+    await withEnv(async () => {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(
+        [
+          'data: {"id":"cmpl-stream-1","model":"m-stream","system_fingerprint":"fp_s","choices":[{"delta":{"content":"{}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2}}',
+          "",
+          "data: [DONE]",
+          "",
+        ].join("\n"),
+      )))
+      try {
+        const result = await chatCompletion({ messages: [{ role: "user", content: "hi" }], model: "glm-offline", stream: true, thinking: false })
+        expect(result.content).toBe("{}")
+        expect(result.responseModel).toBe("m-stream")
+        expect(result.requestId).toBe("cmpl-stream-1")
+        expect(result.requestIdSource).toBe("response.id")
+        expect(result.systemFingerprint).toBe("fp_s")
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+  })
+
+  it("同输入 → 请求体哈希完全相同；seed 或 prompt 变化即变；未传 seed ⇒ sampling.seed = null", async () => {
+    await withEnv(async () => {
+      let lastPosted: Record<string, unknown> = {}
+      vi.stubGlobal("fetch", vi.fn(async (_url: unknown, init: { body: string }) => {
+        lastPosted = JSON.parse(init.body) as Record<string, unknown>
+        return new Response(JSON.stringify({ choices: [{ message: { content: "{}" }, finish_reason: "stop" }], usage: {} }))
+      }))
+      try {
+        const call = (seed?: number, user = "USER") => chatCompletion({
+          system: "SYS",
+          user,
+          model: "glm-offline",
+          maxTokens: 999,
+          temperature: 0.2,
+          ...(seed !== undefined ? { seed } : {}),
+          thinking: false,
+          stream: false,
+        })
+        const a = await call(11)
+        const b = await call(11)
+        const c = await call(12)
+        const d = await call(11, "USER2")
+        expect(a.requestBodySha256).toBe(b.requestBodySha256)
+        expect(a.requestBodySha256).not.toBe(c.requestBodySha256)
+        expect(a.requestBodySha256).not.toBe(d.requestBodySha256)
+        const noSeed = await call(undefined)
+        expect(noSeed.sampling?.seed).toBeNull()
+        expect("seed" in lastPosted).toBe(false)
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+  })
+
+  it("maxTokensParam 按模型名分叉，missingResponseFields 是纯函数", () => {
+    expect(maxTokensParamFor("deepseek-flash")).toBe("max_tokens")
+    expect(maxTokensParamFor("glm-5.3")).toBe("max_tokens")
+    expect(maxTokensParamFor("qwen3.8-flash")).toBe("max_completion_tokens")
+    expect(maxTokensParamFor("mimo-v2.6-pro")).toBe("max_completion_tokens")
+    const missing = missingResponseFields({
+      responseModel: null,
+      requestId: "req-1",
+      systemFingerprint: null,
+      usage: { prompt_tokens: 1 },
+      finishReason: "stop",
+    })
+    expect(missing.map((item) => item.field)).toEqual(["response.model", "response.system_fingerprint"])
+    expect(missingResponseFields({ responseModel: "m", requestId: "r", systemFingerprint: "f", usage: {}, finishReason: "stop" })).toEqual([])
+  })
+
+  it("promptSha256 与 buildPromptRecord：跨调用稳定且对分隔/改字敏感", () => {
+    const recA = buildPromptRecord("SYS", "USER", "v1")
+    const recB = buildPromptRecord("SYS", "USER", "v1")
+    const recC = buildPromptRecord("SYS", "USER2", "v1")
+    expect(recA).toEqual(recB)
+    expect(recA.sha256).toBe(promptSha256("SYS", "USER"))
+    expect(recA.sha256).toBe(sha256Hex("SYS\n---\nUSER"))
+    expect(recA.sha256).not.toBe(recC.sha256)
+    expect(recA.systemChars).toBe(3)
+    expect(recA.userChars).toBe(4)
   })
 })

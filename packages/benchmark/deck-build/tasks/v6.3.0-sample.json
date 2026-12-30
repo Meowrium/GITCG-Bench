@@ -1,0 +1,111 @@
+{
+  "schemaVersion": "0.1",
+  "name": "v6.3.0-sample",
+  "description": "Five sample deck-building and deck-optimization tasks grounded in repository v6.3.0 decks (deck-analysis/data/deck-list.json and tree-bench/summoners-decks/6.3.json).",
+  "tasks": [
+    {
+      "id": "build-open-v6.3.0",
+      "kind": "build",
+      "version": "v6.3.0",
+      "title": "开放构筑（对阵 v6.3.0 常见三阵容）",
+      "brief": "在 v6.3.0 卡池下构筑一套完整的 3 角色 + 30 张行动牌卡组，目标是稳定应对水八、神宵、红牛三套常见卡组，兼具合理的费用曲线与功能牌配合。",
+      "targetOpponents": [
+        {
+          "name": "水八",
+          "code": "A0BQ9CEPA1Bw9ZUPCWCw+MIPDIBg/cYQDCGQCskQDaEQC9EQDbEgDt0QD+EQD/IQD/AA"
+        },
+        {
+          "name": "神宵",
+          "code": "AABQ7xUOAPBw9JcPCUBw9b0PDFCg9soQDTFgA9YQDbGQC9kQDcGwDN8QDeHwEOARDgAA"
+        },
+        {
+          "name": "红牛",
+          "code": "ApDg6RkOAqCw6ogPCECA9J0PCWDQ/cIPDNEgAsYQDKFgC8kQDLGQDtEQDeEQD9sQDvAA"
+        }
+      ],
+      "strategyHint": "注意针对召唤物体系与高爆发回合准备应对手段，避免携带与队伍武器类型不匹配的武器牌。"
+    },
+    {
+      "id": "build-anchor-furina-v6.3.0",
+      "kind": "build",
+      "version": "v6.3.0",
+      "title": "围绕芙宁娜构筑（对阵 summoners 6.3 前三阵容）",
+      "brief": "以芙宁娜（1211）为核心角色，在 v6.3.0 卡池下搭配另外两名角色与 30 张行动牌，针对 summoners-decks/6.3.json 使用量前三的阵容进行构筑。",
+      "requiredCharacters": [1211],
+      "opponentPoolRef": {
+        "preset": "summoners",
+        "limit": 3
+      },
+      "targetOpponents": [
+        {
+          "name": "双区",
+          "code": "FqHByvwMF5AxyXwNF3HBh1cYFXJxHasPGkCx9MEYHKERijUeGIFBzIQcGMFR1IUdHEAA",
+          "metaNote": "numGames=5, usageRate=0.066667, winRate=0.6"
+        },
+        {
+          "name": "山王",
+          "code": "FhHB5+4PAkAR9PEYH6EQip0fCYHR+IQQGPFATcYUDNFgackWDJGQzNAcDcEA1NEdDUAA",
+          "metaNote": "numGames=5, usageRate=0.066667, winRate=0.4"
+        },
+        {
+          "name": "冒嘉",
+          "code": "IUBg9CwUAsGxTJEYGaESihsZIVGxlYQaGOFBrrkdGzGS2xwdIbLCEx0hDjKgHuohD+AA",
+          "metaNote": "numGames=5, usageRate=0.066667, winRate=0.2"
+        }
+      ],
+      "strategyHint": "充分利用芙宁娜的形态切换与持续水元素附着/治疗能力，围绕生命值波动或元素反应选择队友与行动牌。"
+    },
+    {
+      "id": "build-hydro-electro-v6.3.0",
+      "kind": "build",
+      "version": "v6.3.0",
+      "title": "水雷元素限定构筑",
+      "brief": "在 v6.3.0 卡池下构筑一套同时包含水元素与雷元素角色的卡组（第三名角色不限），突出感电或其他联动节奏。",
+      "requiredElements": ["hydro", "electro"],
+      "strategyHint": "优先考虑过牌、骰子调优与元素共鸣收益，确保武器牌与队伍角色武器类型一致。"
+    },
+    {
+      "id": "optimize-water-yae-v6.3.0",
+      "kind": "optimize",
+      "version": "v6.3.0",
+      "title": "优化水八（锁定角色，最多替换 10 张）",
+      "brief": "保留水八原有三名角色不变，最多调整 10 张行动牌（按复制张数计算），提升对阵神宵与红牛时的稳定性和抗压能力。",
+      "seedDeckCode": "A0BQ9CEPA1Bw9ZUPCWCw+MIPDIBg/cYQDCGQCskQDaEQC9EQDbEgDt0QD+EQD/IQD/AA",
+      "seedDeckName": "水八",
+      "lockCharacters": true,
+      "maxCardChanges": 10,
+      "weaknessBrief": "需要避免低效卡手牌，强化对阵神宵和红牛时的启动速度、元素骰利用效率与生存能力。",
+      "targetOpponents": [
+        {
+          "name": "神宵",
+          "code": "AABQ7xUOAPBw9JcPCUBw9b0PDFCg9soQDTFgA9YQDbGQC9kQDcGwDN8QDeHwEOARDgAA"
+        },
+        {
+          "name": "红牛",
+          "code": "ApDg6RkOAqCw6ogPCECA9J0PCWDQ/cIPDNEgAsYQDKFgC8kQDLGQDtEQDeEQD9sQDvAA"
+        }
+      ]
+    },
+    {
+      "id": "optimize-shenxiao-flex-v6.3.0",
+      "kind": "optimize",
+      "version": "v6.3.0",
+      "title": "弹性优化神宵（允许更换角色）",
+      "brief": "以神宵卡组为起点进行重构优化，允许更换角色与行动牌，改善对阵水八与雷鹤的对局表现。",
+      "seedDeckCode": "AABQ7xUOAPBw9JcPCUBw9b0PDFCg9soQDTFgA9YQDbGQC9kQDcGwDN8QDeHwEOARDgAA",
+      "seedDeckName": "神宵",
+      "lockCharacters": false,
+      "weaknessBrief": "在面对水八的持续消耗与雷鹤的高压进攻时，考虑调整角色搭配或关键行动牌以提升容错率与节奏主动权。",
+      "targetOpponents": [
+        {
+          "name": "水八",
+          "code": "A0BQ9CEPA1Bw9ZUPCWCw+MIPDIBg/cYQDCGQCskQDaEQC9EQDbEgDt0QD+EQD/IQD/AA"
+        },
+        {
+          "name": "雷鹤",
+          "code": "APBw4CAOAABA8Y4PCBDg9JcPCUBw9b0PDFAg9sIPDIGQCskQDKHQC80QDbHQDt8QDeAA"
+        }
+      ]
+    }
+  ]
+}

@@ -16,5 +16,5 @@
     "rootDir": ".",
     "types": ["node"]
   },
-  "include": ["gi-knowledge/src/**/*.ts", "deck-analysis/src/**/*.ts", "battle-benchmark/src/**/*.ts", "tree-bench/src/**/*.ts", "shared/**/*.ts"]
+  "include": ["gi-knowledge/src/**/*.ts", "deck-analysis/src/**/*.ts", "battle-benchmark/src/**/*.ts", "tree-bench/src/**/*.ts", "shared/**/*.ts", "deck-build/src/**/*.ts"]
 }

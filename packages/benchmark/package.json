@@ -26,7 +26,10 @@
     "evolve": "gnx battle-benchmark/src/evolve/run.ts",
     "evolve:compare": "gnx battle-benchmark/src/evolve/compare-arms.ts",
     "analyze": "gnx tree-bench/src/cli/analyze.ts",
-    "analyze:demo": "gnx tree-bench/src/cli/analyze.ts --demo"
+    "analyze:demo": "gnx tree-bench/src/cli/analyze.ts --demo",
+    "deck-build:run": "gnx deck-build/src/cli/run.ts",
+    "deck-build:validate": "gnx deck-build/src/cli/validate.ts",
+    "deck-build:test": "vitest run --maxWorkers=1 deck-build/test"
   },
   "dependencies": {
     "@gi-tcg/assets-manager": "workspace:*",

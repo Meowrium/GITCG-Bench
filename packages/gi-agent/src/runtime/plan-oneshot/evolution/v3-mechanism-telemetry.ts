@@ -18,6 +18,12 @@ import { join } from "node:path"
 import { Reaction } from "@gi-tcg/core/builder"
 import { CURRENT_VERSION, deserializeGameStateLog, type GameData, type GameStateLogEntry } from "@gi-tcg/core"
 import getData from "@gi-tcg/data"
+import type { PlanTraceFile } from "../trace.js"
+import {
+  formatRoundEconomyCompactToken,
+  isRoundEconomyPanelEnabled,
+  summarizeRoundEconomyFromTraces,
+} from "../cli/reflect-round-economy.js"
 
 /**
  * Domain-agnostic mechanism event telemetry and route-signature aggregation for V3 evolution.
@@ -479,7 +485,10 @@ export async function summarizeV3RunDirsMechanismTelemetry(
   runDirs: readonly string[],
   gameData?: GameData,
 ): Promise<{ readonly routeSignature: string; readonly mechanismSummary: string } | null> {
+  const includeEconomy = isRoundEconomyPanelEnabled()
   const samples: V3GameMechanismSample[] = []
+  const traces: PlanTraceFile[] = []
+  let lastData: GameData | undefined = gameData
   for (const runDir of runDirs) {
     let entries: string[]
     try {
@@ -493,7 +502,7 @@ export async function summarizeV3RunDirsMechanismTelemetry(
     for (const gameName of entries) {
       const gameDir = join(runDir, gameName)
       try {
-        const traceRaw = JSON.parse(await readFile(join(gameDir, "plan_trace.json"), "utf8")) as {
+        const traceRaw = JSON.parse(await readFile(join(gameDir, "plan_trace.json"), "utf8")) as PlanTraceFile & {
           side?: unknown
           summary?: { result?: unknown }
         }
@@ -503,11 +512,13 @@ export async function summarizeV3RunDirsMechanismTelemetry(
         if (side === null || outcome === null) continue
         const logRaw = JSON.parse(await readFile(join(gameDir, "game_state_log.json"), "utf8")) as { gv?: string }
         const data = gameData ?? getData((logRaw.gv ?? CURRENT_VERSION) as Parameters<typeof getData>[0])
+        lastData = data
         const logEntries = deserializeGameStateLog(
           data,
           logRaw as Parameters<typeof deserializeGameStateLog>[1],
         )
         samples.push(extractV3GameMechanismSampleFromStateLog(logEntries, side, outcome))
+        if (includeEconomy && Array.isArray(traceRaw.entries)) traces.push(traceRaw)
       } catch {
         // Skip unreadable or incomplete game directory
       }
@@ -515,8 +526,14 @@ export async function summarizeV3RunDirsMechanismTelemetry(
   }
   if (samples.length === 0) return null
   const agg = aggregateV3MechanismTelemetry(samples)
+  let mechanismSummary = formatV3MechanismSummaryLine(agg)
+  if (includeEconomy && traces.length > 0) {
+    const token = formatRoundEconomyCompactToken(summarizeRoundEconomyFromTraces(traces, lastData))
+    const combined = sanitizePublicToken(`${mechanismSummary} ${token}`).replace(/\//g, "-")
+    mechanismSummary = combined.length <= 640 ? combined : `${combined.slice(0, 637)}...`
+  }
   return {
     routeSignature: agg.routes[0]?.routeSignature ?? "open=none|sw=none|seq=none",
-    mechanismSummary: formatV3MechanismSummaryLine(agg),
+    mechanismSummary,
   }
 }

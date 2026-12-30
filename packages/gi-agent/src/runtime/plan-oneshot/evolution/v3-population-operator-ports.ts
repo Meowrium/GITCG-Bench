@@ -55,6 +55,11 @@ import type { LoadV3EvolutionEvidenceResult } from "./v3-evolution-loader.js"
 import { populationExpressionIssues } from "./v4-population-gate.js"
 import { behaviorIdOf } from "./v4-behavior-id.js"
 import { loadV3EvolutionEvidence } from "./v3-evolution-loader.js"
+import {
+  formatRoundEconomyReflectSection,
+  isRoundEconomyPanelEnabled,
+  loadRoundEconomyGroups,
+} from "../cli/reflect-round-economy.js"
 import type { V3PopArtifact, V3PopInsight, V3PopPorts } from "./v3-population-cycle.js"
 import type { V3HistoryV1 } from "./v3-population-history.js"
 import { createEngineRuleSandboxRunner, runV3RuleSandbox, type V3RuleSandboxRunner } from "../v3-rule-sandbox.js"
@@ -619,12 +624,22 @@ export function createV3PopulationOperatorPorts(
       )
     }
     assertV3PopEvidenceIdentity({ parentLabel: input.label, expectedPlanId: input.planId, records: loaded.records })
-    const summary = summariseV3PopEvidence({
+    const baseSummary = summariseV3PopEvidence({
       poolId: loaded.poolId,
       generation: input.generation,
       records: loaded.records,
       report: loaded.report,
     })
+    let summary = baseSummary
+    if (isRoundEconomyPanelEnabled()) {
+      const econGroups = await loadRoundEconomyGroups(
+        input.trainingDirs.map((dir) => ({ label: basename(dir), dir })),
+        0,
+        getData(config.gameVersion as Parameters<typeof getData>[0]),
+      )
+      const econText = formatRoundEconomyReflectSection(econGroups, { maxChars: 1600 })
+      summary = `${baseSummary}\n\n${econText}`
+    }
     if (!telemetryLoadEnabled) return { summary, telemetryGames: [] }
     const telemetry = options.telemetryGamesLoader !== undefined
       ? await options.telemetryGamesLoader({

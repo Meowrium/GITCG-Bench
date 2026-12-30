@@ -247,6 +247,11 @@ import { assessArtifactQuality } from "./artifact-quality.js"
 // （`listGameDirs` / `traceFileNameOf`，与 plan:chain-stats 同口径）。
 import { listGameDirs, traceFileNameOf } from "./chain-stats-io.js"
 import { reflectStatsSection } from "./reflect-stats.js"
+import {
+  formatRoundEconomyReflectSection,
+  isRoundEconomyPanelEnabled,
+  loadRoundEconomyGroups,
+} from "./reflect-round-economy.js"
 import { formatRepetitionSection, type RepetitionLayer } from "./repetition-section.js"
 // P1-6（reflect 信息质量，2026-11-03）：首轮 user 消息的牌表/引用卡面段与 trace 分母标注。
 // `--reflect-context off` = 旧 prompt 逐字节不变（不注入段、不加分母行）。
@@ -623,6 +628,7 @@ interface ReflectArgs extends ReturnType<typeof parseP2Flags>, ReturnType<typeof
    */
   reflectStats: boolean
   reflectMetrics: boolean
+  roundEconomyPanel: boolean
   decisionValueAdoption: boolean
   /**
    * 冻结指标集配置（`--metric-set <plan-metric-set/1.json>`）与 id 子集（`--metric-ids a,b`）。
@@ -686,6 +692,8 @@ const KNOWN_REFLECT_FLAGS: ReadonlySet<string> = new Set([
   "--v3-prompt-fix", "--v3-default-opener",
   // WP3 mutation 面（V3-only；见 ReflectArgs.populationMutationNote）
   "--population-mutation-note",
+  // Opt-in round-by-round dice economy & R2+ execution panel
+  "--round-economy-panel",
 ])
 
 function parseArgs(): ReflectArgs {
@@ -1069,6 +1077,7 @@ function parseArgs(): ReflectArgs {
     ...strictReflectFlagsResult,
     reflectStats: stats === "on",
     reflectMetrics: metrics === "on",
+    roundEconomyPanel: isRoundEconomyPanelEnabled(args.includes("--round-economy-panel")),
     metricReportPath,
     metricRecordsPath,
     populationMutationNote,
@@ -1682,6 +1691,7 @@ async function main() {
   let metricReportSection = ""
   let telemetryGames: TemporalTelemetryGame[] = []
   let telemetryPushSection = ""
+  let roundEconomySection = ""
   if (args.metricReportPath !== undefined) {
     try {
       metricReportEvidence = await loadMetricReportEvidenceForReflect({
@@ -2119,6 +2129,21 @@ async function main() {
       telemetryPushSection = `# Temporal telemetry (filtered E_r summary; read-only, no search or E_test)\n\n${formatV3TelemetryPush(telemetryGames)}\n${v3TelemetryPushGuidanceSection(true)}`
     }
     console.log(`[v3-telemetry] loaded ${telemetryGames.length} audited E_r games; pull=${args.v3TelemetryTool === true}; push=${args.v3TelemetryPush === true}`)
+  }
+  if (args.roundEconomyPanel) {
+    const econGroups = await loadRoundEconomyGroups(
+      groups.map((group) => ({
+        dir: group.dir,
+        label: group.label,
+        ...(args.evolutionV3 && v3Evidence
+          ? { allowedGameDirs: new Set(v3Evidence.groups.find((reading) => reading.label === group.label)?.gameIdentities.map((identity) => identity.gameDir) ?? []) }
+          : {}),
+      })),
+      args.side,
+      await ensureGameData(),
+    )
+    roundEconomySection = formatRoundEconomyReflectSection(econGroups)
+    console.log(`[round-economy] 注入逐回合骰子去向与 R2+ 执行诊断段（${econGroups.filter((g) => g.summary !== null).length}/${econGroups.length} 组，${roundEconomySection.length} 字符）`)
   }
   // portfolio 模式：逐组语料（分层矩阵 / 跨组断言需要 per-group corpus）
   let groupCorporaPromise: Promise<Map<string, ReplayCorpus>> | null = null
@@ -3020,7 +3045,7 @@ async function main() {
   // 意图网段恒注入（恒非空）：有 `# Repetition stats` 时紧随其后，否则紧随 `# Card-face checks`。
   const user = args.v4Stage1Patch
     ? `${planSection}\n\nObserved evidence: ${JSON.stringify(groups.map((g, i) => ({ group: g.label, games: g.summary.games, wins: g.summary.wins, avgRounds: g.summary.avgRounds, fallbackExamples: evidences[i]!.fallbackLines.slice(0, 2), threatExamples: evidences[i]!.threatLines.slice(0, 2) })))}\nInclude a short predictionPostmortem with your patch. After a successful patch reply with {"action":"final"}; if the harness requests outstanding reviews, put ruleVerdicts in final.result. Never resend a plan.`
-    : `${planSection}\n\n${deckContextSection !== "" ? `${deckContextSection}\n\n` : ""}# Battle stats (authoritative; treat these as ground truth)\n\n${statsText}\n\n${oracleLiteSection !== "" ? `${oracleLiteSection}\n\n` : ""}${evidenceText ? `# Decision-point evidence (position-level diagnostic material${args.reflectContext === "on" && traceRetentions.length > 0 ? `; trace-scoped — ${formatTraceRetentionLines(traceRetentions)}` : ""})\n\n${evidenceText}\n\n` : ""}${cardFaceSection}\n\n${repetitionSection !== "" ? `${repetitionSection}\n\n` : ""}${intentMeshSection}\n\n${openingProbeSection !== "" ? `${openingProbeSection}\n\n` : ""}${branchQScanSection !== "" ? `${branchQScanSection}\n\n` : ""}${latePlaySection !== "" ? `${latePlaySection}\n\n` : ""}${decisionValueSection !== "" ? `${decisionValueSection}\n\n` : ""}${metricReportSection !== "" ? `${metricReportSection}\n\n` : ""}${telemetryPushSection !== "" ? `${telemetryPushSection}\n\n` : ""}${anchorAssertionSection !== "" ? `${anchorAssertionSection}\n\n` : ""}${alternatesSection !== "" ? `${alternatesSection}\n\n` : ""}${routeAuditEvidenceSection !== "" ? `${routeAuditEvidenceSection}\n\n` : ""}${noteSection !== "" ? `${noteSection}\n\n` : ""}${defaultModulesText}${patchIntro ? `${patchIntro}\n\n` : ""}Output ${args.patch ? `the first JSON command (${args.routeAudit === "on" ? "route_audit" : "patch"} / request_modules${alternatesSection !== "" && args.routeAudit !== "on" ? " / switch_route" : ""})` : "the ReflectPlanResultV1 JSON"}.`
+    : `${planSection}\n\n${deckContextSection !== "" ? `${deckContextSection}\n\n` : ""}# Battle stats (authoritative; treat these as ground truth)\n\n${statsText}\n\n${oracleLiteSection !== "" ? `${oracleLiteSection}\n\n` : ""}${evidenceText ? `# Decision-point evidence (position-level diagnostic material${args.reflectContext === "on" && traceRetentions.length > 0 ? `; trace-scoped — ${formatTraceRetentionLines(traceRetentions)}` : ""})\n\n${evidenceText}\n\n` : ""}${cardFaceSection}\n\n${repetitionSection !== "" ? `${repetitionSection}\n\n` : ""}${intentMeshSection}\n\n${openingProbeSection !== "" ? `${openingProbeSection}\n\n` : ""}${branchQScanSection !== "" ? `${branchQScanSection}\n\n` : ""}${latePlaySection !== "" ? `${latePlaySection}\n\n` : ""}${decisionValueSection !== "" ? `${decisionValueSection}\n\n` : ""}${metricReportSection !== "" ? `${metricReportSection}\n\n` : ""}${roundEconomySection !== "" ? `${roundEconomySection}\n\n` : ""}${telemetryPushSection !== "" ? `${telemetryPushSection}\n\n` : ""}${anchorAssertionSection !== "" ? `${anchorAssertionSection}\n\n` : ""}${alternatesSection !== "" ? `${alternatesSection}\n\n` : ""}${routeAuditEvidenceSection !== "" ? `${routeAuditEvidenceSection}\n\n` : ""}${noteSection !== "" ? `${noteSection}\n\n` : ""}${defaultModulesText}${patchIntro ? `${patchIntro}\n\n` : ""}Output ${args.patch ? `the first JSON command (${args.routeAudit === "on" ? "route_audit" : "patch"} / request_modules${alternatesSection !== "" && args.routeAudit !== "on" ? " / switch_route" : ""})` : "the ReflectPlanResultV1 JSON"}.`
 
   const totalN = groups.reduce((s, g) => s + ((g.summary.games as number) ?? 0), 0)
   const totalBlunders = evidences.reduce((s, e) => s + e.blunderLines.length, 0)

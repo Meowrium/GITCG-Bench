@@ -1449,13 +1449,70 @@ export function insightMappingUserMessage(input: {
 
 // ── COR=2 静态修错循环 ────────────────────────────────────────────────────
 
-function parseJsonObject(content: string, operator: V3OperatorName, finishReason?: string): Record<string, unknown> {
+/**
+ * Try to split a trimmed string into >=2 top-level concatenated JSON plain objects
+ * (e.g. `{"action":"sandbox",...}{"action":"sandbox",...}` or `{sandbox}{schema}`).
+ * Returns `null` if any syntax error, non-object token, array, trailing garbage,
+ * or fewer than 2 objects is encountered.
+ */
+export function splitConcatenatedJsonObjects(text: string): Record<string, unknown>[] | null {
+  const objects: Record<string, unknown>[] = []
+  const n = text.length
+  let i = 0
+  while (i < n) {
+    while (i < n && /\s/.test(text[i]!)) i += 1
+    if (i >= n) break
+    if (text[i] !== "{") return null
+    const start = i
+    let depth = 0
+    let inString = false
+    let escape = false
+    for (; i < n; i += 1) {
+      const ch = text[i]!
+      if (inString) {
+        if (escape) escape = false
+        else if (ch === "\\") escape = true
+        else if (ch === "\"") inString = false
+        continue
+      }
+      if (ch === "\"") inString = true
+      else if (ch === "{") depth += 1
+      else if (ch === "}") {
+        depth -= 1
+        if (depth === 0) {
+          i += 1
+          break
+        }
+      }
+    }
+    if (depth !== 0 || inString) return null
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text.slice(start, i)) as unknown
+    } catch {
+      return null
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null
+    objects.push(parsed as Record<string, unknown>)
+  }
+  return objects.length >= 2 ? objects : null
+}
+
+type ParsedJsonOutcome =
+  | { readonly kind: "single"; readonly payload: Record<string, unknown> }
+  | { readonly kind: "concat"; readonly objects: readonly Record<string, unknown>[] }
+
+function parseJsonObjectOrConcat(content: string, operator: V3OperatorName, finishReason?: string): ParsedJsonOutcome {
   const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(content)
   const text = (fenced?.[1] ?? content).trim()
   let parsed: unknown
   try {
     parsed = JSON.parse(text) as unknown
   } catch (error) {
+    if (finishReason !== "length") {
+      const objects = splitConcatenatedJsonObjects(text)
+      if (objects !== null) return { kind: "concat", objects }
+    }
     throw new V3OperatorError(
       "invalid-json",
       `${operator}: 模型输出不是合法 JSON（${error instanceof Error ? error.message : String(error)}；finishReason=${finishReason ?? "unknown"}${finishReason === "length" ? "，输出被截断；不接受残缺 JSON" : ""}）`,
@@ -1465,7 +1522,19 @@ function parseJsonObject(content: string, operator: V3OperatorName, finishReason
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new V3OperatorError("invalid-json", `${operator}: 顶层必须是 JSON 对象`, { operator })
   }
-  return parsed as Record<string, unknown>
+  return { kind: "single", payload: parsed as Record<string, unknown> }
+}
+
+function parseJsonObject(content: string, operator: V3OperatorName, finishReason?: string): Record<string, unknown> {
+  const outcome = parseJsonObjectOrConcat(content, operator, finishReason)
+  if (outcome.kind === "concat") {
+    throw new V3OperatorError(
+      "invalid-json",
+      `${operator}: 单轮输出了 ${outcome.objects.length} 个拼接 JSON 对象（每轮只允许输出单个 JSON 对象）`,
+      { operator },
+    )
+  }
+  return outcome.payload
 }
 
 /** 一次算子调用的**真实修错账**（进产物 `enhancements`，供报告与共享历史归因） */
@@ -1606,8 +1675,41 @@ async function runCorrectionLoop(input: {
       ...(reply.model !== undefined ? { model: reply.model } : {}),
     })
     let payload: Record<string, unknown>
+    let concatNotice: string | null = null
     try {
-      payload = parseJsonObject(reply.content, input.operator, reply.finishReason)
+      const outcome = parseJsonObjectOrConcat(reply.content, input.operator, reply.finishReason)
+      if (outcome.kind === "concat") {
+        const first = outcome.objects[0]!
+        if (sandboxActionOf(first) !== null && input.sandbox !== undefined) {
+          payload = first
+          concatNotice = `注意：上一轮输出了 ${outcome.objects.length} 个拼接 JSON 对象，系统仅处理了第 1 个工具请求并忽略了后续对象；每轮回复只能输出单个 JSON 对象。`
+        } else {
+          const canRepair = attempt < maxAttempts && repairsByCandidate.some((used, index) => used < input.budgets[index]!)
+          if (!canRepair) {
+            throw new V3OperatorError(
+              "invalid-json",
+              `${input.operator}: 单轮输出了 ${outcome.objects.length} 个拼接 JSON 对象（每轮只允许输出单个 JSON 对象）`,
+              { operator: input.operator, attempts: attempt },
+            )
+          }
+          const chargeIdx = repairsByCandidate.findIndex((used, index) => used < input.budgets[index]!)
+          if (chargeIdx >= 0) repairsByCandidate[chargeIdx] = repairsByCandidate[chargeIdx]! + 1
+          const msg = `单轮输出了 ${outcome.objects.length} 个拼接 JSON 对象（每轮只允许输出单个 JSON 对象）`
+          lastIssues = [msg]
+          user = [
+            initialUser,
+            "",
+            `## JSON 协议错误（第 ${attempt} 次，共 ${maxAttempts} 次机会）`,
+            `- ${msg}`,
+            ...firstFeedbackCheckpoint(attempt),
+            "",
+            "每轮回复只能输出单个合法 JSON 对象，请重新给出。",
+          ].join("\n")
+          continue
+        }
+      } else {
+        payload = outcome.payload
+      }
     } catch (error) {
       if (error instanceof V3OperatorError) throw error.withTranscript(input.transcript ?? [])
       throw error
@@ -1639,6 +1741,7 @@ async function runCorrectionLoop(input: {
           "",
           `## 沙盒请求被拒（第 ${attempt} 次）`,
           `- ${refusal}`,
+          ...(concatNotice !== null ? ["", concatNotice] : []),
           ...firstFeedbackCheckpoint(attempt),
           "",
           "不要请求模拟，直接给出符合契约的 JSON。",
@@ -1675,6 +1778,7 @@ async function runCorrectionLoop(input: {
           "",
           `## 沙盒请求被拒（第 ${attempt} 次）`,
           `- ${message}`,
+          ...(concatNotice !== null ? ["", concatNotice] : []),
           ...firstFeedbackCheckpoint(attempt),
           "",
           "不要请求越权内容，直接给出符合契约的 JSON。",
@@ -1690,6 +1794,7 @@ async function runCorrectionLoop(input: {
         "",
         "## 沙盒结果（受控；只作静态事实，不是对手隐私）",
         sandboxText,
+        ...(concatNotice !== null ? ["", concatNotice] : []),
         ...firstFeedbackCheckpoint(attempt),
         "",
         "据此修正后给出符合契约的 JSON。",

@@ -49,6 +49,7 @@ import {
   planUnitIndex,
   persistV3OperatorFailureTranscript,
   semanticPlanOf,
+  splitConcatenatedJsonObjects,
   thinkingHistoryWordCount,
   thinkingHistoryIssue,
   generalLayerIssues,
@@ -580,6 +581,189 @@ describe("ME2 JSON 完整性与失败请求旁档", () => {
     expect((error as V3OperatorError).code).toBe("invalid-json")
     expect((error as V3OperatorError).message).toContain("finishReason=stop")
     expect((error as V3OperatorError).message).not.toContain("输出被截断")
+  })
+})
+
+describe("拼接多 JSON 容错与单 JSON 提醒（P0-D）", () => {
+  const parentA = { planId: "parentA000001", plan: makeGeneral({ intentId: "setup", rulePriority: 50 }) }
+  const parentB = { planId: "parentB000001", plan: makeGeneral({ intentId: "pressure", rulePriority: 70, extraRule: true }) }
+
+  function mixedReply(): string {
+    const base = {
+      ...(parentB.plan as unknown as Record<string, unknown>),
+      rules: [
+        {
+          priority: 45,
+          when: [{ field: "round", op: ">=", value: 2 }],
+          then: { action_case: "declareEnd" },
+          reason: "novel：两父都没有的 R2 收尾闸",
+        },
+      ],
+    }
+    const child = { ...base, planId: computePlanId(base as unknown as PlanIdInput) } as unknown as GamePlanV1
+    const aUnits = planUnitIndex(parentA.plan)
+    const bUnits = planUnitIndex(parentB.plan)
+    const cUnits = planUnitIndex(child)
+    const novelPath = [...cUnits.keys()].find((path) =>
+      aUnits.get(path) !== cUnits.get(path) && bUnits.get(path) !== cUnits.get(path)) ?? "rule:45"
+    const units = [...cUnits.keys()].map((path) => {
+      if (path === "opening" && aUnits.has("opening")) return { path, from: "parentA" as const }
+      if (path === "intent:pressure" && bUnits.has("intent:pressure")) return { path, from: "parentB" as const }
+      return { path, from: "novel" as const }
+    })
+    return json({
+      schema: V3_CROSSOVER_RESULT_SCHEMA,
+      thoughtSummary: TH,
+      plan: child,
+      provenance: {
+        units,
+        improvements: [{
+          path: novelPath,
+          rationale: "parentA 的 R1 满能率 0.62 高于 parentB 的 0.41，但 parentB 意图覆盖率 0.78 更高",
+          expectedEffect: "intent_cover_r1 上升且 r1_full_energy 不下降",
+        }],
+      },
+    })
+  }
+
+  it("splitConcatenatedJsonObjects：识别双工具与工具+终稿拼接，正确跳过字符串内括号与转义，拒绝非拼接/截断/数组", () => {
+    const twoTools = splitConcatenatedJsonObjects(
+      '{"action":"sandbox","tool":"calc_dice_feasibility","note":"{} \\"quote\\""}\n{"action":"sandbox","tool":"calc_draw_feasibility"}',
+    )
+    expect(twoTools).toHaveLength(2)
+    expect(twoTools![0]).toMatchObject({ action: "sandbox", tool: "calc_dice_feasibility" })
+    expect(twoTools![1]).toMatchObject({ action: "sandbox", tool: "calc_draw_feasibility" })
+
+    const toolAndSchema = splitConcatenatedJsonObjects(
+      '{"action":"sandbox","tool":"calc_draw_feasibility"}{"schema":"v3-crossover/1","plan":{}}',
+    )
+    expect(toolAndSchema).toHaveLength(2)
+    expect(toolAndSchema![1]).toMatchObject({ schema: "v3-crossover/1" })
+
+    expect(splitConcatenatedJsonObjects("not-json")).toBeNull()
+    expect(splitConcatenatedJsonObjects("{bad")).toBeNull()
+    expect(splitConcatenatedJsonObjects('{"only":1}')).toBeNull()
+    expect(splitConcatenatedJsonObjects('{"a":1}{"b":2} trailing')).toBeNull()
+    expect(splitConcatenatedJsonObjects('[1,2]{"a":1}')).toBeNull()
+    expect(splitConcatenatedJsonObjects('{"a":1}[1,2]')).toBeNull()
+    expect(splitConcatenatedJsonObjects('{"a":1}{"b":')).toBeNull()
+  })
+
+  it("crossoverRaw：prob-tool 臂遇 {sandbox}{sandbox} 时仅执行第 1 个工具并回注提醒，次轮正常收口", async () => {
+    const promptsSeen: string[] = []
+    const toolCalls: string[] = []
+    let turn = 0
+    const llm: V3OperatorLlmPort = async (req) => {
+      turn += 1
+      promptsSeen.push(req.user)
+      if (turn === 1) {
+        return {
+          content: '{"action":"sandbox","tool":"calc_dice_feasibility","diceCount":8,"rerolls":1,"requirements":[{"kind":"aligned","count":3}],"maxTunings":2}{"action":"sandbox","tool":"calc_draw_feasibility","groups":[{"name":"g","defIds":[322012],"need":1}],"combine":"allOf","openingDraw":5,"mulligan":true,"extraDraws":0}',
+          finishReason: "stop",
+        }
+      }
+      return { content: mixedReply(), finishReason: "stop" }
+    }
+    const ops = createV3PopulationOperators({
+      config: makeConfig({ arm: "v3-me-tool-prob" }),
+      llm,
+      prompts: PROMPTS,
+      ownCardFaces: "卡面",
+      repairs: 1,
+      toolArm: true,
+      sandbox: {
+        tools: ["dry_run_opening", "calc_dice_feasibility", "calc_draw_feasibility"],
+        pools: [
+          { pool: "rule", tools: ["dry_run_opening"], maxCalls: 2 },
+          { pool: "prob", tools: ["calc_dice_feasibility", "calc_draw_feasibility"], maxCalls: 2, allowPreDraft: true },
+        ],
+        run: async (req) => {
+          toolCalls.push(String(req.command.tool))
+          return { text: "ok:prob=0.5" }
+        },
+      },
+    })
+    const res = await ops.crossoverRaw({ parentA, parentB })
+    expect(toolCalls).toEqual(["calc_dice_feasibility"])
+    expect(promptsSeen[1]).toContain("2 个拼接 JSON 对象")
+    expect(promptsSeen[1]).toContain("ok:prob=0.5")
+    expect(res.counts.sandboxCalls).toBe(1)
+    expect(res.counts.attempts).toBe(2)
+  })
+
+  it("crossoverRaw：prob-tool 臂遇 {sandbox}{schema} 时优先执行工具并忽略过早终稿，次轮正常收口", async () => {
+    const promptsSeen: string[] = []
+    const toolCalls: string[] = []
+    const reply = mixedReply()
+    let turn = 0
+    const llm: V3OperatorLlmPort = async (req) => {
+      turn += 1
+      promptsSeen.push(req.user)
+      if (turn === 1) {
+        return {
+          content: `{"action":"sandbox","tool":"calc_draw_feasibility","groups":[{"name":"g","defIds":[322012],"need":1}],"combine":"allOf","openingDraw":5,"mulligan":true,"extraDraws":0}${reply}`,
+          finishReason: "stop",
+        }
+      }
+      return { content: reply, finishReason: "stop" }
+    }
+    const ops = createV3PopulationOperators({
+      config: makeConfig({ arm: "v3-me-tool-prob" }),
+      llm,
+      prompts: PROMPTS,
+      ownCardFaces: "卡面",
+      repairs: 1,
+      toolArm: true,
+      sandbox: {
+        tools: ["dry_run_opening", "calc_draw_feasibility"],
+        pools: [
+          { pool: "rule", tools: ["dry_run_opening"], maxCalls: 2 },
+          { pool: "prob", tools: ["calc_draw_feasibility"], maxCalls: 2, allowPreDraft: true },
+        ],
+        run: async (req) => {
+          toolCalls.push(String(req.command.tool))
+          return { text: "ok:draw=0.7" }
+        },
+      },
+    })
+    const res = await ops.crossoverRaw({ parentA, parentB })
+    expect(toolCalls).toEqual(["calc_draw_feasibility"])
+    expect(promptsSeen[1]).toContain("仅处理了第 1 个工具请求")
+    expect(res.counts.sandboxCalls).toBe(1)
+    expect(res.counts.attempts).toBe(2)
+  })
+
+  it("非沙盒拼接 JSON（{planA}{planB}）：有修复预算时进 COR 重试；repairs=0 时抛 invalid-json", async () => {
+    const reply = mixedReply()
+    let turn = 0
+    const promptsSeen: string[] = []
+    const opsRetry = createV3PopulationOperators({
+      config: makeConfig(),
+      prompts: PROMPTS,
+      ownCardFaces: "卡面",
+      repairs: 1,
+      llm: async (req) => {
+        turn += 1
+        promptsSeen.push(req.user)
+        return { content: turn === 1 ? `${reply}${reply}` : reply, finishReason: "stop" }
+      },
+    })
+    const okRes = await opsRetry.crossoverRaw({ parentA, parentB })
+    expect(okRes.counts.attempts).toBe(2)
+    expect(okRes.counts.repairs).toBe(1)
+    expect(promptsSeen[1]).toContain("2 个拼接 JSON 对象")
+
+    const opsNoRetry = createV3PopulationOperators({
+      config: makeConfig(),
+      prompts: PROMPTS,
+      ownCardFaces: "卡面",
+      repairs: 0,
+      llm: async () => ({ content: `${reply}${reply}`, finishReason: "stop" }),
+    })
+    const err = await opsNoRetry.crossoverRaw({ parentA, parentB }).catch((thrown: unknown) => thrown)
+    expect(err).toBeInstanceOf(V3OperatorError)
+    expect((err as V3OperatorError).code).toBe("invalid-json")
+    expect((err as V3OperatorError).message).toContain("拼接 JSON 对象")
   })
 })
 
